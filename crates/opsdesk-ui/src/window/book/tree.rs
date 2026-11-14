@@ -665,16 +665,39 @@ impl BookTree {
                                 }
                             })
                             .child({
-                                // 行内容用 Button 承载：Button 有官方 `.tooltip()`（ListItem 没有）
-                                let tip = if h_note.is_empty() {
-                                    h_addr.clone()
-                                } else {
-                                    format!("{}\n{}", h_note, h_addr)
-                                };
-                                gpui_component::button::Button::new(format!("row-{h_addr}"))
+                                // 官方文档：任意 div + .id() 就能挂 Tooltip（无需 Button 承载）
+                                let tip_note = h_note.clone();
+                                let tip_addr = h_addr.clone();
+                                div()
+                                    .id(gpui_kit::SharedString::from(format!("tip-{h_addr}")))
                                     .h(px(ROW_HEIGHT - 4.0))
                                     .w_full()
-                                    .tooltip(tip)
+                                    .min_w_0()
+                                    .tooltip(move |window, cx| {
+                                        let note = tip_note.clone();
+                                        let addr = tip_addr.clone();
+                                        gpui_component::tooltip::Tooltip::element(move |_w, cx| {
+                                            gpui_component::v_flex()
+                                                .gap_1()
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().popover_foreground)
+                                                        .child(if note.is_empty() {
+                                                            "（无备注）".to_string()
+                                                        } else {
+                                                            note.clone()
+                                                        }),
+                                                )
+                                                .child(
+                                                    div()
+                                                        .text_xs()
+                                                        .text_color(cx.theme().muted_foreground)
+                                                        .child(addr.clone()),
+                                                )
+                                        })
+                                        .build(window, cx)
+                                    })
                                     .child(
                                         h_flex()
                                             .w_full()
