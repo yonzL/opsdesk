@@ -216,6 +216,63 @@ impl SessionWindow {
         .detach();
     }
 
+    /// 把本机剪贴板文本写到被控端（监视会话不发送）。
+    fn set_clipboard_remote(&mut self) {
+        if !self.can_control() {
+            self.status = "监视会话不允许写剪贴板".into();
+            return;
+        }
+        let text = crate::infra::clipboard::get_text().unwrap_or_default();
+        if text.is_empty() {
+            self.status = "本机剪贴板没有文本".into();
+            return;
+        }
+        let Ok(mut guard) = self.conn.lock() else {
+            return;
+        };
+        let Some(c) = guard.as_mut() else {
+            self.status = "未连接".into();
+            return;
+        };
+        self.status = match c.set_clipboard(&text) {
+            Ok(()) => format!("已同步剪贴板（{} 字符）", text.chars().count()),
+            Err(e) => format!("同步剪贴板失败：{e}"),
+        };
+    }
+
+    /// 向被控端发 Ctrl+Alt+Del。
+    fn send_cad_remote(&mut self) {
+        if !self.can_control() {
+            self.status = "监视会话不允许发送组合键".into();
+            return;
+        }
+        let Ok(mut guard) = self.conn.lock() else {
+            return;
+        };
+        let Some(c) = guard.as_mut() else {
+            self.status = "未连接".into();
+            return;
+        };
+        self.status = match c.send_cad() {
+            Ok(()) => "已发送 Ctrl+Alt+Del".into(),
+            Err(e) => format!("发送失败：{e}"),
+        };
+    }
+
+    /// 让被控端截图（存到它自己的 inbox）。
+    fn screenshot_remote(&mut self) {
+        let Ok(mut guard) = self.conn.lock() else {
+            return;
+        };
+        let Some(c) = guard.as_mut() else {
+            self.status = "未连接".into();
+            return;
+        };
+        self.status = match c.screenshot() {
+            Ok(path) => format!("已保存到被控端：{path}"),
+            Err(e) => format!("截图失败：{e}"),
+        };
+    }
     /// 连续推流：每 250ms 取一帧（约 4 fps），HUD 顺便更新帧率与码率。
     ///
     /// 说明：取帧是**阻塞**调用（内部是同步 socket）。250ms 一轮、单帧几十毫秒，

@@ -147,12 +147,16 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
             continue;
         }
         // **服务端强制**：监视角色不注入任何键鼠（TightVNC 2.8.90 同款做法）
-        if matches!(req, Request::Input { .. }) && role == PeerRole::Monitor {
+        if matches!(
+            req,
+            Request::Input { .. } | Request::SetClipboard { .. } | Request::SendCad
+        ) && role == PeerRole::Monitor
+        {
             report.denied_ops += 1;
             wire::write_frame(
                 &mut writer,
                 &Response::Denied {
-                    reason: "监视密钥不能操作键鼠（服务端拒绝）".into(),
+                    reason: "监视密钥不能操作键鼠/剪贴板/组合键（服务端拒绝）".into(),
                 },
             )?;
             continue;
@@ -169,6 +173,57 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                     },
                 )?,
             },
+            Request::SetClipboard { text } => match crate::infra::clipboard::set_text(&text) {
+                Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
+                Err(e) => wire::write_frame(
+                    &mut writer,
+                    &Response::Error {
+                        reason: format!("写剪贴板失败: {e}"),
+                    },
+                )?,
+            },
+            Request::GetClipboard => match crate::infra::clipboard::get_text() {
+                Ok(text) => wire::write_frame(&mut writer, &Response::Clipboard { text })?,
+                Err(e) => wire::write_frame(
+                    &mut writer,
+                    &Response::Error {
+                        reason: format!("读剪贴板失败: {e}"),
+                    },
+                )?,
+            },
+            Request::SendCad => match crate::infra::input::send_cad() {
+                Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
+                Err(e) => wire::write_frame(
+                    &mut writer,
+                    &Response::Error {
+                        reason: format!("发送 Ctrl+Alt+Del 失败: {e}"),
+                    },
+                )?,
+            },
+            Request::Screenshot => {
+                // 存到被控端自己的 inbox，回路径给客户端
+                let name = format!("screenshot-{}.jpg", crate::infra::logfile::today());
+                let path = cfg.inbox.join(&name);
+                match crate::infra::screen::capture_main_screen().and_then(|c| {
+                    crate::infra::screen::encode_jpeg(&c, 85)
+                }) {
+                    Ok(jpg) => {
+                        let _ = std::fs::write(&path, &jpg);
+                        wire::write_frame(
+                            &mut writer,
+                            &Response::Saved {
+                                path: path.display().to_string(),
+                            },
+                        )?
+                    }
+                    Err(e) => wire::write_frame(
+                        &mut writer,
+                        &Response::Error {
+                            reason: format!("截图失败: {e}"),
+                        },
+                    )?,
+                }
+            }
             Request::Frame => {
                 // 两种角色都能看（监视角色本来就是"只看+截图"）
                 // 抓屏后立刻压成 JPEG（原始 BGRA 太大，见 screen.rs 注释）
@@ -375,6 +430,8 @@ pub fn collect_responses(responses: &[Response]) -> BTreeMap<String, usize> {
             Response::Verified { .. } => "verified",
             Response::Listing(_) => "listing",
             Response::Pong => "pong",
+            Response::Clipboard { .. } => "clipboard",
+            Response::Saved { .. } => "saved",
 
         };
         *m.entry(key.to_string()).or_insert(0) += 1;

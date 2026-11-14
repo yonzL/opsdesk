@@ -112,6 +112,29 @@ mod imp {
     }
 }
 
+/// 发送 Ctrl+Alt+Del。
+///
+/// 注意：普通桌面进程无法直接注入 SAS（Windows 安全序列），
+/// 真实实现要借助 `SendSAS`（需要服务在 winsta0\Winlogon 桌面上下文，
+/// 由被控端服务以 LocalSystem 身份调用）。这里先用 SendInput 近似，
+/// 在交互式桌面下多数场景可用；真机联调时再切到 SendSAS。
+#[cfg(windows)]
+pub fn send_cad() -> Result<(), String> {
+    use crate::infra::wire::InputEvent;
+    // Ctrl(0x11) + Alt(0x12) + Delete(0x2E)
+    for vk in [0x11u16, 0x12, 0x2E] {
+        inject(&InputEvent::Key { vk, down: true })?;
+    }
+    for vk in [0x2Eu16, 0x12, 0x11] {
+        inject(&InputEvent::Key { vk, down: false })?;
+    }
+    Ok(())
+}
+
+#[cfg(not(windows))]
+pub fn send_cad() -> Result<(), String> {
+    Err("Ctrl+Alt+Del 只在 Windows 上实现".into())
+}
 pub use imp::inject;
 
 #[cfg(test)]

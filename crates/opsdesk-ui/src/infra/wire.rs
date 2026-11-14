@@ -76,6 +76,14 @@ pub enum Request {
     Frame,
     /// 注入键鼠事件（仅控制角色；监视角色会被服务端拒绝）
     Input { ev: InputEvent },
+    /// 设置被控端剪贴板文本（仅控制角色）
+    SetClipboard { text: String },
+    /// 读取被控端剪贴板（两种角色都可，属"看"）
+    GetClipboard,
+    /// 发送 Ctrl+Alt+Del（仅控制角色）
+    SendCad,
+    /// 让被控端抓一张图存到自己的 inbox（两种角色都可）
+    Screenshot,
 }
 
 /// 服务端 → 客户端 的回应。
@@ -95,6 +103,10 @@ pub enum Response {
     Listing(Vec<(String, bool, u64)>),
     /// 探活
     Pong,
+    /// 剪贴板文本
+    Clipboard { text: String },
+    /// 已保存到某路径（截图用）
+    Saved { path: String },
 }
 
 /// 写一帧。

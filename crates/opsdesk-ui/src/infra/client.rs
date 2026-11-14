@@ -195,6 +195,50 @@ impl WireClient {
         }
     }
 
+    /// 设置被控端剪贴板（监视角色会被服务端拒）。
+    pub fn set_clipboard(&mut self, text: &str) -> Result<(), String> {
+        wire::write_frame(&mut self.stream, &Request::SetClipboard { text: text.into() })
+            .map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Ok => Ok(()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 读被控端剪贴板（两种角色都可以）。
+    pub fn get_clipboard(&mut self) -> Result<String, String> {
+        wire::write_frame(&mut self.stream, &Request::GetClipboard).map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Clipboard { text } => Ok(text),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 发送 Ctrl+Alt+Del（监视角色会被服务端拒）。
+    pub fn send_cad(&mut self) -> Result<(), String> {
+        wire::write_frame(&mut self.stream, &Request::SendCad).map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Ok => Ok(()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 让被控端截图并存到它自己的 inbox，返回路径。
+    pub fn screenshot(&mut self) -> Result<String, String> {
+        wire::write_frame(&mut self.stream, &Request::Screenshot).map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Saved { path } => Ok(path),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
     /// 主动断开（让服务端尽快看到 EOF）。
     pub fn close(mut self) {
         let _ = self.stream.flush();
@@ -399,6 +443,42 @@ mod tests {
         c.close();
         let report = handle.join().unwrap().expect("有报告");
         assert_eq!(report.denied_ops, 0);
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monitor_role_cannot_write_clipboard_or_send_cad() {
+        use crate::infra::wire::InputEvent;
+        let _ = InputEvent::Key { vk: 0, down: false };
+        let (ctrl, _kp) = keys("mon-ops");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 41;
+        let mon = KeyPair::from_seed(&seed);
+        let dir = std::env::temp_dir().join(format!("opsdesk-monops-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mon_path = dir.join("mon.key");
+        mon.save(&mon_path).unwrap();
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: Some(mon.fingerprint()),
+            },
+            inbox: dir.join("inbox"),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).unwrap();
+
+        assert!(c.set_clipboard("hello").unwrap_err().contains("被拒"), "监视不能写剪贴板");
+        assert!(c.send_cad().unwrap_err().contains("被拒"), "监视不能发组合键");
+        // 截图属于"看"，放行（服务端可能因无桌面会话失败，但不应是被拒）
+        match c.screenshot() {
+            Ok(path) => assert!(!path.is_empty()),
+            Err(e) => assert!(!e.contains("被拒"), "截图不该被权限拒绝：{e}"),
+        }
+        c.close();
+        let report = handle.join().unwrap().expect("有报告");
+        assert!(report.denied_ops >= 2, "至少两次被拒，实际 {}", report.denied_ops);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
