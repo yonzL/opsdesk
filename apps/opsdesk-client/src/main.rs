@@ -66,14 +66,15 @@ impl ThemeArg {
 
 #[cfg(feature = "ui")]
 fn open_ui(theme: ThemeArg) -> Result<()> {
-    use opsdesk_ui::app::{self, ThemePreference};
+    use opsdesk_ui::app::ThemePreference;
     let pref = match theme {
         ThemeArg::Dark => ThemePreference::Dark,
         ThemeArg::Light => ThemePreference::Light,
         ThemeArg::System => ThemePreference::System,
     };
-    tracing::info!(?pref, "打开控制台");
-    app::run(pref)
+    let book = exe_dir().join("book.json");
+    tracing::info!(?pref, path = %book.display(), "打开通讯录");
+    opsdesk_ui::window::book::run(book, pref)
 }
 
 #[cfg(not(feature = "ui"))]

@@ -14,6 +14,7 @@ ui = ["dep:gpui-kit", "dep:gpui-component"]
 gpui-kit = { workspace = true, optional = true }
 gpui-component = { workspace = true, optional = true }
 log.workspace = true
+tracing = "0.1"
 anyhow.workspace = true
 serde.workspace = true
 serde_json.workspace = true

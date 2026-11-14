@@ -8,9 +8,13 @@
 //! 目前只有 S0 骨架：能开窗口、能落日志、能切主题。
 
 pub mod infra;
+pub mod state;
 
 #[cfg(feature = "ui")]
 pub mod app;
+
+#[cfg(feature = "ui")]
+pub mod window;
 
 /// 供 `main` 打印的版本信息（不依赖 ui feature）。
 pub fn version_line() -> String {

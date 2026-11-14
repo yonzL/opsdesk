@@ -15,7 +15,7 @@ pub enum ThemePreference {
 }
 
 impl ThemePreference {
-    fn mode(self) -> gpui_component::ThemeMode {
+    pub(crate) fn mode(self) -> gpui_component::ThemeMode {
         match self {
             // TODO(S1): 读 HKCU\...\Themes\Personalize\AppsUseLightTheme 决定深/浅
             ThemePreference::System => gpui_component::ThemeMode::Light,
