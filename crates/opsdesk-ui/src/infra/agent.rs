@@ -289,6 +289,30 @@ pub fn serve_once(
     serve_on(0, cfg)
 }
 
+/// 长期监听：循环接受连接（被控端真实形态——一台机器会被反复连接）。
+pub fn serve_loop(
+    port: u16,
+    cfg: AgentConfig,
+    max_connections: Option<usize>,
+) -> std::io::Result<(u16, std::thread::JoinHandle<Vec<SessionReport>>)> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
+    let addr = listener.local_addr()?;
+    let cfg = Arc::new(cfg);
+    let handle = std::thread::spawn(move || {
+        let mut reports = Vec::new();
+        let limit = max_connections.unwrap_or(usize::MAX);
+        for _ in 0..limit {
+            let Ok((stream, _peer)) = listener.accept() else {
+                break;
+            };
+            if let Ok(r) = handle_connection(stream, &cfg) {
+                reports.push(r);
+            }
+        }
+        reports
+    });
+    Ok((addr.port(), handle))
+}
 /// 指定端口监听（0 = 由系统分配）。
 pub fn serve_on(
     port: u16,

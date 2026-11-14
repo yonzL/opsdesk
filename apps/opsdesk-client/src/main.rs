@@ -258,14 +258,22 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
     let want_port: u16 = get("--port")
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
-    let (port, handle) = opsdesk_ui::infra::agent::serve_on(want_port, cfg)
+    let max_conn: Option<usize> = get("--max").and_then(|v| v.parse().ok());
+    let (port, handle) = opsdesk_ui::infra::agent::serve_loop(want_port, cfg, max_conn)
         .map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
     say(format!("{{\"listening\":{port}}}"));
     match handle.join() {
-        Ok(Some(r)) => say(format!(
-            "{{\"role\":\"{:?}\",\"written\":{},\"sha_match\":{},\"denied\":{}}}",
-            r.role, r.written_bytes, r.sha_match.map(|b| b as i32).unwrap_or(-1), r.denied_ops
-        )),
+        Ok(reports) if !reports.is_empty() => {
+            for r in reports {
+                say(format!(
+                    "{{\"role\":\"{:?}\",\"written\":{},\"sha_match\":{},\"denied\":{}}}",
+                    r.role,
+                    r.written_bytes,
+                    r.sha_match.map(|b| b as i32).unwrap_or(-1),
+                    r.denied_ops
+                ));
+            }
+        }
         _ => say("{\"role\":null}"),
     }
     Ok(())

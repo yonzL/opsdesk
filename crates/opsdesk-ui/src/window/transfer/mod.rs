@@ -118,6 +118,10 @@ pub struct TransferWindow {
     rename_input: gpui_kit::Entity<gpui_component::input::InputState>,
     /// 下次刷新界面（后台进度靠它追上）
     _tick: Option<gpui_kit::Task<()>>,
+    /// 连接任务（必须持有，否则会在作用域结束时被回收）
+    conn_task: Option<gpui_kit::Task<()>>,
+    /// 上传任务（同上）
+    upload_task: Option<gpui_kit::Task<()>>,
 }
 
 impl TransferWindow {
@@ -167,6 +171,8 @@ impl TransferWindow {
             queue: Arc::new(Mutex::new(TransferQueue::new())),
             status: "左侧双击文件上传；右侧双击文件夹进入".into(),
             _tick: Some(tick),
+            conn_task: None,
+            upload_task: None,
         };
         // 不在构造期发起网络请求（避免窗口尚未就绪就开任务）；由用户点「连接被控端」
         me
@@ -187,7 +193,7 @@ impl TransferWindow {
         tracing::info!(%addr, key = %key_path.display(), "传输窗口：开始连接被控端");
         self.status = format!("正在连接 {addr}…");
         let conn = self.conn.clone();
-        cx.spawn_in(window, async move |this, cx| {
+        self.conn_task = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
                     match crate::infra::client::WireClient::connect(&addr, &key_path) {
@@ -221,13 +227,13 @@ impl TransferWindow {
                     }
                     Err(e) => {
                         v.connected = false;
+                        tracing::warn!(error = %e, "传输窗口：连接失败");
                         v.status = format!("连接失败：{e}（继续用本地模拟模式）");
                     }
                 }
                 cx.notify();
             });
-        })
-        .detach();
+        }));
     }
 
     fn enqueue(&mut self, dir: Direction, src_pane: &Pane, dst_dir: &PathBuf) {
@@ -752,7 +758,17 @@ impl Render for TransferWindow {
                             .min_w_0()
                             .gap_2()
                             .child(self.pane_view(&self.local, "本机", "lf", true, cx))
-                            .child(self.pane_view(&self.remote, "被控端（本地模拟）", "rf", false, cx)),
+                            .child(self.pane_view(
+                                &self.remote,
+                                if self.connected {
+                                    "被控端"
+                                } else {
+                                    "被控端（本地模拟）"
+                                },
+                                "rf",
+                                false,
+                                cx,
+                            )),
                     )
                     .child(div().text_xs().child("队列"))
                     .child(

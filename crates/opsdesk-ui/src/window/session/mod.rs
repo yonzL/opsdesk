@@ -439,6 +439,8 @@ mod tests {
             monitors: Monitors::All,
             scale: Scale::Fit,
             connected: false,
+            control: None,
+            rtt_ms: None,
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -455,6 +457,8 @@ mod tests {
             monitors: Monitors::All,
             scale: Scale::Fit,
             connected: false,
+            control: None,
+            rtt_ms: None,
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
