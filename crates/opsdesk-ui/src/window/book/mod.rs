@@ -311,8 +311,31 @@ impl BookWindow {
                 self.save_or_log();
             }
             // 会话/推送属于 S4/S2，先占位不误报成功
-            I::OpenSession | I::Push => {
-                tracing::info!(group = a.group, host = a.host, "会话/推送尚未实现（S2/S4）");
+            I::Push => {
+                // 在 Action handler（真实 UI 回调）里开窗口——不要在 ticker/render 里开
+                let addr = self
+                    .state
+                    .groups()
+                    .get(a.group)
+                    .and_then(|g| g.hosts.get(a.host))
+                    .map(|h| h.addr.clone());
+                let hosts: Vec<String> = self
+                    .state
+                    .groups()
+                    .iter()
+                    .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
+                    .collect();
+                let data_dir = self
+                    .state
+                    .path()
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(std::env::temp_dir);
+                tracing::info!(?addr, "菜单：打开推送窗口");
+                crate::window::push::open(&mut *cx, hosts, addr, data_dir);
+            }
+            I::OpenSession => {
+                tracing::info!(group = a.group, host = a.host, "会话尚未实现（S4）");
             }
         }
         cx.notify();
@@ -374,6 +397,8 @@ impl BookWindow {
                     "edit" => I::Edit,
                     "up" => I::Up,
                     "down" => I::Down,
+                    "push" => I::Push,
+                    "open" => I::OpenSession,
                     _ => I::Delete,
                 };
                 self.on_host_action(

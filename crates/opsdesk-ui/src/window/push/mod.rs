@@ -61,6 +61,8 @@ struct Shared {
     running: bool,
     /// 结束后的报告
     report: Option<push_run::RunReport>,
+    /// 推送日志（最近若干条）
+    logs: Vec<String>,
 }
 
 pub struct PushWindow {
@@ -70,6 +72,8 @@ pub struct PushWindow {
     /// 勾选状态
     picked: std::collections::HashSet<String>,
     status: String,
+    /// 是否展开主机勾选面板
+    show_picker: bool,
     _tick: Option<gpui_kit::Task<()>>,
 }
 
@@ -92,6 +96,7 @@ impl PushWindow {
             conflict: Conflict::Overwrite,
             running: false,
             report: None,
+            logs: Vec::new(),
         }));
 
         // 2 秒 ticker：让界面追上后台进度（不在渲染里做 I/O）
@@ -110,6 +115,7 @@ impl PushWindow {
             hosts,
             picked,
             status: "选择文件与主机后点「开始分发」".into(),
+            show_picker: false,
             _tick: Some(task),
         }
     }
@@ -137,7 +143,7 @@ impl PushWindow {
     }
 
     fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let (src, base, conflict) = {
+        let (src, base, _conflict) = {
             let s = self.shared.lock().unwrap();
             (s.src.clone(), s.base.clone(), s.conflict)
         };
@@ -254,84 +260,191 @@ impl PushWindow {
 
 impl Render for PushWindow {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let (rows, conflict, src_label, running, concurrency) = {
+        let (rows, conflict, src_label, running, concurrency, logs) = {
             let s = self.shared.lock().unwrap();
             (
                 s.push
                     .rows()
                     .iter()
-                    .map(|r| {
-                        (
-                            r.addr.clone(),
-                            r.state,
-                            r.percent,
-                            r.note.clone(),
-                        )
-                    })
+                    .map(|r| (r.addr.clone(), r.state, r.percent, r.note.clone()))
                     .collect::<Vec<_>>(),
                 s.conflict,
                 s.src
                     .as_ref()
                     .map(|p| p.display().to_string())
-                    .unwrap_or_else(|| "（未选择）".into()),
+                    .unwrap_or_else(|| "（未选择文件）".into()),
                 s.running,
                 s.push.concurrency(),
+                s.logs.clone(),
             )
         };
+        let faint = cx.theme().muted_foreground;
 
-        // 主机选择（未开始时显示）
-        let mut picker = gpui_component::v_flex().gap_1().w_full().min_w_0();
-        for h in self.hosts.clone() {
-            let checked = self.picked.contains(&h);
-            let addr = h.clone();
-            picker = picker.child(
+        // ── 第一行：文件 + 路径
+        let file_row = gpui_component::h_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                gpui_component::button::Button::new("pick")
+                    .label("文件")
+                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| this.pick_file(w, cx))),
+            )
+            .child(
                 div()
-                    .id(gpui_kit::SharedString::from(format!("pick-{h}")))
-                    .w_full()
-                    .h(gpui_kit::px(24.0))
+                    .flex_1()
+                    .min_w_0()
+                    .h(gpui_kit::px(28.0))
+                    .px_2()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
                     .flex()
                     .items_center()
-                    .gap_2()
-                    .child(
-                        gpui_component::Icon::new(if checked {
-                            gpui_kit::assets::IconName::SquareCheck
-                        } else {
-                            gpui_kit::assets::IconName::Square
-                        })
-                        .w(gpui_kit::px(14.0))
-                        .h(gpui_kit::px(14.0))
-                        .text_color(cx.theme().primary),
-                    )
-                    .child(div().text_sm().child(h.clone()))
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            if !this.picked.remove(&addr) {
-                                this.picked.insert(addr.clone());
-                            }
-                            cx.notify();
-                        }),
-                    ),
+                    .child(div().w_full().min_w_0().truncate().text_sm().child(src_label)),
             );
+
+        // ── 第二行：选择主机 / 全局操作
+        let tool_row = gpui_component::h_flex()
+            .w_full()
+            .gap_2()
+            .child(
+                gpui_component::button::Button::new("pickhosts")
+                    .label(format!("选择主机（已选 {}）", self.picked.len()))
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        this.show_picker = !this.show_picker;
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("conc")
+                    .label(format!("并发 {concurrency}"))
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        if let Ok(mut s) = this.shared.lock() {
+                            let next = if s.push.concurrency() >= 4 {
+                                1
+                            } else {
+                                s.push.concurrency() + 1
+                            };
+                            s.push.set_concurrency(next);
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("conflict")
+                    .label(conflict.label())
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        if let Ok(mut s) = this.shared.lock() {
+                            s.conflict = s.conflict.next();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                gpui_component::button::Button::new("pauseall")
+                    .label("全部暂停/恢复")
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        if let Ok(mut s) = this.shared.lock() {
+                            for i in 0..s.push.rows().len() {
+                                s.push.toggle_pause(i);
+                            }
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("cancelall")
+                    .label("全部取消")
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        if let Ok(mut s) = this.shared.lock() {
+                            s.push.cancel_pending();
+                        }
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("start")
+                    .label(if running { "分发中…" } else { "开始分发" })
+                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
+                        if !this.shared.lock().unwrap().running {
+                            this.start(w, cx);
+                        }
+                    })),
+            );
+
+        // ── 主机选择面板（点「选择主机」才展开）
+        let mut picker = gpui_component::v_flex().gap_1().w_full().min_w_0();
+        if self.show_picker {
+            for h in self.hosts.clone() {
+                let checked = self.picked.contains(&h);
+                let addr = h.clone();
+                picker = picker.child(
+                    div()
+                        .id(gpui_kit::SharedString::from(format!("pick-{h}")))
+                        .w_full()
+                        .h(gpui_kit::px(24.0))
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(
+                            gpui_component::Icon::new(if checked {
+                                gpui_kit::assets::IconName::SquareCheck
+                            } else {
+                                gpui_kit::assets::IconName::Square
+                            })
+                            .w(gpui_kit::px(14.0))
+                            .h(gpui_kit::px(14.0))
+                            .text_color(cx.theme().primary),
+                        )
+                        .child(div().text_sm().child(h.clone()))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                if !this.picked.remove(&addr) {
+                                    this.picked.insert(addr.clone());
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
         }
 
-        // 进度表
-        let mut table = gpui_component::v_flex().gap_1().w_full().min_w_0();
+        // ── 表头 + 行（主机 / 进度 / 操作）
+        let header = gpui_component::h_flex()
+            .w_full()
+            .gap_2()
+            .h(gpui_kit::px(24.0))
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(div().w(gpui_kit::px(150.0)).flex_shrink_0().text_xs().child("主机"))
+            .child(div().flex_1().min_w_0().text_xs().child("进度"))
+            .child(div().w(gpui_kit::px(220.0)).flex_shrink_0().text_xs().child("操作"));
+
+        let mut table = gpui_component::v_flex().w_full().min_w_0().child(header);
+        if rows.is_empty() {
+            table = table.child(div().p_2().text_xs().text_color(faint).child("还没有主机：点「选择主机」勾选"));
+        }
         for (i, (addr, state, percent, note)) in rows.iter().enumerate() {
             let color = match state {
                 RowState::Done => cx.theme().success,
                 RowState::Failed => cx.theme().danger,
-                RowState::Skipped | RowState::Paused | RowState::Cancelled => {
-                    cx.theme().muted_foreground
-                }
+                RowState::Skipped | RowState::Paused | RowState::Cancelled => faint,
                 _ => cx.theme().foreground,
             };
+            let a_pri = addr.clone();
+            let a_pause = addr.clone();
+            let a_retry = addr.clone();
+            let a_cancel = addr.clone();
             table = table.child(
                 gpui_component::h_flex()
                     .w_full()
                     .min_w_0()
                     .gap_2()
-                    .h(gpui_kit::px(26.0))
+                    .h(gpui_kit::px(30.0))
+                    .border_b_1()
+                    .border_color(cx.theme().border)
                     .child(
                         div()
                             .w(gpui_kit::px(150.0))
@@ -341,88 +454,101 @@ impl Render for PushWindow {
                             .child(addr.clone()),
                     )
                     .child(
-                        div()
+                        gpui_component::v_flex()
                             .flex_1()
                             .min_w_0()
-                            .h(gpui_kit::px(6.0))
-                            .rounded_full()
-                            .bg(cx.theme().border)
+                            .gap_1()
+                            .justify_center()
                             .child(
                                 div()
+                                    .w_full()
+                                    .min_w_0()
                                     .h(gpui_kit::px(6.0))
                                     .rounded_full()
-                                    .bg(color)
-                                    .w(gpui_kit::relative(*percent as f32 / 100.0)),
+                                    .bg(cx.theme().border)
+                                    .child(
+                                        div()
+                                            .h(gpui_kit::px(6.0))
+                                            .rounded_full()
+                                            .bg(color)
+                                            .w(gpui_kit::relative(*percent as f32 / 100.0)),
+                                    ),
+                            )
+                            .child(
+                                div()
+                                    .w_full()
+                                    .min_w_0()
+                                    .truncate()
+                                    .text_xs()
+                                    .text_color(color)
+                                    .child(format!("{}  {}  {}", state.label(), percent, note)),
                             ),
                     )
                     .child(
-                        div()
-                            .w_10()
+                        gpui_component::h_flex()
+                            .w(gpui_kit::px(220.0))
                             .flex_shrink_0()
-                            .text_xs()
-                            .text_color(color)
-                            .child(format!("{percent}%")),
-                    )
-                    .child(
-                        div()
-                            .w_16()
-                            .flex_shrink_0()
-                            .text_xs()
-                            .text_color(color)
-                            .child(state.label()),
-                    )
-                    .child({
-                        let a = addr.clone();
-                        gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
-                            "up-{i}"
-                        )))
-                        .label("优先")
-                        .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            if let Ok(mut s) = this.shared.lock() {
-                                let idx = s.push.rows().iter().position(|r| r.addr == a).unwrap_or(0);
-                                s.push.priority(idx);
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .child({
-                        let a = addr.clone();
-                        gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
-                            "pause-{i}"
-                        )))
-                        .label("暂停")
-                        .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            if let Ok(mut s) = this.shared.lock() {
-                                let idx = s.push.rows().iter().position(|r| r.addr == a).unwrap_or(0);
-                                s.push.toggle_pause(idx);
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .child({
-                        let a = addr.clone();
-                        gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
-                            "cancel-{i}"
-                        )))
-                        .label("取消")
-                        .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            if let Ok(mut s) = this.shared.lock() {
-                                let idx = s.push.rows().iter().position(|r| r.addr == a).unwrap_or(0);
-                                s.push.cancel(idx);
-                            }
-                            cx.notify();
-                        }))
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_xs()
-                            .text_color(cx.theme().muted_foreground)
-                            .child(note.clone()),
+                            .gap_1()
+                            .child(
+                                gpui_component::button::Button::new(gpui_kit::SharedString::from(
+                                    format!("pri-{i}"),
+                                ))
+                                .label("优先")
+                                .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                    this.row_call(&a_pri, |st, idx| {
+                                        st.priority(idx);
+                                    });
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new(gpui_kit::SharedString::from(
+                                    format!("pau-{i}"),
+                                ))
+                                .label("暂停")
+                                .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                    this.row_call(&a_pause, |st, idx| {
+                                        st.toggle_pause(idx);
+                                    });
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new(gpui_kit::SharedString::from(
+                                    format!("retry-{i}"),
+                                ))
+                                .label("重试")
+                                .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                    if let Ok(mut s) = this.shared.lock() {
+                                        if let Some(idx) =
+                                            s.push.rows().iter().position(|r| r.addr == a_retry)
+                                        {
+                                            s.push.retry_row(idx);
+                                        }
+                                    }
+                                    cx.notify();
+                                })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new(gpui_kit::SharedString::from(
+                                    format!("can-{i}"),
+                                ))
+                                .label("取消")
+                                .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                    this.row_call(&a_cancel, |st, idx| {
+                                        st.cancel(idx);
+                                    });
+                                    cx.notify();
+                                })),
+                            ),
                     ),
             );
+        }
+
+        // ── 推送日志
+        let mut log_box = gpui_component::v_flex().w_full().min_w_0().gap_1();
+        for line in logs.iter().rev().take(6) {
+            log_box = log_box.child(div().text_xs().text_color(faint).child(line.clone()));
         }
 
         gpui_component::v_flex()
@@ -441,79 +567,43 @@ impl Render for PushWindow {
                     .min_w_0()
                     .p_3()
                     .gap_2()
+                    .child(file_row)
+                    .child(tool_row)
+                    .child(picker)
                     .child(
-                        gpui_component::h_flex()
-                            .gap_2()
-                            .child(
-                                gpui_component::button::Button::new("pick")
-                                    .label("选择文件")
-                                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
-                                        this.pick_file(w, cx);
-                                    })),
-                            )
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_sm()
-                                    .child(src_label),
-                            ),
-                    )
-                    .child(
-                        gpui_component::h_flex()
-                            .gap_2()
-                            .child(
-                                gpui_component::button::Button::new("conflict")
-                                    .label(conflict.label())
-                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        if let Ok(mut s) = this.shared.lock() {
-                                            s.conflict = s.conflict.next();
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                gpui_component::button::Button::new("conc")
-                                    .label(format!("并发 {concurrency}"))
-                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        if let Ok(mut s) = this.shared.lock() {
-                                            let next = if s.push.concurrency() >= 4 {
-                                                1
-                                            } else {
-                                                s.push.concurrency() + 1
-                                            };
-                                            s.push.set_concurrency(next);
-                                        }
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                gpui_component::button::Button::new("start")
-                                    .label(if running { "分发中…" } else { "开始分发" })
-                                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
-                                        if !this.shared.lock().unwrap().running {
-                                            this.start(w, cx);
-                                        }
-                                    })),
-                            ),
-                    )
-                    .child(div().text_xs().text_color(cx.theme().muted_foreground).child(self.status.clone()))
-                    .child(
-                        gpui_component::v_flex()
+                        div()
                             .flex_1()
                             .min_w_0()
                             .overflow_hidden()
-                            .gap_2()
-                            .child(div().text_xs().child("主机（勾选要分发到的机器）"))
-                            .child(gpui_component::v_flex().max_h(gpui_kit::px(150.0)).overflow_hidden().child(picker))
-                            .child(div().text_xs().child("进度"))
-                            .child(div().flex_1().min_w_0().overflow_hidden().child(table)),
+                            .child(table),
+                    )
+                    .child(
+                        gpui_component::v_flex()
+                            .w_full()
+                            .min_w_0()
+                            .h(gpui_kit::px(110.0))
+                            .p_2()
+                            .gap_1()
+                            .rounded_md()
+                            .border_1()
+                            .border_color(cx.theme().border)
+                            .child(div().text_xs().child("推送日志"))
+                            .child(log_box),
                     ),
             )
     }
 }
 
+impl PushWindow {
+    /// 按地址找到行再执行操作（避免各处重复写 position 查找）。
+    fn row_call(&mut self, addr: &str, f: impl FnOnce(&mut PushState, usize)) {
+        if let Ok(mut s) = self.shared.lock() {
+            if let Some(idx) = s.push.rows().iter().position(|r| r.addr == addr) {
+                f(&mut s.push, idx);
+            }
+        }
+    }
+}
 /// 在**同一个 App** 里开推送窗口（不能起第二个 `application()`）。
 pub fn open(
     cx: &mut App,
@@ -532,7 +622,15 @@ pub fn open(
     };
     let base = data_dir.join("push-targets");
     tracing::info!(hosts = hosts.len(), ?preselect, base = %base.display(), "push::open");
-    let _ = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| PushWindow::new(hosts.clone(), base.clone(), preselect.clone(), w, cx))
+    let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
+        tracing::info!("open_window 调用中…");
+        tracing::info!("push 窗口构建中…");
+        let v = cx.new(|cx| PushWindow::new(hosts.clone(), base.clone(), preselect.clone(), w, cx));
+        tracing::info!("push 视图已建");
+        v
     });
+    match opened {
+        Ok(_) => tracing::info!("推送窗口已打开"),
+        Err(e) => tracing::error!(error = %format!("{e:#}"), "推送窗口打开失败"),
+    }
 }

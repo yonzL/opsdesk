@@ -278,6 +278,25 @@ impl PushState {
         n
     }
 
+    /// 单台重试：失败的行回到排队（保留已传字节 = 断点续传）。
+    pub fn retry_row(&mut self, index: usize) -> bool {
+        match self.rows.get_mut(index) {
+            Some(r) if r.state == RowState::Failed => {
+                r.state = RowState::Queued;
+                r.note = "重试中".into();
+                true
+            }
+            Some(r) if r.state == RowState::Cancelled => {
+                r.state = RowState::Queued;
+                r.sent = 0;
+                r.percent = 0;
+                r.note = "重新排队".into();
+                true
+            }
+            _ => false,
+        }
+    }
+
     /// 单台取消。
     pub fn cancel(&mut self, index: usize) -> bool {
         match self.rows.get_mut(index) {
