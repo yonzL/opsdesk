@@ -90,6 +90,7 @@ mod tests {
         let cfg = AppConfig {
             window_w: 900.0,
             window_h: 640.0,
+            double_click: "monitor".to_string(),
         };
         cfg.save(&path).expect("save");
         let back = AppConfig::load(&path);

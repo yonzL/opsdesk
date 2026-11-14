@@ -50,39 +50,21 @@ pub fn file_name_for(date: &str) -> String {
 ///
 /// `date` 用 `YYYY-MM-DD`，由调用方决定（便于测试注入固定日期）。
 pub fn append(dir: &Path, date: &str, record: &PushRecord) -> std::io::Result<PathBuf> {
-    std::fs::create_dir_all(dir)?;
-    let path = dir.join(file_name_for(date));
-    let mut f = std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)?;
-    writeln!(f, "{}", record.to_line())?;
-    Ok(path)
+    // 与审计日志共用同一套轮转规则（按天切 + 100 MB 再切）
+    crate::infra::logfile::append_line(
+        dir,
+        "push",
+        date,
+        &record.to_line(),
+        crate::infra::logfile::MAX_BYTES,
+    )
 }
 
 /// 需要清理的过期日志（超过 `keep_days` 的 `push-*.log`）。
 ///
 /// 纯函数：只根据"文件名里的日期 + 今天"判断，方便单测；真正删除交给调用方。
 pub fn expired(files: &[String], today: &str, keep_days: u32) -> Vec<String> {
-    let Ok(today_days) = days_from_civil(today) else {
-        return Vec::new();
-    };
-    files
-        .iter()
-        .filter(|name| {
-            let Some(date) = name
-                .strip_prefix("push-")
-                .and_then(|s| s.strip_suffix(".log"))
-            else {
-                return false;
-            };
-            match days_from_civil(date) {
-                Ok(d) => today_days.saturating_sub(d) > keep_days as i64,
-                Err(_) => false,
-            }
-        })
-        .cloned()
-        .collect()
+    crate::infra::logfile::expired(files, "push", today, keep_days)
 }
 
 /// `YYYY-MM-DD` → 自 1970-01-01 起的天数（避免引入 chrono）。

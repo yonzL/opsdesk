@@ -33,6 +33,8 @@ pub struct BookWindow {
     pending_push: Option<String>,
     /// 待打开权限窗口（ticker 里开）
     pending_perm: bool,
+    /// 待打开审计窗口
+    pending_audit: bool,
 }
 
 impl BookWindow {
@@ -59,6 +61,7 @@ impl BookWindow {
             pref: crate::app::ThemePreference::System,
             pending_push: None,
             pending_perm: false,
+            pending_audit: false,
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
             _tick: None,
@@ -75,6 +78,16 @@ impl BookWindow {
                     .await;
                 let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, cx: &mut gpui_kit::Context<Self>| {
                     // 待开推送窗口：在这里开（不在 render 里开窗口）
+                    if this.pending_audit {
+                        this.pending_audit = false;
+                        let log_dir = this
+                            .state
+                            .path()
+                            .parent()
+                            .map(|p| p.join("logs"))
+                            .unwrap_or_else(std::env::temp_dir);
+                        crate::window::audit::open(&mut *cx, log_dir);
+                    }
                     if this.pending_perm {
                         this.pending_perm = false;
                         let data_dir = this
@@ -468,15 +481,47 @@ impl BookWindow {
                         crate::state::perm::KeyRegistry::new()
                     }
                 };
-                match reg.resolve(&key_name) {
-                    Ok(k) => tracing::info!(
-                        host = a.host,
-                        intent = intent.as_str(),
-                        key = %k.name,
-                        "准备打开会话（S4 未实现）：权限由服务端按公钥角色裁决"
-                    ),
-                    Err(e) => tracing::warn!(error = %e.message(), "无法确定用哪把密钥"),
+                let target = self
+                    .state
+                    .groups()
+                    .get(a.group)
+                    .and_then(|g| g.hosts.get(a.host))
+                    .map(|h| h.addr.clone())
+                    .unwrap_or_default();
+                let (result, note, used_key) = match reg.resolve(&key_name) {
+                    Ok(k) => {
+                        tracing::info!(
+                            target = %target,
+                            intent = intent.as_str(),
+                            key = %k.name,
+                            "准备打开会话（S4 未实现）：权限由服务端按公钥角色裁决"
+                        );
+                        ("opened", "S4 会话未实现，仅记录".to_string(), k.name.clone())
+                    }
+                    Err(e) => {
+                        let msg = e.message();
+                        tracing::warn!(error = %msg, "无法确定用哪把密钥");
+                        ("denied", msg, key_name.clone())
+                    }
+                };
+                // 审计：谁、用哪把密钥、连哪台、什么意图、结果
+                let (actor_host, actor_ip, actor_user) = crate::infra::audit_log::AuditRecord::local_actor();
+                let rec = crate::infra::audit_log::AuditRecord {
+                    ts: format!("{}T00:00:00Z", crate::infra::logfile::today()),
+                    actor_host,
+                    actor_ip,
+                    actor_user,
+                    target,
+                    key_name: used_key,
+                    intent: intent.as_str().to_string(),
+                    result: result.to_string(),
+                    note,
+                };
+                let log_dir = data_dir.join("logs");
+                if let Err(e) = crate::infra::audit_log::append(&log_dir, &rec) {
+                    tracing::error!(error = %e, "写审计日志失败");
                 }
+                let _ = crate::infra::audit_log::cleanup(&log_dir);
             }
         }
         cx.notify();
@@ -851,8 +896,21 @@ impl Render for BookWindow {
                     )
                     .child(div().flex_1())
                     .child(
+                        gpui_component::button::Button::new("audit")
+                            .label("审计")
+                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                let log_dir = this
+                                    .state
+                                    .path()
+                                    .parent()
+                                    .map(|p| p.join("logs"))
+                                    .unwrap_or_else(std::env::temp_dir);
+                                crate::window::audit::open(&mut *cx, log_dir);
+                            })),
+                    )
+                    .child(
                         gpui_component::button::Button::new("perm")
-                            .label("权限")
+                            .label("密钥")
                             .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                                 let data_dir = this
                                     .state
@@ -926,6 +984,9 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                     }
                     if std::env::var("OPSDESK_PERM_DEMO").is_ok() {
                         v.pending_perm = true;
+                    }
+                    if std::env::var("OPSDESK_AUDIT_DEMO").is_ok() {
+                        v.pending_audit = true;
                     }
                     if let Ok(addr) = std::env::var("OPSDESK_PUSH_DEMO") {
                         v.pending_push = Some(addr);
