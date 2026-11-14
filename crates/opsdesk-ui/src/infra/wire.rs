@@ -13,13 +13,26 @@ use serde::{Deserialize, Serialize};
 /// 单帧上限：4 MiB（文件块按 256 KiB 分片，留足余量）。
 pub const MAX_FRAME: u32 = 4 * 1024 * 1024;
 
-/// 握手阶段客户端发来的身份。
+/// 握手第一步：客户端出示**公钥**（不是指纹——指纹由服务端自己算）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub struct Hello {
-    /// 客户端使用的密钥指纹（被控端据此判断是控制还是监视）
-    pub key_fp: String,
+    /// 公钥（base64，32 字节）
+    pub public_b64: String,
     /// 客户端机器名（审计用）
     pub actor_host: String,
+}
+
+/// 握手第二步：服务端发挑战。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Challenge {
+    pub nonce: Vec<u8>,
+}
+
+/// 握手第三步：客户端对挑战签名。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub struct Auth {
+    /// 签名（base64，64 字节）
+    pub sig_b64: String,
 }
 
 /// 服务端对握手的答复。
@@ -107,13 +120,14 @@ mod tests {
     fn frame_roundtrip_json() {
         let mut buf = Vec::new();
         write_frame(&mut buf, &Hello {
-            key_fp: "SHA256:abc".into(),
+            public_b64: "AAAA".into(),
             actor_host: "OPS-PC".into(),
         })
         .unwrap();
         let mut rd = buf.as_slice();
         let back: Hello = read_frame(&mut rd).unwrap();
-        assert_eq!(back.key_fp, "SHA256:abc");
+        assert_eq!(back.public_b64, "AAAA");
+        assert_eq!(back.actor_host, "OPS-PC");
     }
 
     #[test]

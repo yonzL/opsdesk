@@ -69,16 +69,44 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
     let mut reader = stream.try_clone()?;
     let mut writer = stream;
 
-    // ── 握手
+    // ── 握手：出示公钥 → 挑战 → 签名验证（服务端据此判定角色）
     let hello: Hello = wire::read_frame(&mut reader)?;
-    let role = cfg.keys.role_of(&hello.key_fp);
-    let welcome = match role {
-        Some(PeerRole::Control) => Welcome::Ok { control: true },
-        Some(PeerRole::Monitor) => Welcome::Ok { control: false },
-        None => Welcome::UnknownKey,
+    let public = match crate::infra::keys::public_from_b64(&hello.public_b64) {
+        Some(p) => p,
+        None => {
+            wire::write_frame(&mut writer, &Welcome::UnknownKey)?;
+            return Ok(SessionReport {
+                role: None,
+                written_bytes: 0,
+                sha_match: None,
+                denied_ops: 0,
+            });
+        }
+    };
+    let fp = crate::infra::keys::fingerprint_of(&public);
+    let role = cfg.keys.role_of(&fp);
+
+    // 无论认不认识，都发挑战（避免用"是否发挑战"探测哪些公钥被绑定）
+    let nonce = new_nonce();
+    wire::write_frame(&mut writer, &wire::Challenge { nonce: nonce.to_vec() })?;
+    let auth: wire::Auth = wire::read_frame(&mut reader)?;
+
+    let verified = role.is_some()
+        && crate::infra::keys::authenticate(&hello.public_b64, &nonce, &auth.sig_b64, |f| {
+            cfg.keys.role_of(f).is_some()
+        })
+        .is_some();
+
+    let welcome = match (role, verified) {
+        (Some(PeerRole::Control), true) => Welcome::Ok { control: true },
+        (Some(PeerRole::Monitor), true) => Welcome::Ok { control: false },
+        (Some(_), false) => Welcome::Rejected {
+            reason: "签名校验失败".into(),
+        },
+        (None, _) => Welcome::UnknownKey,
     };
     wire::write_frame(&mut writer, &welcome)?;
-    let Some(role) = role else {
+    let Some(role) = role.filter(|_| verified) else {
         return Ok(SessionReport {
             role: None,
             written_bytes: 0,
@@ -205,6 +233,25 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
     Ok(report)
 }
 
+/// 生成 32 字节挑战（用哈希混合时间/进程/计数器，够用；真机可换 getrandom）。
+fn new_nonce() -> [u8; 32] {
+    use sha2::{Digest, Sha256};
+    static COUNTER: std::sync::atomic::AtomicU64 = std::sync::atomic::AtomicU64::new(0);
+    let n = COUNTER.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+    let t = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_nanos() as u64)
+        .unwrap_or(0);
+    let mut h = Sha256::new();
+    h.update(t.to_be_bytes());
+    h.update(n.to_be_bytes());
+    h.update(std::process::id().to_be_bytes());
+    let d = h.finalize();
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&d[..32]);
+    out
+}
+
 /// 只允许纯文件名，挡掉目录穿越。
 fn sanitize_name(name: &str) -> String {
     let base = name
@@ -273,34 +320,78 @@ mod tests {
     use std::io::Read;
     use std::net::TcpStream;
 
-    const CTRL: &str = "SHA256:ctrl";
-    const MON: &str = "SHA256:mon";
+    fn ctrl_key() -> crate::infra::keys::KeyPair {
+        // 固定种子，测试可复现
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 7;
+        crate::infra::keys::KeyPair::from_seed(&seed)
+    }
 
+    fn mon_key() -> crate::infra::keys::KeyPair {
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 9;
+        crate::infra::keys::KeyPair::from_seed(&seed)
+    }
+
+    /// 简易客户端：完成签名握手，返回 (welcome, reader, writer)。
+    fn handshake(
+        port: u16,
+        key: &crate::infra::keys::KeyPair,
+    ) -> (Welcome, TcpStream, TcpStream) {
+        let mut s = TcpStream::connect(("127.0.0.1", port)).expect("连上");
+        let mut reader = s.try_clone().unwrap();
+        wire::write_frame(
+            &mut s,
+            &Hello {
+                public_b64: key.public_b64(),
+                actor_host: "OPS-PC".into(),
+            },
+        )
+        .unwrap();
+        let chal: wire::Challenge = wire::read_frame(&mut reader).unwrap();
+        let sig = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            key.sign(&chal.nonce),
+        );
+        wire::write_frame(&mut s, &wire::Auth { sig_b64: sig }).unwrap();
+        let welcome: Welcome = wire::read_frame(&mut reader).unwrap();
+        (welcome, s, reader)
+    }
     fn cfg(name: &str) -> AgentConfig {
         let inbox = std::env::temp_dir().join(format!("opsdesk-agent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&inbox);
         AgentConfig {
             keys: BoundKeys {
-                control: Some(CTRL.into()),
-                monitor: Some(MON.into()),
+                control: Some(ctrl_key().fingerprint()),
+                monitor: Some(mon_key().fingerprint()),
             },
             inbox,
         }
     }
 
-    /// 走一遍真实 TCP：握手 + 上传一个文件 + 校验
-    fn client_upload(port: u16, fp: &str, payload: &[u8]) -> (Welcome, Vec<Response>) {
+    /// 走一遍真实 TCP：签名握手 + 上传一个文件 + 校验
+    fn client_upload(
+        port: u16,
+        key: &crate::infra::keys::KeyPair,
+        payload: &[u8],
+    ) -> (Welcome, Vec<Response>) {
         let mut s = TcpStream::connect(("127.0.0.1", port)).expect("连上");
         let mut reader = s.try_clone().unwrap();
 
         wire::write_frame(
             &mut s,
             &Hello {
-                key_fp: fp.into(),
+                public_b64: key.public_b64(),
                 actor_host: "OPS-PC".into(),
             },
         )
         .unwrap();
+        let chal: wire::Challenge = wire::read_frame(&mut reader).unwrap();
+        let sig = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            key.sign(&chal.nonce),
+        );
+        wire::write_frame(&mut s, &wire::Auth { sig_b64: sig }).unwrap();
         let welcome: Welcome = wire::read_frame(&mut reader).unwrap();
         if welcome != (Welcome::Ok { control: true }) && welcome != (Welcome::Ok { control: false }) {
             return (welcome, Vec::new());
@@ -346,7 +437,7 @@ mod tests {
         let (port, handle) = serve_once(cfg).expect("起监听");
 
         let payload = vec![7u8; 200 * 1024];
-        let (welcome, resps) = client_upload(port, CTRL, &payload);
+        let (welcome, resps) = client_upload(port, &ctrl_key(), &payload);
         assert_eq!(welcome, Welcome::Ok { control: true });
 
         let report = handle.join().unwrap().expect("有会话报告");
@@ -368,7 +459,7 @@ mod tests {
         let (port, handle) = serve_once(cfg).expect("起监听");
 
         let payload = vec![1u8; 1024];
-        let (welcome, resps) = client_upload(port, MON, &payload);
+        let (welcome, resps) = client_upload(port, &mon_key(), &payload);
         assert_eq!(welcome, Welcome::Ok { control: false }, "监视公钥要认出来但不给控制");
 
         let denied = resps
@@ -389,17 +480,8 @@ mod tests {
         let cfg = cfg("unknown");
         let (port, handle) = serve_once(cfg).expect("起监听");
 
-        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let mut reader = s.try_clone().unwrap();
-        wire::write_frame(
-            &mut s,
-            &Hello {
-                key_fp: "SHA256:someone-else".into(),
-                actor_host: "X".into(),
-            },
-        )
-        .unwrap();
-        let welcome: Welcome = wire::read_frame(&mut reader).unwrap();
+        let stranger = crate::infra::keys::KeyPair::generate();
+        let (welcome, s, reader) = handshake(port, &stranger);
         assert_eq!(welcome, Welcome::UnknownKey);
 
         let _ = s.shutdown(std::net::Shutdown::Both);
@@ -415,17 +497,8 @@ mod tests {
         let inbox = cfg.inbox.clone();
         let (port, handle) = serve_once(cfg).expect("起监听");
 
-        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let mut reader = s.try_clone().unwrap();
-        wire::write_frame(
-            &mut s,
-            &Hello {
-                key_fp: CTRL.into(),
-                actor_host: "X".into(),
-            },
-        )
-        .unwrap();
-        let _: Welcome = wire::read_frame(&mut reader).unwrap();
+        let (welcome, mut s, mut reader) = handshake(port, &ctrl_key());
+        assert!(matches!(welcome, Welcome::Ok { control: true }));
 
         wire::write_frame(
             &mut s,
@@ -463,17 +536,8 @@ mod tests {
         let cfg = cfg("ping");
         let inbox = cfg.inbox.clone();
         let (port, handle) = serve_once(cfg).expect("起监听");
-        let mut s = TcpStream::connect(("127.0.0.1", port)).unwrap();
-        let mut reader = s.try_clone().unwrap();
-        wire::write_frame(
-            &mut s,
-            &Hello {
-                key_fp: CTRL.into(),
-                actor_host: "X".into(),
-            },
-        )
-        .unwrap();
-        let _: Welcome = wire::read_frame(&mut reader).unwrap();
+        let (welcome, mut s, mut reader) = handshake(port, &ctrl_key());
+        assert!(matches!(welcome, Welcome::Ok { control: true }));
 
         wire::write_frame(&mut s, &Request::Ping).unwrap();
         let pong: Response = wire::read_frame(&mut reader).unwrap();

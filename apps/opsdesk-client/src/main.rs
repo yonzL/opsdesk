@@ -72,6 +72,7 @@ fn run() -> Result<()> {
         Some("--perm-check") => perm_check_cli(&args),
         Some("--agent-serve") => agent_serve_cli(&args),
         Some("--agent-put") => agent_put_cli(&args),
+        Some("--keygen") => keygen_cli(&args),
         Some(other) => {
             print_help();
             anyhow::bail!("未知参数: {other}");
@@ -194,6 +195,42 @@ fn perm_check_cli(args: &[String]) -> Result<()> {
     }
     Ok(())
 }
+/// 打印一行；无控制台（双击启动的 GUI 子系统）时忽略失败，不让 println! panic。
+fn say(line: impl AsRef<str>) {
+    use std::io::Write as _;
+    let text = line.as_ref();
+    if writeln!(std::io::stdout(), "{text}").is_err() {
+        let _ = writeln!(std::io::stderr(), "{text}");
+    }
+}
+/// 生成一对密钥并打印指纹（公钥给被控端绑定用）。
+///
+/// `--keygen --out keys/ctrl.key`
+fn keygen_cli(args: &[String]) -> Result<()> {
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let out = get("--out").ok_or_else(|| anyhow::anyhow!("缺少 --out"))?;
+    let k = opsdesk_ui::infra::keys::KeyPair::generate();
+    k.save(std::path::Path::new(&out))
+        .map_err(|e| anyhow::anyhow!("保存失败: {e}"))?;
+    // 无控制台（windows_subsystem=windows）时 println 会失败，这里容错处理
+    let line = format!(
+        "{{\"private\":\"{}\",\"public_b64\":\"{}\",\"fingerprint\":\"{}\"}}",
+        out,
+        k.public_b64(),
+        k.fingerprint()
+    );
+    use std::io::Write as _;
+    if writeln!(std::io::stdout(), "{line}").is_err() {
+        // 退回到 stderr；两者都不可用就算了，指纹可以从私钥文件再算
+        let _ = writeln!(std::io::stderr(), "{line}");
+    }
+    Ok(())
+}
 /// 被控端：起一次监听并处理一次连接（最小可用，用于真机/回环联调）。
 ///
 /// `--agent-serve --control SHA256:ctrl --monitor SHA256:mon --inbox DIR [--port 0]`
@@ -206,21 +243,26 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
             .and_then(|i| args.get(i + 1))
             .cloned()
     };
+    // 也支持直接给私钥文件：由它自己算指纹（CLI 无控制台时 stdout 不可靠）
+    let fp_of = |path: Option<String>| -> Option<String> {
+        path.and_then(|p| opsdesk_ui::infra::keys::KeyPair::load(std::path::Path::new(&p)).ok())
+            .map(|k| k.fingerprint())
+    };
     let cfg = AgentConfig {
         keys: BoundKeys {
-            control: get("--control"),
-            monitor: get("--monitor"),
+            control: get("--control").or_else(|| fp_of(get("--control-key"))),
+            monitor: get("--monitor").or_else(|| fp_of(get("--monitor-key"))),
         },
         inbox: std::path::PathBuf::from(get("--inbox").unwrap_or_else(|| "inbox".into())),
     };
     let (port, handle) = serve_once(cfg).map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
-    println!("{{\"listening\":{port}}}");
+    say(format!("{{\"listening\":{port}}}"));
     match handle.join() {
-        Ok(Some(r)) => println!(
+        Ok(Some(r)) => say(format!(
             "{{\"role\":\"{:?}\",\"written\":{},\"sha_match\":{},\"denied\":{}}}",
             r.role, r.written_bytes, r.sha_match.map(|b| b as i32).unwrap_or(-1), r.denied_ops
-        ),
-        _ => println!("{{\"role\":null}}"),
+        )),
+        _ => say("{\"role\":null}"),
     }
     Ok(())
 }
@@ -247,15 +289,23 @@ fn agent_put_cli(args: &[String]) -> Result<()> {
 
     let mut s = std::net::TcpStream::connect(("127.0.0.1", port))?;
     let mut reader = s.try_clone()?;
+    let key = opsdesk_ui::infra::keys::KeyPair::load(std::path::Path::new(&key_fp))
+        .map_err(|e| anyhow::anyhow!("读私钥失败: {e}"))?;
     wire::write_frame(
         &mut s,
         &Hello {
-            key_fp: key_fp.clone(),
+            public_b64: key.public_b64(),
             actor_host: std::env::var("COMPUTERNAME").unwrap_or_default(),
         },
     )?;
+    let chal: opsdesk_ui::infra::wire::Challenge = wire::read_frame(&mut reader)?;
+    let sig = base64::Engine::encode(
+        &base64::engine::general_purpose::STANDARD,
+        key.sign(&chal.nonce),
+    );
+    wire::write_frame(&mut s, &opsdesk_ui::infra::wire::Auth { sig_b64: sig })?;
     let welcome: Welcome = wire::read_frame(&mut reader)?;
-    println!("welcome: {welcome:?}");
+    say(format!("welcome: {welcome:?}"));
     if !matches!(welcome, Welcome::Ok { .. }) {
         return Ok(());
     }
@@ -292,7 +342,7 @@ fn agent_put_cli(args: &[String]) -> Result<()> {
     let sha = opsdesk_ui::infra::hash::sha256_bytes(&data);
     wire::write_frame(&mut s, &Request::PutEnd { sha256: sha })?;
     let end: Response = wire::read_frame(&mut reader)?;
-    println!("end: {end:?} (denied chunks: {denied})");
+    say(format!("end: {end:?} (denied chunks: {denied})"));
     let _ = s.flush();
     Ok(())
 }
