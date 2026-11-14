@@ -103,6 +103,8 @@ pub struct SessionWindow {
     mbps: Option<f64>,
     /// 连续推流任务（每 250ms 取一帧）
     stream_tick: Option<gpui_kit::Task<()>>,
+    /// 已发送的输入事件数（只用于前几次记日志，验证界面接线是否生效）
+    sent_events: u32,
     status: String,
 }
 
@@ -133,6 +135,7 @@ impl SessionWindow {
             fps: None,
             mbps: None,
             stream_tick: None,
+            sent_events: 0,
             status: "正在连接…".into(),
         };
         me.start_probe(target, key_path, window, cx);
@@ -364,8 +367,14 @@ impl SessionWindow {
         };
         if let Ok(mut guard) = self.conn.lock() {
             if let Some(c) = guard.as_mut() {
-                if let Err(e) = c.send_input(&ev) {
-                    tracing::warn!(error = %e, "发送鼠标事件失败");
+                match c.send_input(&ev) {
+                    Ok(()) => {
+                        if self.sent_events < 3 {
+                            self.sent_events += 1;
+                            tracing::info!(x, y, button, "会话：已发送鼠标事件到被控端");
+                        }
+                    }
+                    Err(e) => tracing::warn!(error = %e, "发送鼠标事件失败"),
                 }
             }
         }
@@ -542,7 +551,9 @@ impl Render for SessionWindow {
             .child(hud)
             .child(
                 // 画面区：未连接时给出明确说明，而不是一块黑
+                // 键鼠事件挂在这个容器上（`id` 是 gpui 交互元素的前提）
                 div()
+                    .id("session-frame")
                     .flex_1()
                     .min_w_0()
                     .m_3()
@@ -566,7 +577,26 @@ impl Render for SessionWindow {
                                 "等待被控端画面"
                             })
                             .into_any_element(),
-                    }),
+                    })
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|this: &mut Self, e: &gpui_kit::MouseDownEvent, w, cx| {
+                            this.send_pointer(0, true, e.position, w);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_up(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(|this: &mut Self, e: &gpui_kit::MouseUpEvent, w, cx| {
+                            this.send_pointer(0, false, e.position, w);
+                            cx.notify();
+                        }),
+                    )
+                    .on_mouse_move(cx.listener(
+                        |this: &mut Self, e: &gpui_kit::MouseMoveEvent, w, _cx| {
+                            this.send_pointer(255, true, e.position, w);
+                        },
+                    )),
             )
             .child(
                 div()
@@ -685,6 +715,7 @@ mod tests {
             fps: None,
             mbps: None,
             stream_tick: None,
+            sent_events: 0,
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -710,6 +741,7 @@ mod tests {
             fps: None,
             mbps: None,
             stream_tick: None,
+            sent_events: 0,
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
