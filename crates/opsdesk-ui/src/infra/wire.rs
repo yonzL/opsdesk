@@ -112,9 +112,11 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> std::io::Resul
     w.flush()
 }
 
-/// 写一帧**裸像素**（不走 JSON：1080p 一帧 8 MB，转 JSON 会膨胀成十几 MB 文本）。
+/// 写一帧**图像负载**（不走 JSON：像素数据转 JSON 会膨胀成十几 MB 文本）。
 ///
-/// 格式：`u32 宽 | u32 高 | u32 字节数 | BGRA 原始数据`
+/// 格式：`u32 宽 | u32 高 | u32 字节数 | JPEG 数据`
+/// （早期版本传原始 BGRA，2560×1600 一帧 16 MB、9.9 fps 要 154 MB/s；
+/// JPEG q=70 后同样画面约 200–500 KB，降两个数量级）
 pub fn write_frame_pixels<W: Write>(
     w: &mut W,
     width: u32,
@@ -135,11 +137,11 @@ pub fn read_frame_pixels<R: Read>(r: &mut R) -> std::io::Result<(u32, u32, Vec<u
     let width = u32::from_be_bytes(head[0..4].try_into().unwrap());
     let height = u32::from_be_bytes(head[4..8].try_into().unwrap());
     let len = u32::from_be_bytes(head[8..12].try_into().unwrap());
-    let expect = (width as u64) * (height as u64) * 4;
-    if len == 0 || len as u64 != expect || len > MAX_FRAME {
+    // 只做上界与基本校验：JPEG 是变长的，不能再按 w*h*4 比对
+    if len == 0 || len > MAX_FRAME || width == 0 || height == 0 {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidData,
-            format!("裸帧尺寸非法：{width}x{height} 但 {len} 字节"),
+            format!("帧负载尺寸非法：{width}x{height} 但 {len} 字节"),
         ));
     }
     let mut bgra = vec![0u8; len as usize];

@@ -168,17 +168,11 @@ impl SessionWindow {
                             let elapsed = t0.elapsed().as_secs_f64().max(0.001);
                             let fps = frames as f64 / elapsed;
                             let mbps = (bytes as f64 / (1024.0 * 1024.0)) / elapsed;
-                            let frame = last.and_then(|(w, h, bgra)| {
-                                let cap = crate::infra::screen::Capture {
-                                    width: w,
-                                    height: h,
-                                    bgra,
-                                };
+                            let frame = last.and_then(|(w, h, jpg)| {
+                                // JPEG 字节直接落盘，img() 能读；不再转 BMP
                                 let path = std::env::temp_dir()
-                                    .join(format!("opsdesk-frame-{}.bmp", std::process::id()));
-                                crate::infra::screen::write_bmp(&path, &cap)
-                                    .ok()
-                                    .map(|_| (path, (w, h)))
+                                    .join(format!("opsdesk-frame-{}.jpg", std::process::id()));
+                                std::fs::write(&path, &jpg).ok().map(|_| (path, (w, h)))
                             });
                             Ok((c, control, rtt, ping, frame, fps, mbps))
                         }

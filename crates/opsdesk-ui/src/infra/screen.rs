@@ -114,6 +114,33 @@ mod imp {
 
 pub use imp::capture_main_screen;
 
+/// 把一帧 BGRA 编码成 JPEG（质量 1–100）。
+///
+/// 为什么要压：2560×1600 原始 BGRA 是 16 MB/帧，实测 9.9 fps 就要 154 MB/s，
+/// 千兆网根本撑不住。JPEG q=70 通常能压到 200–500 KB。
+pub fn encode_jpeg(frame: &Capture, quality: u8) -> Result<Vec<u8>, String> {
+    // BGRA → RGB（JPEG 不需要 alpha）
+    let pixel_count = (frame.width as usize) * (frame.height as usize);
+    let mut rgb = Vec::with_capacity(pixel_count * 3);
+    for i in 0..pixel_count {
+        let b = frame.bgra[i * 4];
+        let g = frame.bgra[i * 4 + 1];
+        let r = frame.bgra[i * 4 + 2];
+        rgb.push(r);
+        rgb.push(g);
+        rgb.push(b);
+    }
+    let mut out = Vec::new();
+    {
+        let mut cursor = std::io::Cursor::new(&mut out);
+        let mut encoder =
+            image::codecs::jpeg::JpegEncoder::new_with_quality(&mut cursor, quality.clamp(1, 100));
+        encoder
+            .encode(&rgb, frame.width, frame.height, image::ExtendedColorType::Rgb8)
+            .map_err(|e| format!("JPEG 编码失败: {e}"))?;
+    }
+    Ok(out)
+}
 /// 写 32 位 BMP（自上而下，行不填充——32 位本身 4 字节对齐）。
 ///
 /// 为什么用 BMP：无需编码库，`img()` 能直接读，先跑通链路。
@@ -190,6 +217,51 @@ mod tests {
         assert_eq!(h, -3, "负高度表示自上而下");
         assert_eq!(bytes.len(), 54 + 4 * 3 * 4);
         let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    /// 仿真实桌面：大块纯色 + 缓慢渐变（真实屏幕就是这样，噪声是特例）。
+    fn gradient(w: u32, h: u32) -> Capture {
+        let mut bgra = Vec::with_capacity((w * h * 4) as usize);
+        for y in 0..h {
+            for x in 0..w {
+                // 左上一个大白块，其余缓慢渐变 —— 接近"桌面 + 窗口"的统计特征
+                let (r, g, b) = if x < w / 2 && y < h / 2 {
+                    (240, 240, 240)
+                } else {
+                    ((x * 255 / w) as u8, (y * 255 / h) as u8, 128)
+                };
+                bgra.push(b);
+                bgra.push(g);
+                bgra.push(r);
+                bgra.push(255);
+            }
+        }
+        Capture {
+            width: w,
+            height: h,
+            bgra,
+        }
+    }
+
+    #[test]
+    fn jpeg_is_much_smaller_than_raw() {
+        let cap = gradient(320, 200);
+        let raw = cap.bgra.len();
+        let jpg = encode_jpeg(&cap, 70).expect("编码");
+        assert_eq!(&jpg[0..2], &[0xFF, 0xD8], "应是 JPEG 头（SOI）");
+        assert!(
+            jpg.len() * 20 < raw,
+            "q=70 在类桌面内容上应压到 1/20 以下：raw={raw} jpg={}",
+            jpg.len()
+        );
+    }
+
+    #[test]
+    fn jpeg_quality_affects_size() {
+        let cap = gradient(160, 120);
+        let low = encode_jpeg(&cap, 20).expect("低质量").len();
+        let high = encode_jpeg(&cap, 95).expect("高质量").len();
+        assert!(low < high, "低质量应更小：low={low} high={high}");
     }
 
     #[test]

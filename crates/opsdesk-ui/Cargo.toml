@@ -25,3 +25,4 @@ sha2 = "0.11.1"
 ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 base64 = "0.23.1"
 rand = { version = "0.10.3", features = ["std_rng"] }
+image = { version = "0.25.10", default-features = false, features = ["jpeg"] }

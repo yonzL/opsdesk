@@ -177,7 +177,7 @@ impl WireClient {
         }
     }
 
-    /// 取一帧画面（服务端抓屏）。返回 (宽, 高, BGRA)。
+    /// 取一帧画面（服务端抓屏 + JPEG 编码）。返回 (宽, 高, JPEG 字节)。
     pub fn frame(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
         wire::write_frame(&mut self.stream, &Request::Frame).map_err(|e| e.to_string())?;
         wire::read_frame_pixels(&mut self.reader).map_err(|e| format!("读帧失败: {e}"))
@@ -327,9 +327,13 @@ mod tests {
         let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).expect("握手过");
         assert!(!c.control());
         match c.frame() {
-            Ok((w, h, bgra)) => {
+            Ok((w, h, jpg)) => {
                 assert!(w > 0 && h > 0);
-                assert_eq!(bgra.len(), (w * h * 4) as usize, "像素长度要对得上");
+                assert_eq!(&jpg[0..2], &[0xFF, 0xD8], "应是 JPEG 数据");
+                assert!(
+                    jpg.len() < (w as usize * h as usize * 4),
+                    "压过的应比原始像素小"
+                );
             }
             Err(e) => {
                 // 抓屏在无桌面会话下会失败；这种情况允许，但要能报错而不是崩

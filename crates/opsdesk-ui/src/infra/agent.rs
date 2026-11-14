@@ -171,8 +171,11 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
             },
             Request::Frame => {
                 // 两种角色都能看（监视角色本来就是"只看+截图"）
-                match crate::infra::screen::capture_main_screen() {
-                    Ok(c) => wire::write_frame_pixels(&mut writer, c.width, c.height, &c.bgra)?,
+                // 抓屏后立刻压成 JPEG（原始 BGRA 太大，见 screen.rs 注释）
+                match crate::infra::screen::capture_main_screen().and_then(|c| {
+                    crate::infra::screen::encode_jpeg(&c, 70).map(|jpg| (c.width, c.height, jpg))
+                }) {
+                    Ok((w, h, jpg)) => wire::write_frame_pixels(&mut writer, w, h, &jpg)?,
                     Err(e) => wire::write_frame(
                         &mut writer,
                         &Response::Error {
