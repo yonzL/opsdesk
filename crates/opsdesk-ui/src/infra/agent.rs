@@ -146,9 +146,29 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
             )?;
             continue;
         }
+        // **服务端强制**：监视角色不注入任何键鼠（TightVNC 2.8.90 同款做法）
+        if matches!(req, Request::Input { .. }) && role == PeerRole::Monitor {
+            report.denied_ops += 1;
+            wire::write_frame(
+                &mut writer,
+                &Response::Denied {
+                    reason: "监视密钥不能操作键鼠（服务端拒绝）".into(),
+                },
+            )?;
+            continue;
+        }
 
         match req {
             Request::Ping => wire::write_frame(&mut writer, &Response::Pong)?,
+            Request::Input { ev } => match crate::infra::input::inject(&ev) {
+                Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
+                Err(e) => wire::write_frame(
+                    &mut writer,
+                    &Response::Error {
+                        reason: format!("注入失败: {e}"),
+                    },
+                )?,
+            },
             Request::Frame => {
                 // 两种角色都能看（监视角色本来就是"只看+截图"）
                 match crate::infra::screen::capture_main_screen() {

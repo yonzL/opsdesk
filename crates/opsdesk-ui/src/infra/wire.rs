@@ -46,6 +46,19 @@ pub enum Welcome {
     Rejected { reason: String },
 }
 
+/// 一条注入事件。
+#[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
+pub enum InputEvent {
+    /// 鼠标移动（屏幕绝对坐标，0–65535 归一化由服务端换算）
+    MouseMove { x: i32, y: i32 },
+    /// 鼠标按键
+    MouseButton { button: u8, down: bool, x: i32, y: i32 },
+    /// 滚轮（正数向上）
+    Wheel { delta: i32, x: i32, y: i32 },
+    /// 键盘（Windows 虚拟键码）
+    Key { vk: u16, down: bool },
+}
+
 /// 客户端 → 服务端 的请求。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
 pub enum Request {
@@ -61,6 +74,8 @@ pub enum Request {
     Ping,
     /// 请求一帧画面（S4）
     Frame,
+    /// 注入键鼠事件（仅控制角色；监视角色会被服务端拒绝）
+    Input { ev: InputEvent },
 }
 
 /// 服务端 → 客户端 的回应。

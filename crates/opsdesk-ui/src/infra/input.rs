@@ -1,0 +1,151 @@
+//! 键鼠注入（Windows `SendInput`）。
+//!
+//! 只在**控制角色**的会话里被调用；监视角色在被控端入口就被拒（见 `agent.rs`），
+//! 这一层不做权限判断——权限判断集中在 `agent`，避免"两处都判、两处不一致"。
+
+use crate::infra::wire::InputEvent;
+
+#[cfg(windows)]
+mod imp {
+    use super::InputEvent;
+    use windows::Win32::UI::Input::KeyboardAndMouse::{
+        INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
+        KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
+        MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, SendInput,
+        VIRTUAL_KEY,
+    };
+
+    /// 屏幕尺寸（用于把像素坐标换成 0–65535 归一化坐标）。
+    fn screen_size() -> (i32, i32) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    }
+
+    fn abs_xy(x: i32, y: i32) -> (i32, i32) {
+        let (w, h) = screen_size();
+        let w = w.max(1);
+        let h = h.max(1);
+        // 归一化到 0..=65535；-1 避免正好落在边界外
+        let nx = ((x.clamp(0, w - 1) as i64 * 65535) / (w as i64 - 1).max(1)) as i32;
+        let ny = ((y.clamp(0, h - 1) as i64 * 65535) / (h as i64 - 1).max(1)) as i32;
+        (nx, ny)
+    }
+
+    fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
+        INPUT {
+            r#type: INPUT_MOUSE,
+            Anonymous: INPUT_0 {
+                mi: MOUSEINPUT {
+                    dx,
+                    dy,
+                    mouseData: data,
+                    dwFlags: flags,
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    fn key(vk: u16, down: bool) -> INPUT {
+        INPUT {
+            r#type: INPUT_KEYBOARD,
+            Anonymous: INPUT_0 {
+                ki: KEYBDINPUT {
+                    wVk: VIRTUAL_KEY(vk),
+                    wScan: 0,
+                    dwFlags: if down {
+                        KEYBD_EVENT_FLAGS(0)
+                    } else {
+                        KEYEVENTF_KEYUP
+                    },
+                    time: 0,
+                    dwExtraInfo: 0,
+                },
+            },
+        }
+    }
+
+    pub fn inject(ev: &InputEvent) -> Result<(), String> {
+        let input = match ev {
+            InputEvent::MouseMove { x, y } => {
+                let (nx, ny) = abs_xy(*x, *y);
+                mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny, 0)
+            }
+            InputEvent::MouseButton { button, down, x, y } => {
+                let (nx, ny) = abs_xy(*x, *y);
+                let flag = match (button, down) {
+                    (0, true) => MOUSEEVENTF_LEFTDOWN,
+                    (0, false) => MOUSEEVENTF_LEFTUP,
+                    (1, true) => MOUSEEVENTF_RIGHTDOWN,
+                    (1, false) => MOUSEEVENTF_RIGHTUP,
+                    (2, true) => MOUSEEVENTF_MIDDLEDOWN,
+                    _ => MOUSEEVENTF_MIDDLEUP,
+                };
+                mouse(flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE, nx, ny, 0)
+            }
+            InputEvent::Wheel { delta, x, y } => {
+                let (nx, ny) = abs_xy(*x, *y);
+                mouse(
+                    MOUSEEVENTF_WHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+                    nx,
+                    ny,
+                    *delta as u32,
+                )
+            }
+            InputEvent::Key { vk, down } => key(*vk, *down),
+        };
+        let sent = unsafe { SendInput(&[input], std::mem::size_of::<INPUT>() as i32) };
+        if sent == 0 {
+            return Err("SendInput 返回 0（桌面会话不可用？）".into());
+        }
+        Ok(())
+    }
+}
+
+#[cfg(not(windows))]
+mod imp {
+    use super::InputEvent;
+    pub fn inject(_ev: &InputEvent) -> Result<(), String> {
+        Err("键鼠注入只在 Windows 上实现".into())
+    }
+}
+
+pub use imp::inject;
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn injection_does_not_panic_for_any_event() {
+        // 无桌面会话时 SendInput 返回 0 → 我们返回 Err；关键是不能 panic
+        for ev in [
+            InputEvent::MouseMove { x: 10, y: 10 },
+            InputEvent::MouseButton {
+                button: 0,
+                down: true,
+                x: 5,
+                y: 5,
+            },
+            InputEvent::Wheel {
+                delta: 120,
+                x: 1,
+                y: 1,
+            },
+            InputEvent::Key { vk: 0x41, down: true },
+        ] {
+            let _ = inject(&ev);
+        }
+    }
+
+    #[test]
+    fn negative_coordinates_are_clamped_not_panicking() {
+        let _ = inject(&InputEvent::MouseMove { x: -500, y: -500 });
+        let _ = inject(&InputEvent::MouseMove {
+            x: i32::MAX,
+            y: i32::MAX,
+        });
+    }
+}

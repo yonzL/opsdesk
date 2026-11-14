@@ -93,6 +93,10 @@ pub struct SessionWindow {
     frame_path: Option<std::path::PathBuf>,
     /// 远端画面分辨率
     frame_size: Option<(u32, u32)>,
+    /// 实测帧率（连取 3 帧估算）
+    fps: Option<f64>,
+    /// 实测码率 MB/s
+    mbps: Option<f64>,
     status: String,
 }
 
@@ -116,6 +120,8 @@ impl SessionWindow {
             rtt_ms: None,
             frame_path: None,
             frame_size: None,
+            fps: None,
+            mbps: None,
             status: "正在连接…".into(),
         };
         me.start_probe(target, key_path, window, cx);
@@ -138,8 +144,22 @@ impl SessionWindow {
                             let control = c.control();
                             let rtt = c.rtt();
                             let ping = c.ping().ok();
-                            // 顺手取一帧，验证画面链路（抓屏失败不算连接失败）
-                            let frame = c.frame().ok().and_then(|(w, h, bgra)| {
+                            // 连取 3 帧：既取画面，也算帧率/码率
+                            let t0 = std::time::Instant::now();
+                            let mut frames = 0u32;
+                            let mut bytes = 0usize;
+                            let mut last: Option<(u32, u32, Vec<u8>)> = None;
+                            for _ in 0..3 {
+                                if let Ok((w, h, bgra)) = c.frame() {
+                                    frames += 1;
+                                    bytes += bgra.len();
+                                    last = Some((w, h, bgra));
+                                }
+                            }
+                            let elapsed = t0.elapsed().as_secs_f64().max(0.001);
+                            let fps = frames as f64 / elapsed;
+                            let mbps = (bytes as f64 / (1024.0 * 1024.0)) / elapsed;
+                            let frame = last.and_then(|(w, h, bgra)| {
                                 let cap = crate::infra::screen::Capture {
                                     width: w,
                                     height: h,
@@ -152,7 +172,7 @@ impl SessionWindow {
                                     .map(|_| (path, (w, h)))
                             });
                             c.close();
-                            Ok((control, rtt, ping, frame))
+                            Ok((control, rtt, ping, frame, fps, mbps))
                         }
                         Err(e) => Err(e),
                     }
@@ -160,10 +180,12 @@ impl SessionWindow {
                 .await;
             let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
                 match outcome {
-                    Ok((control, rtt, ping, frame)) => {
+                    Ok((control, rtt, ping, frame, fps, mbps)) => {
                         v.connected = true;
                         v.control = Some(control);
                         v.rtt_ms = Some(ping.unwrap_or(rtt).as_millis());
+                        v.fps = Some(fps);
+                        v.mbps = Some(mbps);
                         if let Some((path, size)) = frame {
                             v.frame_path = Some(path);
                             v.frame_size = Some(size);
@@ -301,8 +323,24 @@ impl Render for SessionWindow {
                         None => "分辨率 —".to_string(),
                     }),
             )
-            .child(div().text_xs().text_color(faint).child("帧率 —"))
-            .child(div().text_xs().text_color(faint).child("码率 —"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.fps {
+                        Some(f) => format!("帧率 {f:.1} fps"),
+                        None => "帧率 —".to_string(),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.mbps {
+                        Some(m) => format!("码率 {m:.1} MB/s"),
+                        None => "码率 —".to_string(),
+                    }),
+            )
             .child(
                 div()
                     .text_xs()
@@ -474,6 +512,10 @@ mod tests {
             connected: false,
             control: None,
             rtt_ms: None,
+            frame_path: None,
+            frame_size: None,
+            fps: None,
+            mbps: None,
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -492,6 +534,10 @@ mod tests {
             connected: false,
             control: None,
             rtt_ms: None,
+            frame_path: None,
+            frame_size: None,
+            fps: None,
+            mbps: None,
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");

@@ -9,6 +9,7 @@ pub mod client;
 pub mod config;
 pub mod file_dialog;
 pub mod hash;
+pub mod input;
 pub mod keys;
 pub mod local_copy;
 pub mod logfile;

@@ -183,6 +183,18 @@ impl WireClient {
         wire::read_frame_pixels(&mut self.reader).map_err(|e| format!("读帧失败: {e}"))
     }
 
+    /// 注入一条键鼠事件。监视角色会被服务端 `Denied`（返回 Err）。
+    pub fn send_input(&mut self, ev: &crate::infra::wire::InputEvent) -> Result<(), String> {
+        wire::write_frame(&mut self.stream, &Request::Input { ev: ev.clone() })
+            .map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Ok => Ok(()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
     /// 主动断开（让服务端尽快看到 EOF）。
     pub fn close(mut self) {
         let _ = self.stream.flush();
@@ -326,6 +338,63 @@ mod tests {
         }
         c.close();
         let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monitor_role_input_is_denied_by_server() {
+        use crate::infra::wire::InputEvent;
+        let (ctrl, _kp) = keys("in-mon");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 31;
+        let mon = KeyPair::from_seed(&seed);
+        let dir = std::env::temp_dir().join(format!("opsdesk-in-mon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mon_path = dir.join("mon.key");
+        mon.save(&mon_path).unwrap();
+        let inbox = dir.join("inbox");
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: Some(mon.fingerprint()),
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).unwrap();
+        let err = c
+            .send_input(&InputEvent::Key {
+                vk: 0x41,
+                down: true,
+            })
+            .expect_err("监视角色必须被拒");
+        assert!(err.contains("被拒"), "{err}");
+        c.close();
+        let report = handle.join().unwrap().expect("有报告");
+        assert_eq!(report.denied_ops, 1, "被拒次数要记在报告里");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_role_input_is_accepted() {
+        use crate::infra::wire::InputEvent;
+        let (ctrl, kp) = keys("in-ctrl");
+        let dir = kp.parent().unwrap().to_path_buf();
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: None,
+            },
+            inbox: dir.join("inbox"),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &kp).unwrap();
+        c.send_input(&InputEvent::MouseMove { x: 1, y: 1 })
+            .expect("控制角色应被接受");
+        c.close();
+        let report = handle.join().unwrap().expect("有报告");
+        assert_eq!(report.denied_ops, 0);
         let _ = std::fs::remove_dir_all(&dir);
     }
 
