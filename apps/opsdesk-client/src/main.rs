@@ -235,7 +235,7 @@ fn keygen_cli(args: &[String]) -> Result<()> {
 ///
 /// `--agent-serve --control SHA256:ctrl --monitor SHA256:mon --inbox DIR [--port 0]`
 fn agent_serve_cli(args: &[String]) -> Result<()> {
-    use opsdesk_ui::infra::agent::{serve_once, AgentConfig, BoundKeys};
+    use opsdesk_ui::infra::agent::{AgentConfig, BoundKeys};
 
     let get = |name: &str| {
         args.iter()
@@ -255,7 +255,11 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
         },
         inbox: std::path::PathBuf::from(get("--inbox").unwrap_or_else(|| "inbox".into())),
     };
-    let (port, handle) = serve_once(cfg).map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
+    let want_port: u16 = get("--port")
+        .and_then(|p| p.parse().ok())
+        .unwrap_or(0);
+    let (port, handle) = opsdesk_ui::infra::agent::serve_on(want_port, cfg)
+        .map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
     say(format!("{{\"listening\":{port}}}"));
     match handle.join() {
         Ok(Some(r)) => say(format!(

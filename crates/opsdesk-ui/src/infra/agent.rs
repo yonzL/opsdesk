@@ -286,7 +286,15 @@ fn safe_join(root: &Path, rel: &str) -> PathBuf {
 pub fn serve_once(
     cfg: AgentConfig,
 ) -> std::io::Result<(u16, std::thread::JoinHandle<Option<SessionReport>>)> {
-    let listener = TcpListener::bind("127.0.0.1:0")?;
+    serve_on(0, cfg)
+}
+
+/// 指定端口监听（0 = 由系统分配）。
+pub fn serve_on(
+    port: u16,
+    cfg: AgentConfig,
+) -> std::io::Result<(u16, std::thread::JoinHandle<Option<SessionReport>>)> {
+    let listener = TcpListener::bind(("127.0.0.1", port))?;
     let port = listener.local_addr()?.port();
     let cfg = Arc::new(cfg);
     let handle = std::thread::spawn(move || {

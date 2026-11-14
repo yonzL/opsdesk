@@ -517,6 +517,11 @@ impl BookWindow {
                         ("denied", msg, key_name.clone())
                     }
                 };
+                // 私钥文件路径（给会话窗口做签名握手用）
+                let key_path_resolved = reg
+                    .resolve(&key_name)
+                    .map(|k| std::path::PathBuf::from(&k.path))
+                    .unwrap_or_default();
                 // 审计：谁、用哪把密钥、连哪台、什么意图、结果
                 let (actor_host, actor_ip, actor_user) = crate::infra::audit_log::AuditRecord::local_actor();
                 let target_for_session = target.clone();
@@ -549,6 +554,7 @@ impl BookWindow {
                         &mut *cx,
                         target_for_session,
                         key_for_session,
+                        key_path_resolved,
                         intent,
                     ) {
                         Ok(()) => {}

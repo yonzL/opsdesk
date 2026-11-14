@@ -1,0 +1,319 @@
+//! 客户端：连被控端、签完握手、按角色拿到服务级别。
+//!
+//! 与 `infra::agent` 对称。要点：
+//! - 握手必须**签名**（服务端发挑战、我们用私钥签），不再用指纹声明；
+//! - 服务端判定角色后回 `Welcome::Ok { control }`，客户端据此知道"这次能不能操作"；
+//! - 这里只做连接/探活/上传；画面与输入留到 S4 协议下一步。
+
+use std::io::Write;
+use std::net::TcpStream;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use crate::infra::hash;
+use crate::infra::keys::KeyPair;
+use crate::infra::wire::{self, Auth, Challenge, Hello, Request, Response, Welcome};
+
+/// 连上并完成握手后的会话。
+pub struct WireClient {
+    stream: TcpStream,
+    reader: TcpStream,
+    /// 服务端判定：能否操作
+    control: bool,
+    /// 握手往返时间（RTT），用于 HUD
+    rtt: Duration,
+}
+
+/// 握手结果里的可读状态。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum PeerKind {
+    Control,
+    Monitor,
+}
+
+impl WireClient {
+    /// 连接 + 签名握手。`key_path` 是私钥文件（hex 种子）。
+    pub fn connect(addr: &str, key_path: &Path) -> Result<Self, String> {
+        let key = KeyPair::load(key_path)?;
+        let started = Instant::now();
+        let stream = TcpStream::connect(addr).map_err(|e| format!("连不上 {addr}: {e}"))?;
+        stream
+            .set_read_timeout(Some(Duration::from_secs(10)))
+            .ok();
+        stream
+            .set_write_timeout(Some(Duration::from_secs(10)))
+            .ok();
+        let mut reader = stream.try_clone().map_err(|e| e.to_string())?;
+        let mut s = stream;
+
+        wire::write_frame(
+            &mut s,
+            &Hello {
+                public_b64: key.public_b64(),
+                actor_host: std::env::var("COMPUTERNAME").unwrap_or_default(),
+            },
+        )
+        .map_err(|e| format!("发握手失败: {e}"))?;
+
+        let chal: Challenge = wire::read_frame(&mut reader).map_err(|e| format!("读挑战失败: {e}"))?;
+        let sig = base64::Engine::encode(
+            &base64::engine::general_purpose::STANDARD,
+            key.sign(&chal.nonce),
+        );
+        wire::write_frame(&mut s, &Auth { sig_b64: sig }).map_err(|e| format!("发签名失败: {e}"))?;
+
+        let welcome: Welcome =
+            wire::read_frame(&mut reader).map_err(|e| format!("读握手结果失败: {e}"))?;
+        let rtt = started.elapsed();
+        match welcome {
+            Welcome::Ok { control } => Ok(Self {
+                stream: s,
+                reader,
+                control,
+                rtt,
+            }),
+            Welcome::UnknownKey => Err("被控端不认这把公钥（未绑定）".into()),
+            Welcome::Rejected { reason } => Err(format!("被控端拒绝：{reason}")),
+        }
+    }
+
+    pub fn control(&self) -> bool {
+        self.control
+    }
+
+    pub fn kind(&self) -> PeerKind {
+        if self.control {
+            PeerKind::Control
+        } else {
+            PeerKind::Monitor
+        }
+    }
+
+    pub fn rtt(&self) -> Duration {
+        self.rtt
+    }
+
+    /// 探活：发 Ping，返回这次往返用时。
+    pub fn ping(&mut self) -> Result<Duration, String> {
+        let t0 = Instant::now();
+        wire::write_frame(&mut self.stream, &Request::Ping).map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Pong => Ok(t0.elapsed()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 上传一个文件（分块 + 末尾 SHA256 校验）。
+    ///
+    /// 监视角色会在第一块就被服务端 `Denied`，这里直接返回错误，不去重试。
+    pub fn put_file(
+        &mut self,
+        src: &Path,
+        progress: &mut dyn FnMut(u64),
+    ) -> Result<(), String> {
+        let data = std::fs::read(src).map_err(|e| format!("读源文件失败: {e}"))?;
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .ok_or_else(|| "源文件没有文件名".to_string())?;
+        let sha = hash::sha256_bytes(&data);
+
+        wire::write_frame(
+            &mut self.stream,
+            &Request::PutStart {
+                name,
+                size: data.len() as u64,
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let accepted: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        if let Response::Denied { reason } = accepted {
+            return Err(format!("被拒：{reason}"));
+        }
+
+        let mut offset = 0u64;
+        for chunk in data.chunks(64 * 1024) {
+            wire::write_frame(
+                &mut self.stream,
+                &Request::PutChunk {
+                    offset,
+                    data: chunk.to_vec(),
+                },
+            )
+            .map_err(|e| e.to_string())?;
+            let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+            match r {
+                Response::Accepted { received } => {
+                    offset = received;
+                    progress(offset);
+                }
+                Response::Denied { reason } => return Err(format!("被拒：{reason}")),
+                other => return Err(format!("意外回应：{other:?}")),
+            }
+        }
+
+        wire::write_frame(&mut self.stream, &Request::PutEnd { sha256: sha })
+            .map_err(|e| e.to_string())?;
+        let end: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match end {
+            Response::Verified { sha256_match: true } => Ok(()),
+            Response::Verified { sha256_match: false } => Err("服务端校验不一致".into()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 列远端目录（S5 两栏用）。
+    pub fn list(&mut self, dir: &str) -> Result<Vec<(String, bool, u64)>, String> {
+        wire::write_frame(&mut self.stream, &Request::List { dir: dir.into() })
+            .map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Listing(items) => Ok(items),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 主动断开（让服务端尽快看到 EOF）。
+    pub fn close(mut self) {
+        let _ = self.stream.flush();
+        let _ = self.stream.shutdown(std::net::Shutdown::Both);
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::infra::agent::{serve_once, AgentConfig, BoundKeys};
+
+    fn keys(name: &str) -> (KeyPair, std::path::PathBuf) {
+        let dir = std::env::temp_dir().join(format!("opsdesk-cli-{name}-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 3;
+        let k = KeyPair::from_seed(&seed);
+        let path = dir.join("ctrl.key");
+        k.save(&path).unwrap();
+        (k, path)
+    }
+
+    #[test]
+    fn signed_handshake_reports_control_and_rtt() {
+        let (ctrl, key_path) = keys("ok");
+        let inbox = std::env::temp_dir().join(format!("opsdesk-cli-inbox-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&inbox);
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: None,
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &key_path).expect("握手过");
+        assert!(c.control(), "控制公钥应拿到 control=true");
+        assert_eq!(c.kind(), PeerKind::Control);
+        assert!(c.rtt().as_millis() < 5000);
+
+        // Ping 通
+        let rtt = c.ping().expect("ping 应通");
+        assert!(rtt.as_millis() < 5000);
+
+        c.close();
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&inbox);
+    }
+
+    #[test]
+    fn unbound_key_is_rejected_at_handshake() {
+        let (_, key_path) = keys("bad");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 99;
+        let other = KeyPair::from_seed(&seed);
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(other.fingerprint()),
+                monitor: None,
+            },
+            inbox: std::env::temp_dir(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let err = WireClient::connect(&format!("127.0.0.1:{port}"), &key_path)
+            .err()
+            .expect("应被拒");
+        assert!(err.contains("不认") || err.contains("拒绝"), "{err}");
+        let _ = handle.join();
+    }
+
+    #[test]
+    fn monitor_role_cannot_upload() {
+        let (ctrl, _kp) = keys("mon");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 11;
+        let mon = KeyPair::from_seed(&seed);
+        let dir = std::env::temp_dir().join(format!("opsdesk-cli-mon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mon_path = dir.join("mon.key");
+        mon.save(&mon_path).unwrap();
+        let payload = dir.join("p.bin");
+        std::fs::write(&payload, vec![5u8; 4096]).unwrap();
+        let inbox = dir.join("inbox");
+
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: Some(mon.fingerprint()),
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).expect("握手过");
+        assert!(!c.control(), "监视公钥 control 必须是 false");
+        let err = c
+            .put_file(&payload, &mut |_| {})
+            .expect_err("监视角色上传必须失败");
+        assert!(err.contains("被拒"), "{err}");
+        c.close();
+        let _ = handle.join();
+        assert!(!inbox.join("p.bin").exists(), "不该落地任何文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn control_role_uploads_and_lists() {
+        let (ctrl, kp) = keys("up");
+        let dir = kp.parent().unwrap().to_path_buf();
+        let payload = dir.join("hello.bin");
+        std::fs::write(&payload, vec![9u8; 128 * 1024]).unwrap();
+        let inbox = dir.join("inbox");
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: None,
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &kp).unwrap();
+        let mut seen = 0u64;
+        c.put_file(&payload, &mut |sent| seen = sent).expect("上传成功");
+        assert_eq!(seen, 128 * 1024, "进度回调要跑到末尾");
+
+        let listing = c.list("").expect("列目录");
+        assert!(
+            listing.iter().any(|(n, is_dir, len)| n == "hello.bin" && !is_dir && *len == 128 * 1024),
+            "列表里应有刚上传的文件：{listing:?}"
+        );
+        c.close();
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}

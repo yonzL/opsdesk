@@ -85,6 +85,10 @@ pub struct SessionWindow {
     scale: Scale,
     /// 已连接？（协议未接时恒为 false）
     connected: bool,
+    /// 服务端判定的角色（None = 还没连上）
+    control: Option<bool>,
+    /// 握手 RTT（毫秒）
+    rtt_ms: Option<u128>,
     status: String,
 }
 
@@ -92,19 +96,70 @@ impl SessionWindow {
     pub fn new(
         target: String,
         key_name: String,
+        key_path: std::path::PathBuf,
         intent: Intent,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        window: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
-        Self {
-            target,
+        let mut me = Self {
+            target: target.clone(),
             key_name,
             intent,
             monitors: Monitors::All,
             scale: Scale::Fit,
             connected: false,
-            status: "等待被控端画面（S4 协议未接入，先验证交互与策略）".into(),
-        }
+            control: None,
+            rtt_ms: None,
+            status: "正在连接…".into(),
+        };
+        me.start_probe(target, key_path, window, cx);
+        me
+    }
+
+    /// 后台连一次：签名握手 → 记录服务端判定的角色与 RTT → 再 Ping 一次。
+    fn start_probe(
+        &mut self,
+        target: String,
+        key_path: std::path::PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    match crate::infra::client::WireClient::connect(&target, &key_path) {
+                        Ok(mut c) => {
+                            let control = c.control();
+                            let rtt = c.rtt();
+                            let ping = c.ping().ok();
+                            c.close();
+                            Ok((control, rtt, ping))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+                match outcome {
+                    Ok((control, rtt, ping)) => {
+                        v.connected = true;
+                        v.control = Some(control);
+                        v.rtt_ms = Some(ping.unwrap_or(rtt).as_millis());
+                        v.status = if control {
+                            "已连接（服务端判定：控制）— 画面协议待接入".to_string()
+                        } else {
+                            "已连接（服务端判定：监视，只送画面）".to_string()
+                        };
+                    }
+                    Err(e) => {
+                        v.connected = false;
+                        v.status = format!("连接失败：{e}");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     /// 监视意图下控制类动作不可用（真正的拦截仍在服务端）。
@@ -217,7 +272,29 @@ impl Render for SessionWindow {
             .child(div().text_xs().text_color(faint).child("分辨率 —"))
             .child(div().text_xs().text_color(faint).child("帧率 —"))
             .child(div().text_xs().text_color(faint).child("码率 —"))
-            .child(div().text_xs().text_color(faint).child("RTT —"));
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.rtt_ms {
+                        Some(ms) => format!("RTT {ms} ms"),
+                        None => "RTT —".to_string(),
+                    }),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(if self.connected {
+                        cx.theme().success
+                    } else {
+                        cx.theme().danger
+                    })
+                    .child(match self.control {
+                        Some(true) => "服务端判定：控制",
+                        Some(false) => "服务端判定：监视",
+                        None => "未连接",
+                    }),
+            );
 
         gpui_component::v_flex()
             .size_full()
@@ -269,7 +346,13 @@ impl Render for SessionWindow {
 ///
 /// - 同一目标已开过 → 只把已有窗口提到前台，不重复开（单例）；
 /// - 已开满 `MAX_SESSIONS` → 拒绝并说明。
-pub fn open(cx: &mut App, target: String, key_name: String, intent: Intent) -> Result<(), String> {
+pub fn open(
+    cx: &mut App,
+    target: String,
+    key_name: String,
+    key_path: std::path::PathBuf,
+    intent: Intent,
+) -> Result<(), String> {
     {
         let mut list = SESSIONS.lock().map_err(|_| "会话表被污染".to_string())?;
         // 顺手清掉已经关闭的窗口
@@ -298,8 +381,9 @@ pub fn open(cx: &mut App, target: String, key_name: String, intent: Intent) -> R
         ..gpui_component::TitleBar::window_options()
     };
     let t = target.clone();
+    let kp = key_path.clone();
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| SessionWindow::new(t.clone(), key_name.clone(), intent, w, cx))
+        cx.new(|cx| SessionWindow::new(t.clone(), key_name.clone(), kp.clone(), intent, w, cx))
     });
     match opened {
         Ok((any, _view)) => {
