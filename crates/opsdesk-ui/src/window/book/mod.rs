@@ -89,7 +89,7 @@ impl BookWindow {
                             .parent()
                             .map(|p| p.join("transfer-target"))
                             .unwrap_or_else(std::env::temp_dir);
-                        crate::window::transfer::open(&mut *cx, base);
+                        crate::window::transfer::open(&mut *cx, base, String::new(), std::path::PathBuf::new());
                     }
                     if this.pending_audit {
                         this.pending_audit = false;
@@ -428,6 +428,33 @@ impl BookWindow {
                 tracing::info!(?addr, "菜单：打开推送窗口");
                 crate::window::push::open(&mut *cx, groups, addr, data_dir);
             }
+            I::Transfer => {
+                let (addr, key_name) = self
+                    .state
+                    .groups()
+                    .get(a.group)
+                    .and_then(|g| g.hosts.get(a.host))
+                    .map(|h| (h.addr.clone(), h.identity.clone().unwrap_or_default()))
+                    .unwrap_or_default();
+                let data_dir = self
+                    .state
+                    .path()
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(std::env::temp_dir);
+                let keys_path = data_dir.join("keys.json");
+                let key_path = crate::infra::perm_io::PermFile::load(&keys_path)
+                    .ok()
+                    .and_then(|f| {
+                        f.to_registry()
+                            .resolve(&key_name)
+                            .ok()
+                            .map(|k| std::path::PathBuf::from(&k.path))
+                    })
+                    .unwrap_or_default();
+                let base = data_dir.join("transfer-target");
+                crate::window::transfer::open(&mut *cx, base, addr, key_path);
+            }
             I::SetKey => {
                 // 官方 Select 选密钥（留空=默认）
                 let (addr, cur) = self
@@ -626,6 +653,7 @@ impl BookWindow {
                     "open" => I::RemoteControl,
                     "monitor" => I::RemoteMonitor,
                     "key" => I::SetKey,
+                    "transfer" => I::Transfer,
                     _ => I::Delete,
                 };
                 self.on_host_action(

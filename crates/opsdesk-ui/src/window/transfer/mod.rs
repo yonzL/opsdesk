@@ -102,6 +102,12 @@ impl Pane {
 pub struct TransferWindow {
     local: Pane,
     remote: Pane,
+    /// 真实被控端连接（None = 本地模拟模式）
+    conn: Arc<Mutex<Option<crate::infra::client::WireClient>>>,
+    /// 连接目标与私钥路径（由通讯录带进来）
+    addr: String,
+    key_path: PathBuf,
+    connected: bool,
     queue: Arc<Mutex<TransferQueue>>,
     status: String,
     /// 重命名用的输入框（官方 Input）
@@ -111,7 +117,13 @@ pub struct TransferWindow {
 }
 
 impl TransferWindow {
-    pub fn new(remote_base: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        remote_base: PathBuf,
+        addr: String,
+        key_path: PathBuf,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
         let _ = std::fs::create_dir_all(&remote_base);
         let local_dir = std::env::var("USERPROFILE")
             .map(PathBuf::from)
@@ -131,17 +143,76 @@ impl TransferWindow {
         let rename_input = cx.new(|cx| {
             gpui_component::input::InputState::new(window, cx).placeholder("新名字")
         });
-        Self {
+        let mut me = Self {
             local: Pane::new(local_dir),
             remote: Pane::new(remote_base),
+            conn: Arc::new(Mutex::new(None)),
+            addr,
+            key_path,
+            connected: false,
             rename_input,
             queue: Arc::new(Mutex::new(TransferQueue::new())),
-            status: "左侧双击文件上传；右侧双击文件夹进入。被控端暂用本地模拟目录".into(),
+            status: "左侧双击文件上传；右侧双击文件夹进入".into(),
             _tick: Some(tick),
-        }
+        };
+        // 不在构造期发起网络请求（避免窗口尚未就绪就开任务）；由用户点「连接被控端」
+        me
     }
 
     /// 入队：从 src 栏到 dst 栏。方向由调用方决定。
+    /// 连真实被控端（签名握手），成功后右栏换成远端列目录。
+    fn connect_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let addr = self.addr.clone();
+        let key_path = self.key_path.clone();
+        if addr.trim().is_empty() {
+            self.status =
+                "没有目标地址：请从通讯录主机的「文件传输」进入，或继续用本地模拟模式".into();
+            return;
+        }
+        self.status = format!("正在连接 {addr}…");
+        let conn = self.conn.clone();
+        cx.spawn_in(window, async move |this, cx| {
+            let outcome = cx
+                .background_spawn(async move {
+                    match crate::infra::client::WireClient::connect(&addr, &key_path) {
+                        Ok(mut c) => {
+                            let control = c.control();
+                            let rtt = c.rtt();
+                            let listing = c.list("").unwrap_or_default();
+                            Ok((c, control, rtt, listing))
+                        }
+                        Err(e) => Err(e),
+                    }
+                })
+                .await;
+            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+                match outcome {
+                    Ok((c, control, rtt, listing)) => {
+                        if let Ok(mut slot) = conn.lock() {
+                            *slot = Some(c);
+                        }
+                        v.connected = true;
+                        let mut items = listing;
+                        items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+                        v.remote.items = items;
+                        v.status = format!(
+                            "已连接（{}，RTT {} ms，远端 {} 项）",
+                            if control { "控制" } else { "监视" },
+                            rtt.as_millis(),
+                            v.remote.items.len()
+                        );
+                    }
+                    Err(e) => {
+                        v.connected = false;
+                        v.status = format!("连接失败：{e}（继续用本地模拟模式）");
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
     fn enqueue(&mut self, dir: Direction, src_pane: &Pane, dst_dir: &PathBuf) {
         let Some(src) = src_pane.selected_path() else {
             self.status = "先选中一个文件".into();
@@ -553,6 +624,17 @@ impl Render for TransferWindow {
                             .w_full()
                             .gap_2()
                             .child(
+                                gpui_component::button::Button::new("connect")
+                                    .label(if self.connected { "已连接" } else { "连接被控端" })
+                                    .ghost()
+                                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
+                                        if !this.connected {
+                                            this.connect_remote(w, cx);
+                                        }
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
                                 gpui_component::button::Button::new("up")
                                     .label("上传 →")
                                     .primary()
@@ -680,7 +762,7 @@ impl Render for TransferWindow {
 }
 
 /// 打开文件传输窗口。
-pub fn open(cx: &mut App, remote_base: PathBuf) {
+pub fn open(cx: &mut App, remote_base: PathBuf, addr: String, key_path: PathBuf) {
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
         gpui_kit::size(gpui_kit::px(1060.0), gpui_kit::px(720.0)),
@@ -692,7 +774,9 @@ pub fn open(cx: &mut App, remote_base: PathBuf) {
         ..gpui_component::TitleBar::window_options()
     };
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| TransferWindow::new(remote_base.clone(), w, cx))
+        cx.new(|cx| {
+            TransferWindow::new(remote_base.clone(), addr.clone(), key_path.clone(), w, cx)
+        })
     });
     match opened {
         Ok(_) => tracing::info!("文件传输窗口已打开"),

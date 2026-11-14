@@ -205,6 +205,8 @@ pub enum HostMenuItem {
     /// 远程监视
     RemoteMonitor,
     SetKey,
+    /// 打开文件传输（连这台主机）
+    Transfer,
     Push,
     Edit,
     Delete,
@@ -220,6 +222,7 @@ impl HostMenuItem {
             HostMenuItem::RemoteControl => "远程控制",
             HostMenuItem::RemoteMonitor => "远程监视",
             HostMenuItem::SetKey => "选择密钥…",
+            HostMenuItem::Transfer => "文件传输…",
             HostMenuItem::Push => "推送",
             HostMenuItem::Edit => "编辑",
             HostMenuItem::Delete => "删除",
@@ -234,6 +237,7 @@ impl HostMenuItem {
             HostMenuItem::RemoteControl => IconName::Monitor,
             HostMenuItem::RemoteMonitor => IconName::Minus,
             HostMenuItem::SetKey => IconName::Key,
+            HostMenuItem::Transfer => IconName::Folder,
             HostMenuItem::Push => IconName::Upload,
             HostMenuItem::Edit => IconName::Pencil,
             HostMenuItem::Delete => IconName::Trash,
