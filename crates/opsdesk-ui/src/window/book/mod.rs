@@ -12,6 +12,7 @@ use gpui_kit::{
 
 pub mod edit;
 pub mod menu;
+pub mod tree;
 
 use crate::state::book::BookState;
 
@@ -19,6 +20,8 @@ pub struct BookWindow {
     state: BookState,
     search: gpui_kit::Entity<InputState>,
     _search_sub: gpui_kit::Subscription,
+    /// 官方 Tree 组件封装（分组=父节点，主机=子节点）
+    tree: tree::BookTree,
     /// 界面偏好（窗口尺寸），改了就写盘
     config: crate::infra::config::AppConfig,
     config_path: std::path::PathBuf,
@@ -45,6 +48,7 @@ impl BookWindow {
             state,
             search,
             _search_sub,
+            tree: tree::BookTree::new(window, cx),
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
             _tick: None,
@@ -452,6 +456,37 @@ impl BookWindow {
         .detach();
     }
 
+    /// 由 Tree 抛回的节点反查 state 里的 `(组下标, 主机下标)`。
+    fn find_gxy(&self, node: &tree::BookNode) -> Option<(usize, usize)> {
+        let group_name = node.group_name();
+        let addr = node.host_addr()?;
+        let gi = self
+            .state
+            .groups()
+            .iter()
+            .position(|g| g.name == group_name)?;
+        let hi = self.state.groups().get(gi)?.hosts.iter().position(|h| h.addr == addr)?;
+        Some((gi, hi))
+    }
+
+    /// 把当前可见（过滤后）的分组灌进 Tree。结构没变时 `sync` 自己不重建，不会清选中。
+    fn sync_tree(&mut self, cx: &mut Context<Self>) {
+        let visible: Vec<crate::infra::book_io::Group> = self
+            .state
+            .visible()
+            .into_iter()
+            .map(|(_, group, hosts)| crate::infra::book_io::Group {
+                name: group.name.clone(),
+                open: group.open,
+                hosts: hosts
+                    .into_iter()
+                    .map(|(_, h)| h.clone())
+                    .collect(),
+            })
+            .collect();
+        self.tree.sync(&visible, cx);
+    }
+
     fn save_or_log(&mut self) {
         if let Err(e) = self.state.save() {
             tracing::error!(error = %format!("{e:#}"), "写通讯录失败");
@@ -543,105 +578,38 @@ impl Render for BookWindow {
         let selected = self.state.selected();
         let total = self.state.host_count();
 
-        let mut list = gpui_component::v_flex().w_full().min_w_0().gap_0();
-        if visible.is_empty() {
-            list = list.child(
-                div()
-                    .p_3()
-                    .text_xs()
-                    .text_color(cx.theme().muted_foreground)
-                    .child("没有匹配的主机"),
-            );
-        }
-        for (gi, gname, open, hosts) in visible {
-            let group_selected = selected.is_some_and(|(g, _)| g == gi);
-            list = list.child(self.group_row(gi, &gname, hosts.len(), open, group_selected, cx));
-            if !open {
-                continue;
-            }
-            let hosts_len = hosts.len();
-            for (hi, name, addr, note) in hosts {
-                let is_sel = selected == Some((gi, hi));
-                let bg: gpui_kit::Hsla = if is_sel {
-                    cx.theme().list_active
-                } else {
-                    cx.theme().background
-                };
-                let muted = cx.theme().muted_foreground;
-                let tip = if note.is_empty() {
-                    addr.clone()
-                } else {
-                    format!("{note}\n{addr}")
-                };
-                let hname = name.clone();
-                let total_in_group = hosts_len;
-                // 单行只显示主机名（决策 U2），其余信息走官方 tooltip
-                list = list.child(
-                    div()
-                        .id(gpui_kit::SharedString::from(format!("host-{gi}-{hi}")))
-                        .w_full()
-                        .min_w_0()
-                        .h(gpui_kit::px(30.0))
-                        .on_mouse_down(
-                            MouseButton::Left,
-                            cx.listener(move |this: &mut Self, e: &gpui_kit::MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
-                                this.state.select(gi, hi);
-                                if e.click_count >= 2 {
-                                    this.open_edit_host(gi, hi, w, cx);
-                                }
-                                cx.notify();
-                            }),
-                        )
-                        .child(
-                            gpui_component::button::Button::new(
-                                gpui_kit::SharedString::from(format!("row-{gi}-{hi}")),
-                            )
-                            .h(gpui_kit::px(30.0))
-                            .w_full()
-                            .bg(bg)
-                            .tooltip(tip)
-                            .child(
-                                gpui_component::h_flex()
-                                    .w_full()
-                                    .min_w_0()
-                                    .gap_2()
-                                    .pl_4()
-                                    .child(
-                                        div()
-                                            .w_2()
-                                            .h_2()
-                                            .rounded_full()
-                                            .flex_shrink_0()
-                                            .bg(muted),
-                                    )
-                                    .child(
-                                        div()
-                                            .flex_1()
-                                            .min_w_0()
-                                            .truncate()
-                                            .text_sm()
-                                            .child(name),
-                                    ),
-                            ),
-                        )
-                        .context_menu(move |menu, _w, _cx| {
-                            menu::host_menu(
-                                menu,
-                                format!("主机：{hname}"),
-                                gi,
-                                hi,
-                                hi > 0,
-                                hi + 1 < total_in_group,
-                            )
-                        })
-                );
-            }
-        }
+        self.sync_tree(cx);
+        let weak = cx.entity().downgrade();
+        let weak2 = weak.clone();
+        let tree_el = self.tree.render(
+            move |node: tree::BookNode, _w, cx: &mut gpui_kit::App| {
+                let _ = weak.update(cx, |this: &mut Self, cx| {
+                    if node.is_host() {
+                        if let Some((gi, hi)) = this.find_gxy(&node) {
+                            this.state.select(gi, hi);
+                        }
+                    }
+                    cx.notify();
+                });
+            },
+            move |node: tree::BookNode, w, cx: &mut gpui_kit::App| {
+                let _ = weak2.update(cx, |this: &mut Self, cx| {
+                    if let Some((gi, hi)) = this.find_gxy(&node) {
+                        this.open_edit_host(gi, hi, w, cx);
+                    }
+                    cx.notify();
+                });
+            },
+        );
+        let list_area = div().flex_1().min_w_0().overflow_hidden().child(tree_el);
 
         gpui_component::v_flex()
             .size_full()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
+            .on_action(cx.listener(Self::on_host_action))
+            .on_action(cx.listener(Self::on_group_action))
+            .on_action(cx.listener(Self::on_blank_action))
             .child(
                 gpui_component::TitleBar::new()
                     .bg(cx.theme().title_bar)
@@ -655,21 +623,14 @@ impl Render for BookWindow {
                     .pt_3()
                     .pb_2()
                     .gap_2()
-                    .child(
-                        div()
-                            .w_64()
-                            .min_w_0()
-                            .child(
-                                Input::new(&self.search).prefix(
-                                    gpui_component::Icon::new(
-                                        gpui_kit::assets::IconName::Search,
-                                    )
-                                    .w(gpui_kit::px(14.0))
-                                    .h(gpui_kit::px(14.0))
-                                    .text_color(cx.theme().muted_foreground),
-                                ),
-                            ),
-                    )
+                    .child(div().w_64().min_w_0().child(
+                        Input::new(&self.search).prefix(
+                            gpui_component::Icon::new(gpui_kit::assets::IconName::Search)
+                                .w(gpui_kit::px(14.0))
+                                .h(gpui_kit::px(14.0))
+                                .text_color(cx.theme().muted_foreground),
+                        ),
+                    ))
                     .child(
                         div()
                             .text_xs()
@@ -677,7 +638,7 @@ impl Render for BookWindow {
                             .child(format!("{total} 台")),
                     ),
             )
-            .child(div().flex_1().min_w_0().overflow_hidden().child(list))
+            .child(list_area)
     }
 }
 
