@@ -36,6 +36,7 @@ fn run() -> Result<()> {
         }
         Some("--ui") => open_ui(ThemeArg::parse(&args)),
         Some("--push") => push_cli(&args),
+        Some("--perm-check") => perm_check_cli(&args),
         Some(other) => {
             print_help();
             anyhow::bail!("未知参数: {other}");
@@ -115,6 +116,59 @@ fn push_cli(args: &[String]) -> Result<()> {
         "{{\"file\":\"{}\",\"bytes\":{},\"sha256\":\"{}\",\"concurrency\":{},\"done\":{},\"failed\":{},\"skipped\":{},\"cancelled\":{}}}",
         file, bytes, digest, conc, report.done, report.failed, report.skipped, report.cancelled
     );
+    Ok(())
+}
+
+/// 权限表自查：读 `keys.json`，对每把钥匙 × 每种消息打印放行/拒绝与原因。
+///
+/// 用途：验证 S3 的权限模型（两把钥匙 + 逐消息校验 + TOFU）在真实配置文件上成立。
+/// 用法：`opsdesk-client --perm-check --keys keys.json --target ip:port --host-fp FP`
+fn perm_check_cli(args: &[String]) -> Result<()> {
+    use opsdesk_ui::state::perm::{Authorizer, MsgKind};
+
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let keys_path = get("--keys").ok_or_else(|| anyhow::anyhow!("缺少 --keys"))?;
+    let target = get("--target").ok_or_else(|| anyhow::anyhow!("缺少 --target"))?;
+    let host_fp = get("--host-fp").unwrap_or_default();
+
+    let file = opsdesk_ui::infra::perm_io::PermFile::load(std::path::Path::new(&keys_path))?;
+    let auth: Authorizer = file.to_authorizer();
+
+    println!(
+        "{{\"keys\":{},\"grants\":{},\"known_hosts\":{}}}",
+        auth.install_key_count(),
+        auth.grants().len(),
+        auth.known_hosts().count()
+    );
+
+    // 连接前预检
+    let fps: Vec<String> = auth.installed_keys().map(|(fp, _)| fp.clone()).collect();
+    for fp in &fps {
+        match auth.preflight_connect(&target, fp, &host_fp) {
+            Ok(()) => println!("connect {fp}: 允许"),
+            Err(d) => println!("connect {fp}: 拒绝 — {}", d.message()),
+        }
+        for msg in [
+            MsgKind::Frame,
+            MsgKind::Input,
+            MsgKind::Clipboard,
+            MsgKind::FileUp,
+            MsgKind::FileDown,
+            MsgKind::Power,
+            MsgKind::Screenshot,
+            MsgKind::Push,
+        ] {
+            match auth.check(&target, fp, &host_fp, msg) {
+                Ok(()) => println!("  {:<8} {fp}: 放行", msg.name()),
+                Err(d) => println!("  {:<8} {fp}: 拒绝 — {}", msg.name(), d.message()),
+            }
+        }
+    }
     Ok(())
 }
 

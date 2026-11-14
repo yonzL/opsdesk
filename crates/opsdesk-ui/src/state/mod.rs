@@ -3,5 +3,6 @@
 //! 规则（`docs/27-refactor-execution.md` §4）：这里不做 I/O、不碰 gpui 类型。
 
 pub mod book;
+pub mod perm;
 pub mod push;
 pub mod push_run;
