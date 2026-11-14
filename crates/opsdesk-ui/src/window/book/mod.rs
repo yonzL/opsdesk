@@ -30,6 +30,8 @@ pub struct BookWindow {
     pref: crate::app::ThemePreference,
     /// 待打开推送窗口的目标（菜单/钩子设置，ticker 里真正开）
     pending_push: Option<String>,
+    /// 待打开权限窗口（ticker 里开）
+    pending_perm: bool,
 }
 
 impl BookWindow {
@@ -55,6 +57,7 @@ impl BookWindow {
             tree: tree::BookTree::new(window, cx),
             pref: crate::app::ThemePreference::System,
             pending_push: None,
+            pending_perm: false,
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
             _tick: None,
@@ -71,6 +74,30 @@ impl BookWindow {
                     .await;
                 let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, cx: &mut gpui_kit::Context<Self>| {
                     // 待开推送窗口：在这里开（不在 render 里开窗口）
+                    if this.pending_perm {
+                        this.pending_perm = false;
+                        let data_dir = this
+                            .state
+                            .path()
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(std::env::temp_dir);
+                        let keys_path = data_dir.join("keys.json");
+                        let auth = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                            Ok(f) => f.to_authorizer(),
+                            Err(e) => {
+                                tracing::warn!(error = %e, "读不到 keys.json，按空表打开");
+                                crate::state::perm::Authorizer::new()
+                            }
+                        };
+                        let targets: Vec<String> = this
+                            .state
+                            .groups()
+                            .iter()
+                            .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
+                            .collect();
+                        crate::window::perm::open(&mut *cx, auth, keys_path, targets);
+                    }
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
                         let groups: Vec<crate::window::push::PushHost> = this
@@ -700,6 +727,34 @@ impl Render for BookWindow {
                             .text_xs()
                             .text_color(cx.theme().muted_foreground)
                             .child(format!("{total} 台")),
+                    )
+                    .child(div().flex_1())
+                    .child(
+                        gpui_component::button::Button::new("perm")
+                            .label("权限")
+                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                let data_dir = this
+                                    .state
+                                    .path()
+                                    .parent()
+                                    .map(|p| p.to_path_buf())
+                                    .unwrap_or_else(std::env::temp_dir);
+                                let keys_path = data_dir.join("keys.json");
+                                let auth = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                                    Ok(f) => f.to_authorizer(),
+                                    Err(e) => {
+                                        tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
+                                        crate::state::perm::Authorizer::new()
+                                    }
+                                };
+                                let targets: Vec<String> = this
+                                    .state
+                                    .groups()
+                                    .iter()
+                                    .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
+                                    .collect();
+                                crate::window::perm::open(&mut *cx, auth, keys_path, targets);
+                            })),
                     ),
             )
             .child(list_area)
@@ -740,6 +795,9 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                     let _ = v.ensure_seed();
                     if let Ok(spec) = std::env::var("OPSDESK_MENU_DEMO") {
                         v.demo_action(&spec, w, cx);
+                    }
+                    if std::env::var("OPSDESK_PERM_DEMO").is_ok() {
+                        v.pending_perm = true;
                     }
                     if let Ok(addr) = std::env::var("OPSDESK_PUSH_DEMO") {
                         v.pending_push = Some(addr);

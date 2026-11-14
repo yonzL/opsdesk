@@ -135,6 +135,36 @@ pub fn caps_label(caps: u32) -> String {
     }
 }
 
+/// 一个会话的能力缓存。
+///
+/// **性能与权限的平衡点**：
+/// - 连接时算一次（`Authorizer::session`）：查钥匙、验指纹、汇总能力位，代价 O(授权条数)；
+/// - 逐消息（`Authorizer::check_session`）：正常情况下只做一次 `u32` 位与，**常数时间**；
+/// - 只有授权表真的变了（`generation` 变化）才重算——因此"会话中途收权"依然**立刻生效**，
+///   不会为了省那点 CPU 把权限判断降级成"连接时一次性"。
+#[derive(Clone, Debug)]
+pub struct SessionCaps {
+    target: String,
+    key_fp: String,
+    host_fp: String,
+    caps: u32,
+    /// 建会话时的授权表版本
+    generation: u64,
+    /// 重算次数（测试与诊断用：正常会话应当是 1）
+    recomputes: u32,
+}
+
+impl SessionCaps {
+    pub fn caps(&self) -> u32 {
+        self.caps
+    }
+
+    /// 这个会话累计重算了几次（正常 = 1；收权/加权后会增加）
+    pub fn recomputes(&self) -> u32 {
+        self.recomputes
+    }
+}
+
 /// 一条授权：哪个钥匙在哪个目标上有哪些能力。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct Grant {
@@ -146,13 +176,16 @@ pub struct Grant {
 }
 
 /// 授权表 + known_hosts：权限判断的唯一入口。
-#[derive(Debug, Default)]
+#[derive(Clone, Debug, Default)]
 pub struct Authorizer {
     grants: Vec<Grant>,
     /// 目标 → 已信任的指纹
     known_hosts: BTreeMap<String, String>,
     /// 已安装的公钥指纹（控制/监视两把，或更多）
     installed_keys: BTreeMap<String, String>, // fp → 备注
+    /// 授权表版本号：任何 grant/revoke/bind 变化都 +1，
+    /// 会话缓存靠它判断"要不要重算"（见 [`SessionCaps`]）
+    generation: u64,
 }
 
 impl Authorizer {
@@ -163,6 +196,7 @@ impl Authorizer {
     /// 安装一把公钥（`fp` 是指纹，`label` 是"控制钥匙"这类备注）。
     pub fn install_key(&mut self, fp: impl Into<String>, label: impl Into<String>) {
         self.installed_keys.insert(fp.into(), label.into());
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn is_installed(&self, fp: &str) -> bool {
@@ -205,6 +239,7 @@ impl Authorizer {
                 caps,
             });
         }
+        self.generation = self.generation.wrapping_add(1);
     }
 
     /// 收回某把钥匙在某个目标上的某几位能力。
@@ -218,6 +253,7 @@ impl Authorizer {
             if g.caps == 0 {
                 self.grants.retain(|g| !(g.target == target && g.key_fp == key_fp));
             }
+            self.generation = self.generation.wrapping_add(1);
             true
         } else {
             false
@@ -234,6 +270,7 @@ impl Authorizer {
     /// TOFU：把目标指纹写进 known_hosts（手工绑定）。
     pub fn bind_host(&mut self, target: impl Into<String>, fp: impl Into<String>) {
         self.known_hosts.insert(target.into(), fp.into());
+        self.generation = self.generation.wrapping_add(1);
     }
 
     pub fn known_host(&self, target: &str) -> Option<&str> {
@@ -288,6 +325,49 @@ impl Authorizer {
         self.verify_host(target, host_fp)?;
         if self.caps_for(target, key_fp) == 0 {
             return Err(Deny::NoGrant);
+        }
+        Ok(())
+    }
+
+    /// 建立会话缓存：**连接时**做一次完整校验。
+    pub fn session(
+        &self,
+        target: &str,
+        key_fp: &str,
+        host_fp: &str,
+    ) -> Result<SessionCaps, Deny> {
+        self.preflight_connect(target, key_fp, host_fp)?;
+        Ok(SessionCaps {
+            target: target.to_string(),
+            key_fp: key_fp.to_string(),
+            host_fp: host_fp.to_string(),
+            caps: self.caps_for(target, key_fp),
+            generation: self.generation,
+            recomputes: 1,
+        })
+    }
+
+    /// 逐消息校验（热路径）。
+    ///
+    /// 正常情况：`generation` 没变 → 只做一次位运算；
+    /// 授权表变了 → 重算一次（顺带重新验指纹），之后的判断继续走常数时间。
+    pub fn check_session(&self, s: &mut SessionCaps, msg: MsgKind) -> Result<(), Deny> {
+        if s.generation != self.generation {
+            // 授权表动过：重算，保证"收权立刻生效"
+            if !self.installed_keys.contains_key(&s.key_fp) {
+                return Err(Deny::UnknownKey);
+            }
+            self.verify_host(&s.target, &s.host_fp)?;
+            s.caps = self.caps_for(&s.target, &s.key_fp);
+            s.generation = self.generation;
+            s.recomputes = s.recomputes.saturating_add(1);
+        }
+        let need = msg.required_cap();
+        if s.caps & need == 0 {
+            return Err(Deny::MissingCap {
+                need,
+                have: s.caps,
+            });
         }
         Ok(())
     }
@@ -449,6 +529,78 @@ mod tests {
             "查看+截图",
             "监视钥匙默认就是看+截图"
         );
+    }
+
+    #[test]
+    fn session_caches_caps_and_only_recomputes_when_grants_change() {
+        let a = setup();
+        let mut s = a.session(HOST, MONITOR_KEY, HOST_FP).expect("建会话");
+        assert_eq!(s.caps(), MONITOR_CAPS);
+        assert_eq!(s.recomputes(), 1, "建会话算一次");
+
+        // 连发 1000 条消息：热路径不应重算
+        for _ in 0..1000 {
+            assert!(a.check_session(&mut s, MsgKind::Frame).is_ok());
+        }
+        assert_eq!(s.recomputes(), 1, "授权表没变就不该重算");
+
+        // 越权消息依旧被拦（不重算也能拦）
+        assert!(a.check_session(&mut s, MsgKind::Input).is_err());
+        assert_eq!(s.recomputes(), 1);
+    }
+
+    #[test]
+    fn revoking_mid_session_takes_effect_immediately() {
+        let mut a = setup();
+        let mut s = a.session(HOST, MONITOR_KEY, HOST_FP).expect("建会话");
+        assert!(a.check_session(&mut s, MsgKind::Frame).is_ok());
+
+        // 会话进行中收掉「查看」
+        a.revoke_caps(HOST, MONITOR_KEY, CAP_VIEW);
+        let err = a
+            .check_session(&mut s, MsgKind::Frame)
+            .expect_err("收权必须立刻生效");
+        assert!(matches!(err, Deny::MissingCap { .. }));
+        assert_eq!(s.recomputes(), 2, "授权表变了才重算一次");
+    }
+
+    #[test]
+    fn host_fingerprint_change_mid_session_also_invalidates() {
+        let mut a = setup();
+        let mut s = a.session(HOST, CONTROL_KEY, HOST_FP).expect("建会话");
+        // 有人把 known_hosts 改成别的指纹（模拟中间人 / 目标重装）
+        a.bind_host(HOST, "host-fp-EVIL");
+        let err = a
+            .check_session(&mut s, MsgKind::Frame)
+            .expect_err("指纹变了必须拒绝");
+        assert!(matches!(err, Deny::HostKeyMismatch { .. }));
+    }
+
+    #[test]
+    fn hot_path_is_bounded_even_with_many_grants() {
+        // 200 台 × 2 把钥匙 = 400 条授权，模拟真实规模
+        let mut a = Authorizer::new();
+        a.install_key(MONITOR_KEY, "监视钥匙");
+        for i in 0..200 {
+            let t = format!("10.0.1.{i}:21118");
+            a.bind_host(t.clone(), format!("h{i}"));
+            a.grant(t, MONITOR_KEY, MONITOR_CAPS);
+        }
+        let target = "10.0.1.150:21118".to_string();
+        let mut s = a.session(&target, MONITOR_KEY, "h150").expect("建会话");
+
+        let t0 = std::time::Instant::now();
+        for _ in 0..100_000 {
+            assert!(a.check_session(&mut s, MsgKind::Frame).is_ok());
+        }
+        let dt = t0.elapsed();
+        // 10 万次校验应在 50 ms 内（每次 < 500ns，留足余量避免 CI 抖动）
+        assert!(
+            dt.as_millis() < 50,
+            "10 万次逐消息校验耗时 {:?}，热路径过慢",
+            dt
+        );
+        assert_eq!(s.recomputes(), 1, "热路径不该重算授权表");
     }
 
     #[test]
