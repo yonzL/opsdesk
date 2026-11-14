@@ -559,6 +559,7 @@ impl BookWindow {
 
 impl Render for BookWindow {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        #[allow(unused_variables)]
         let visible = self
             .state
             .visible()
@@ -575,6 +576,7 @@ impl Render for BookWindow {
                 )
             })
             .collect::<Vec<_>>();
+        #[allow(unused_variables)]
         let selected = self.state.selected();
         let total = self.state.host_count();
 

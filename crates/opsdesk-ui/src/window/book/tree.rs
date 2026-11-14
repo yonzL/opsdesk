@@ -529,7 +529,6 @@ impl BookTree {
         M: Fn(BookNode, PopupMenu, &mut Window, &mut App) -> PopupMenu + 'static,
     {
         let rows = self.rows.clone();
-        let hover = self.hover.clone();
         let tree = self.build_tree(Rc::new(on_select), Rc::new(on_double_click));
         tree.context_menu(move |_ix, entry, menu, window, cx| {
             // 官方这里提醒过：只 clone id，别 clone 整棵子树（tree.rs:93-95）
