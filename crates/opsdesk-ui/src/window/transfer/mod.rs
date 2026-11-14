@@ -24,7 +24,10 @@ use crate::state::transfer::{Direction, TaskState, TransferQueue};
 struct Pane {
     dir: PathBuf,
     items: Vec<(String, bool, u64)>,
+    /// 单击选中的一项（用于进目录/定位）
     selected: Option<String>,
+    /// 勾选的多项（用于批量上传/下载/删除）
+    checked: std::collections::HashSet<String>,
 }
 
 impl Pane {
@@ -33,6 +36,7 @@ impl Pane {
             dir,
             items: Vec::new(),
             selected: None,
+            checked: Default::default(),
         };
         p.reload();
         p
@@ -70,7 +74,17 @@ impl Pane {
             }
         }
         self.selected = None;
+        self.checked.clear();
         self.reload();
+    }
+
+    /// 勾选集合；一个都没勾时退回单击选中项。
+    fn targets(&self) -> Vec<String> {
+        if !self.checked.is_empty() {
+            self.checked.iter().cloned().collect()
+        } else {
+            self.selected.iter().cloned().collect()
+        }
     }
 
     fn selected_path(&self) -> Option<PathBuf> {
@@ -90,6 +104,8 @@ pub struct TransferWindow {
     remote: Pane,
     queue: Arc<Mutex<TransferQueue>>,
     status: String,
+    /// 重命名用的输入框（官方 Input）
+    rename_input: gpui_kit::Entity<gpui_component::input::InputState>,
     /// 下次刷新界面（后台进度靠它追上）
     _tick: Option<gpui_kit::Task<()>>,
 }
@@ -112,9 +128,13 @@ impl TransferWindow {
             };
         });
 
+        let rename_input = cx.new(|cx| {
+            gpui_component::input::InputState::new(window, cx).placeholder("新名字")
+        });
         Self {
             local: Pane::new(local_dir),
             remote: Pane::new(remote_base),
+            rename_input,
             queue: Arc::new(Mutex::new(TransferQueue::new())),
             status: "左侧双击文件上传；右侧双击文件夹进入。被控端暂用本地模拟目录".into(),
             _tick: Some(tick),
@@ -147,6 +167,34 @@ impl TransferWindow {
         };
     }
 
+    /// 重命名远端选中项（用工具条上的输入框）。
+    fn rename_remote(&mut self, new_name: &str) {
+        let new_name = new_name.trim();
+        if new_name.is_empty() {
+            self.status = "先在输入框里写新名字".into();
+            return;
+        }
+        if new_name.contains('\\') || new_name.contains('/') || new_name.contains(':') {
+            self.status = "名字里不能带路径分隔符".into();
+            return;
+        }
+        let Some(old) = self.remote.selected_path() else {
+            self.status = "先在右侧选中要改名的项".into();
+            return;
+        };
+        let new_path = self.remote.dir.join(new_name);
+        if new_path.exists() {
+            self.status = format!("{new_name} 已存在");
+            return;
+        }
+        match std::fs::rename(&old, &new_path) {
+            Ok(()) => {
+                self.remote.reload();
+                self.status = format!("已重命名为 {new_name}");
+            }
+            Err(e) => self.status = format!("重命名失败：{e}"),
+        }
+    }
     /// 在远端新建目录（名字自动避让重名）。
     fn mkdir_remote(&mut self) {
         let base = self.remote.dir.clone();
@@ -293,6 +341,31 @@ impl TransferWindow {
                 .gap_2()
                 .h(gpui_kit::px(24.0))
                 .px_1()
+                .child({
+                    let cb_name = name.clone();
+                    let cb_id = format!("cb-{pid}-{name}");
+                    let checked = pane.checked.contains(&name);
+                    gpui_component::checkbox::Checkbox::new(cb_id)
+                        .checked(checked)
+                        .on_click(cx.listener(
+                            move |this: &mut Self,
+                                  val: &bool,
+                                  _w: &mut Window,
+                                  cx: &mut Context<Self>| {
+                                let target = if is_local {
+                                    &mut this.local
+                                } else {
+                                    &mut this.remote
+                                };
+                                if *val {
+                                    target.checked.insert(cb_name.clone());
+                                } else {
+                                    target.checked.remove(&cb_name);
+                                }
+                                cx.notify();
+                            },
+                        ))
+                })
                 .bg(if is_sel {
                     cx.theme().list_active
                 } else {
@@ -523,6 +596,22 @@ impl Render for TransferWindow {
                                     .ghost()
                                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                                         this.delete_remote();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                div().w(gpui_kit::px(150.0)).child(
+                                    gpui_component::input::Input::new(&self.rename_input)
+                                        .appearance(true),
+                                ),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("rename")
+                                    .label("重命名远端项")
+                                    .ghost()
+                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                        let name = this.rename_input.read(cx).value().to_string();
+                                        this.rename_remote(&name);
                                         cx.notify();
                                     })),
                             )
