@@ -519,22 +519,42 @@ impl BookWindow {
                 };
                 // 审计：谁、用哪把密钥、连哪台、什么意图、结果
                 let (actor_host, actor_ip, actor_user) = crate::infra::audit_log::AuditRecord::local_actor();
+                let target_for_session = target.clone();
                 let rec = crate::infra::audit_log::AuditRecord {
                     ts: format!("{}T00:00:00Z", crate::infra::logfile::today()),
                     actor_host,
                     actor_ip,
                     actor_user,
                     target,
-                    key_name: used_key,
+                    key_name: used_key.clone(),
                     intent: intent.as_str().to_string(),
                     result: result.to_string(),
                     note,
                 };
+                let used_key_stolen = used_key.clone();
                 let log_dir = data_dir.join("logs");
                 if let Err(e) = crate::infra::audit_log::append(&log_dir, &rec) {
                     tracing::error!(error = %e, "写审计日志失败");
                 }
                 let _ = crate::infra::audit_log::cleanup(&log_dir);
+
+                // 打开会话窗口（单例 + ≤4）；密钥解析失败就不连
+                if result == "opened" {
+                    let key_for_session = if used_key_stolen.is_empty() {
+                        String::new()
+                    } else {
+                        used_key_stolen
+                    };
+                    match crate::window::session::open(
+                        &mut *cx,
+                        target_for_session,
+                        key_for_session,
+                        intent,
+                    ) {
+                        Ok(()) => {}
+                        Err(msg) => tracing::warn!(error = %msg, "会话窗口未能打开"),
+                    }
+                }
             }
         }
         cx.notify();

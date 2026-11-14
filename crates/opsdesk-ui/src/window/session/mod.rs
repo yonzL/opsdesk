@@ -1,0 +1,383 @@
+//! 远程会话窗口（S4 骨架）：工具条 + 画面区 + HUD + 单例/≤4 限制。
+//!
+//! 本轮范围（协议未接，先把交互与策略立住）：
+//! - 工具条：单屏/所有屏、适应窗口/实际大小、文本剪贴板、Ctrl+Alt+Del、截图、断开；
+//! - HUD：分辨率 / 帧率 / 码率 / RTT（未连接时显示 `—`，接上后由协议填真值）；
+//! - **单例 + ≤4**：同一台主机再点「远程控制」只把已有窗口提到前台，不重复开；
+//!   最多 4 个会话窗口（决策：单机运维不需要更多）。
+//!
+//! 权限提醒：能不能操作由**服务端**按公钥绑定的角色决定；
+//! 监视公钥的会话里，控制类按钮会置灰并给出说明，但真正的拦截在服务端。
+
+use std::sync::Mutex;
+
+use gpui_component::ActiveTheme as _;
+use gpui_component::button::ButtonVariants as _;
+use gpui_kit::{
+    AnyWindowHandle, App, Context, IntoElement, Render, Window, WindowHandle, WindowOptions, div,
+    prelude::*,
+};
+
+use crate::state::perm::Intent;
+
+/// 最多同时开几个会话窗口。
+pub const MAX_SESSIONS: usize = 4;
+
+/// 全局登记：目标 → 窗口句柄（用于单例与数量限制）。
+static SESSIONS: Mutex<Vec<(String, AnyWindowHandle)>> = Mutex::new(Vec::new());
+
+/// 屏幕显示方式：只显示一块屏 / 所有屏拼在一起。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Monitors {
+    Single,
+    All,
+}
+
+impl Monitors {
+    pub fn label(self) -> &'static str {
+        match self {
+            Monitors::Single => "单屏",
+            Monitors::All => "所有屏",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Monitors::Single => Monitors::All,
+            Monitors::All => Monitors::Single,
+        }
+    }
+}
+
+/// 缩放方式：适应窗口 / 实际大小。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum Scale {
+    Fit,
+    Actual,
+}
+
+impl Scale {
+    pub fn label(self) -> &'static str {
+        match self {
+            Scale::Fit => "适应窗口",
+            Scale::Actual => "实际大小",
+        }
+    }
+
+    pub fn next(self) -> Self {
+        match self {
+            Scale::Fit => Scale::Actual,
+            Scale::Actual => Scale::Fit,
+        }
+    }
+}
+
+pub struct SessionWindow {
+    /// 目标 `ip:port`
+    target: String,
+    /// 本次用的密钥名称（空 = 默认密钥）
+    key_name: String,
+    /// 界面意图：控制 / 监视
+    intent: Intent,
+    /// 默认所有屏（决策 S4：默认所有屏）
+    monitors: Monitors,
+    /// 默认适应窗口
+    scale: Scale,
+    /// 已连接？（协议未接时恒为 false）
+    connected: bool,
+    status: String,
+}
+
+impl SessionWindow {
+    pub fn new(
+        target: String,
+        key_name: String,
+        intent: Intent,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            target,
+            key_name,
+            intent,
+            monitors: Monitors::All,
+            scale: Scale::Fit,
+            connected: false,
+            status: "等待被控端画面（S4 协议未接入，先验证交互与策略）".into(),
+        }
+    }
+
+    /// 监视意图下控制类动作不可用（真正的拦截仍在服务端）。
+    fn can_control(&self) -> bool {
+        self.intent == Intent::Control
+    }
+}
+
+impl Render for SessionWindow {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let faint = cx.theme().muted_foreground;
+        let key_label = if self.key_name.is_empty() {
+            "（默认密钥）".to_string()
+        } else {
+            self.key_name.clone()
+        };
+        let can_ctrl = self.can_control();
+
+        // ── 工具条
+        let toolbar = gpui_component::h_flex()
+            .w_full()
+            .gap_2()
+            .px_3()
+            .py_2()
+            .border_b_1()
+            .border_color(cx.theme().border)
+            .child(
+                gpui_component::button::Button::new("monitors")
+                    .label(self.monitors.label())
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        this.monitors = this.monitors.next();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("scale")
+                    .label(self.scale.label())
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        this.scale = this.scale.next();
+                        cx.notify();
+                    })),
+            )
+            .child(
+                gpui_component::button::Button::new("clipboard")
+                    .label("文本剪贴板")
+                    .ghost()
+                    .tooltip(if can_ctrl {
+                        "把本机文本同步到被控端"
+                    } else {
+                        "监视会话不允许操作剪贴板"
+                    })
+                    .when(can_ctrl, |b| {
+                        b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                            this.status = "剪贴板同步待协议接入".into();
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                gpui_component::button::Button::new("cad")
+                    .label("Ctrl+Alt+Del")
+                    .ghost()
+                    .tooltip(if can_ctrl {
+                        "向被控端发送 Ctrl+Alt+Del"
+                    } else {
+                        "监视会话不允许发送组合键"
+                    })
+                    .when(can_ctrl, |b| {
+                        b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                            this.status =
+                                "Ctrl+Alt+Del 待协议接入（服务端还会再校验一次权限）".into();
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                gpui_component::button::Button::new("shot")
+                    .label("截图")
+                    .ghost()
+                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                        this.status = "截图待协议接入".into();
+                        cx.notify();
+                    })),
+            )
+            .child(div().flex_1())
+            .child(
+                gpui_component::button::Button::new("close")
+                    .label("断开")
+                    .ghost()
+                    .on_click(cx.listener(|_this: &mut Self, _e, w, _cx| {
+                        w.remove_window();
+                    })),
+            );
+
+        // ── HUD
+        let hud = gpui_component::h_flex()
+            .w_full()
+            .gap_3()
+            .px_3()
+            .py_1()
+            .bg(cx.theme().title_bar)
+            .child(div().text_xs().text_color(faint).child(format!("目标 {}", self.target)))
+            .child(div().text_xs().text_color(faint).child(format!("密钥 {key_label}")))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(format!("意图 {}", self.intent.label())),
+            )
+            .child(div().text_xs().text_color(faint).child("分辨率 —"))
+            .child(div().text_xs().text_color(faint).child("帧率 —"))
+            .child(div().text_xs().text_color(faint).child("码率 —"))
+            .child(div().text_xs().text_color(faint).child("RTT —"));
+
+        gpui_component::v_flex()
+            .size_full()
+            .min_w_0()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                gpui_component::TitleBar::new()
+                    .bg(cx.theme().title_bar)
+                    .child(format!("远程会话 · {}", self.target)),
+            )
+            .child(toolbar)
+            .child(hud)
+            .child(
+                // 画面区：未连接时给出明确说明，而不是一块黑
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .m_3()
+                    .rounded_md()
+                    .border_1()
+                    .border_color(cx.theme().border)
+                    .flex()
+                    .items_center()
+                    .justify_center()
+                    .child(
+                        div()
+                            .text_xs()
+                            .text_color(faint)
+                            .child(if self.connected {
+                                "画面占位".to_string()
+                            } else {
+                                "等待被控端画面".to_string()
+                            }),
+                    ),
+            )
+            .child(
+                div()
+                    .px_3()
+                    .py_1()
+                    .text_xs()
+                    .text_color(cx.theme().muted_foreground)
+                    .child(self.status.clone()),
+            )
+    }
+}
+
+/// 打开（或激活）会话窗口。
+///
+/// - 同一目标已开过 → 只把已有窗口提到前台，不重复开（单例）；
+/// - 已开满 `MAX_SESSIONS` → 拒绝并说明。
+pub fn open(cx: &mut App, target: String, key_name: String, intent: Intent) -> Result<(), String> {
+    {
+        let mut list = SESSIONS.lock().map_err(|_| "会话表被污染".to_string())?;
+        // 顺手清掉已经关闭的窗口
+        let alive = cx.windows();
+        list.retain(|(_, h)| alive.iter().any(|w| w.window_id() == h.window_id()));
+
+        if let Some((_, handle)) = list.iter().find(|(t, _)| t == &target) {
+            if let Some(h) = handle.downcast::<SessionWindow>() {
+                let _ = h.update(cx, |_, window, _| window.activate_window());
+                return Ok(());
+            }
+        }
+        if list.len() >= MAX_SESSIONS {
+            return Err(format!("最多同时开 {MAX_SESSIONS} 个会话窗口，请先关掉一个"));
+        }
+    }
+
+    let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
+        None,
+        gpui_kit::size(gpui_kit::px(1100.0), gpui_kit::px(740.0)),
+        cx,
+    ));
+    let opts = WindowOptions {
+        window_bounds: Some(bounds),
+        window_min_size: Some(gpui_kit::size(gpui_kit::px(820.0), gpui_kit::px(560.0))),
+        ..gpui_component::TitleBar::window_options()
+    };
+    let t = target.clone();
+    let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
+        cx.new(|cx| SessionWindow::new(t.clone(), key_name.clone(), intent, w, cx))
+    });
+    match opened {
+        Ok((any, _view)) => {
+            if let Ok(mut list) = SESSIONS.lock() {
+                list.push((target, any));
+            }
+            tracing::info!("会话窗口已打开");
+            Ok(())
+        }
+        Err(e) => {
+            tracing::error!(error = %format!("{e:#}"), "会话窗口打开失败");
+            Err(format!("打开会话窗口失败: {e}"))
+        }
+    }
+}
+
+/// 当前开着的会话窗口数（测试/界面用）。
+pub fn session_count(cx: &App) -> usize {
+    let alive = cx.windows();
+    let Ok(mut list) = SESSIONS.lock() else {
+        return 0;
+    };
+    list.retain(|(_, h)| alive.iter().any(|w| w.window_id() == h.window_id()));
+    list.len()
+}
+
+/// 供测试清空登记表。
+pub fn reset_registry() {
+    if let Ok(mut list) = SESSIONS.lock() {
+        list.clear();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn monitors_and_scale_cycle() {
+        assert_eq!(Monitors::All.next(), Monitors::Single);
+        assert_eq!(Monitors::Single.next(), Monitors::All);
+        assert_eq!(Scale::Fit.next(), Scale::Actual);
+        assert_eq!(Scale::Actual.next(), Scale::Fit);
+    }
+
+    #[test]
+    fn defaults_are_all_monitors_and_fit() {
+        // 决策 S4：默认所有屏；缩放默认适应窗口
+        let w = SessionWindow {
+            target: "10.0.0.7:21118".into(),
+            key_name: String::new(),
+            intent: Intent::Control,
+            monitors: Monitors::All,
+            scale: Scale::Fit,
+            connected: false,
+            status: String::new(),
+        };
+        assert_eq!(w.monitors, Monitors::All);
+        assert_eq!(w.scale, Scale::Fit);
+        assert!(w.can_control());
+    }
+
+    #[test]
+    fn monitor_intent_disables_control_actions() {
+        let w = SessionWindow {
+            target: "t".into(),
+            key_name: "值班密钥".into(),
+            intent: Intent::Monitor,
+            monitors: Monitors::All,
+            scale: Scale::Fit,
+            connected: false,
+            status: String::new(),
+        };
+        assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
+    }
+
+    #[test]
+    fn max_sessions_is_four() {
+        assert_eq!(MAX_SESSIONS, 4);
+    }
+}

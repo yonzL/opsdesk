@@ -4,4 +4,5 @@ pub mod audit;
 pub mod book;
 pub mod perm;
 pub mod push;
+pub mod session;
 pub mod transfer;
