@@ -101,6 +101,8 @@ pub struct SessionWindow {
     fps: Option<f64>,
     /// 实测码率 MB/s
     mbps: Option<f64>,
+    /// 连续推流任务（每 250ms 取一帧）
+    stream_tick: Option<gpui_kit::Task<()>>,
     status: String,
 }
 
@@ -130,6 +132,7 @@ impl SessionWindow {
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
+            stream_tick: None,
             status: "正在连接…".into(),
         };
         me.start_probe(target, key_path, window, cx);
@@ -195,6 +198,7 @@ impl SessionWindow {
                             v.frame_path = Some(path);
                             v.frame_size = Some(size);
                         }
+                        v.start_streaming(cx);
                         v.status = if control {
                             "已连接（服务端判定：控制）— 画面协议待接入".to_string()
                         } else {
@@ -212,6 +216,57 @@ impl SessionWindow {
         .detach();
     }
 
+    /// 连续推流：每 250ms 取一帧（约 4 fps），HUD 顺便更新帧率与码率。
+    ///
+    /// 说明：取帧是**阻塞**调用（内部是同步 socket）。250ms 一轮、单帧几十毫秒，
+    /// 换成异步要把 WireClient 拆成读写两个任务，属于后续优化；
+    /// 现在这样能把"像远程桌面"先跑起来。
+    fn start_streaming(&mut self, cx: &mut Context<Self>) {
+        if self.stream_tick.is_some() {
+            return;
+        }
+        let conn = self.conn.clone();
+        let this = cx.entity().downgrade();
+        self.stream_tick = Some(cx.spawn(async move |_weak, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(250))
+                .await;
+            let Ok(alive) = this.update(cx, |this: &mut Self, cx| {
+                this.refresh_frame();
+                cx.notify();
+            }) else {
+                break;
+            };
+            let _ = (alive);
+        }));
+        let _ = conn;
+    }
+
+    /// 取一帧并更新画面与统计。
+    fn refresh_frame(&mut self) {
+        let Ok(mut guard) = self.conn.lock() else {
+            return;
+        };
+        let Some(client) = guard.as_mut() else {
+            return;
+        };
+        let t0 = std::time::Instant::now();
+        let Ok((w, h, jpg)) = client.frame() else {
+            return;
+        };
+        let dt = t0.elapsed().as_secs_f64().max(0.001);
+        let path = std::env::temp_dir().join("opsdesk-frame-live.jpg");
+        if std::fs::write(&path, &jpg).is_ok() {
+            // 换文件名强制 img() 重新解码（同路径可能命中缓存）
+            let stamped = std::env::temp_dir()
+                .join(format!("opsdesk-frame-live-{}.jpg", jpg.len()));
+            let _ = std::fs::rename(&path, &stamped);
+            self.frame_path = Some(stamped);
+            self.frame_size = Some((w, h));
+            self.fps = Some(1.0 / dt);
+            self.mbps = Some((jpg.len() as f64 / (1024.0 * 1024.0)) / dt);
+        }
+    }
     /// 把窗口内鼠标位置映射成远端像素并发送。
     ///
     /// `button = 255` 表示只移动不按键。监视意图下直接不发
@@ -572,6 +627,7 @@ mod tests {
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
+            stream_tick: None,
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -596,6 +652,7 @@ mod tests {
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
+            stream_tick: None,
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
