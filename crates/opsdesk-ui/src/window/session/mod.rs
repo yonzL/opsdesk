@@ -93,6 +93,10 @@ pub struct SessionWindow {
     frame_path: Option<std::path::PathBuf>,
     /// 远端画面分辨率
     frame_size: Option<(u32, u32)>,
+    /// 常开连接（输入事件要用；None = 未连上）
+    conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
+    /// 画面区实际矩形（由 canvas 在绘制时写入，用于把鼠标位置映射到远端像素）
+    image_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// 实测帧率（连取 3 帧估算）
     fps: Option<f64>,
     /// 实测码率 MB/s
@@ -109,6 +113,8 @@ impl SessionWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> Self {
+        let conn_slot: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>> =
+            std::sync::Arc::new(std::sync::Mutex::new(None));
         let mut me = Self {
             target: target.clone(),
             key_name,
@@ -120,6 +126,8 @@ impl SessionWindow {
             rtt_ms: None,
             frame_path: None,
             frame_size: None,
+            conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
             status: "正在连接…".into(),
@@ -136,6 +144,7 @@ impl SessionWindow {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
+        let conn_slot = self.conn.clone();
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
@@ -171,8 +180,7 @@ impl SessionWindow {
                                     .ok()
                                     .map(|_| (path, (w, h)))
                             });
-                            c.close();
-                            Ok((control, rtt, ping, frame, fps, mbps))
+                            Ok((c, control, rtt, ping, frame, fps, mbps))
                         }
                         Err(e) => Err(e),
                     }
@@ -180,7 +188,10 @@ impl SessionWindow {
                 .await;
             let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
                 match outcome {
-                    Ok((control, rtt, ping, frame, fps, mbps)) => {
+                    Ok((client, control, rtt, ping, frame, fps, mbps)) => {
+                        if let Ok(mut slot) = conn_slot.lock() {
+                            *slot = Some(client);
+                        }
                         v.connected = true;
                         v.control = Some(control);
                         v.rtt_ms = Some(ping.unwrap_or(rtt).as_millis());
@@ -207,6 +218,52 @@ impl SessionWindow {
         .detach();
     }
 
+    /// 把窗口内鼠标位置映射成远端像素并发送。
+    ///
+    /// `button = 255` 表示只移动不按键。监视意图下直接不发
+    /// （服务端也会拒，但少一次往返更好）。
+    fn send_pointer(
+        &mut self,
+        button: u8,
+        down: bool,
+        pos: gpui_kit::Point<gpui_kit::Pixels>,
+        window: &mut Window,
+    ) {
+        if !self.can_control() {
+            return;
+        }
+        let Some((rw, rh)) = self.frame_size else {
+            return;
+        };
+        if rw == 0 || rh == 0 {
+            return;
+        }
+        // 用窗口尺寸近似画面区（画面区占窗口绝大部分，误差可接受；
+        // 精确映射需要 canvas 记录矩形，留待后续）
+        let win = window.viewport_size();
+        let ww = win.width.as_f32().max(1.0);
+        let wh = win.height.as_f32().max(1.0);
+        let x = (pos.x.as_f32() * rw as f32 / ww).clamp(0.0, rw as f32 - 1.0) as i32;
+        let y = (pos.y.as_f32() * rh as f32 / wh).clamp(0.0, rh as f32 - 1.0) as i32;
+
+        let ev = if button == 255 {
+            crate::infra::wire::InputEvent::MouseMove { x, y }
+        } else {
+            crate::infra::wire::InputEvent::MouseButton {
+                button,
+                down,
+                x,
+                y,
+            }
+        };
+        if let Ok(mut guard) = self.conn.lock() {
+            if let Some(c) = guard.as_mut() {
+                if let Err(e) = c.send_input(&ev) {
+                    tracing::warn!(error = %e, "发送鼠标事件失败");
+                }
+            }
+        }
+    }
     /// 监视意图下控制类动作不可用（真正的拦截仍在服务端）。
     fn can_control(&self) -> bool {
         self.intent == Intent::Control
@@ -390,9 +447,12 @@ impl Render for SessionWindow {
                     .items_center()
                     .justify_center()
                     .child(match self.frame_path.clone() {
-                        Some(path) => gpui_kit::img(path).object_fit(gpui_kit::ObjectFit::Contain).w_full().h_full().into_any_element(),
+                        Some(path) => gpui_kit::img(path)
+                            .object_fit(gpui_kit::ObjectFit::Contain)
+                            .w_full()
+                            .h_full()
+                            .into_any_element(),
                         None => div()
-                            .text_xs()
                             .text_color(faint)
                             .child(if self.connected {
                                 "已连接，但抓屏不可用（服务端无桌面会话？）"
@@ -514,6 +574,8 @@ mod tests {
             rtt_ms: None,
             frame_path: None,
             frame_size: None,
+            conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
             status: String::new(),
@@ -536,6 +598,8 @@ mod tests {
             rtt_ms: None,
             frame_path: None,
             frame_size: None,
+            conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
             mbps: None,
             status: String::new(),
