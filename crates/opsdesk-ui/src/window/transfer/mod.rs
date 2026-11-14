@@ -108,6 +108,10 @@ pub struct TransferWindow {
     addr: String,
     key_path: PathBuf,
     connected: bool,
+    /// demo：窗口就绪后自动点一次「连接被控端」
+    auto_connect: bool,
+    /// 是否已发起过（避免重复）
+    connect_started: bool,
     queue: Arc<Mutex<TransferQueue>>,
     status: String,
     /// 重命名用的输入框（官方 Input）
@@ -135,7 +139,14 @@ impl TransferWindow {
             cx.background_executor()
                 .timer(std::time::Duration::from_millis(300))
                 .await;
-            let Ok(_) = this.update(cx, |_this: &mut Self, cx| cx.notify()) else {
+            let Ok(_) = this.update_in(cx, |this: &mut Self, w: &mut Window, cx| {
+                // 窗口已就绪：demo 模式自动连一次（手动模式不受影响）
+                if this.auto_connect && !this.connect_started && !this.connected {
+                    this.connect_started = true;
+                    this.connect_remote(w, cx);
+                }
+                cx.notify();
+            }) else {
                 break;
             };
         });
@@ -150,6 +161,8 @@ impl TransferWindow {
             addr,
             key_path,
             connected: false,
+            auto_connect: std::env::var("OPSDESK_AUTOCONNECT").is_ok(),
+            connect_started: false,
             rename_input,
             queue: Arc::new(Mutex::new(TransferQueue::new())),
             status: "左侧双击文件上传；右侧双击文件夹进入".into(),
@@ -164,11 +177,14 @@ impl TransferWindow {
     fn connect_remote(&mut self, window: &mut Window, cx: &mut Context<Self>) {
         let addr = self.addr.clone();
         let key_path = self.key_path.clone();
+        tracing::info!(addr = %addr, key = %key_path.display(), "传输窗口：连接请求");
         if addr.trim().is_empty() {
             self.status =
                 "没有目标地址：请从通讯录主机的「文件传输」进入，或继续用本地模拟模式".into();
+            tracing::warn!("传输窗口：没有目标地址，保持本地模拟模式");
             return;
         }
+        tracing::info!(%addr, key = %key_path.display(), "传输窗口：开始连接被控端");
         self.status = format!("正在连接 {addr}…");
         let conn = self.conn.clone();
         cx.spawn_in(window, async move |this, cx| {
@@ -192,6 +208,7 @@ impl TransferWindow {
                             *slot = Some(c);
                         }
                         v.connected = true;
+                        tracing::info!(control, rtt_ms = rtt.as_millis() as u64, "传输窗口：已连接被控端");
                         let mut items = listing;
                         items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                         v.remote.items = items;
