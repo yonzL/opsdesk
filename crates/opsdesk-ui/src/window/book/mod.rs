@@ -83,11 +83,14 @@ impl BookWindow {
                             .map(|p| p.to_path_buf())
                             .unwrap_or_else(std::env::temp_dir);
                         let keys_path = data_dir.join("keys.json");
-                        let auth = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                            Ok(f) => f.to_authorizer(),
+                        let (auth, dups) = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                            Ok(f) => {
+                                let dups = f.duplicate_keys();
+                                (f.to_authorizer(), dups)
+                            }
                             Err(e) => {
                                 tracing::warn!(error = %e, "读不到 keys.json，按空表打开");
-                                crate::state::perm::Authorizer::new()
+                                (crate::state::perm::Authorizer::new(), Vec::new())
                             }
                         };
                         let targets: Vec<String> = this
@@ -96,7 +99,7 @@ impl BookWindow {
                             .iter()
                             .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
                             .collect();
-                        crate::window::perm::open(&mut *cx, auth, keys_path, targets);
+                        crate::window::perm::open(&mut *cx, auth, keys_path, targets, dups);
                     }
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
@@ -740,11 +743,14 @@ impl Render for BookWindow {
                                     .map(|p| p.to_path_buf())
                                     .unwrap_or_else(std::env::temp_dir);
                                 let keys_path = data_dir.join("keys.json");
-                                let auth = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                                    Ok(f) => f.to_authorizer(),
+                                let (auth, dups) = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                                    Ok(f) => {
+                                        let dups = f.duplicate_keys();
+                                        (f.to_authorizer(), dups)
+                                    }
                                     Err(e) => {
                                         tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
-                                        crate::state::perm::Authorizer::new()
+                                        (crate::state::perm::Authorizer::new(), Vec::new())
                                     }
                                 };
                                 let targets: Vec<String> = this
@@ -753,7 +759,7 @@ impl Render for BookWindow {
                                     .iter()
                                     .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
                                     .collect();
-                                crate::window::perm::open(&mut *cx, auth, keys_path, targets);
+                                crate::window::perm::open(&mut *cx, auth, keys_path, targets, dups);
                             })),
                     ),
             )

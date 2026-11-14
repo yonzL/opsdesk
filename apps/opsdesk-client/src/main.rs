@@ -124,7 +124,7 @@ fn push_cli(args: &[String]) -> Result<()> {
 /// 用途：验证 S3 的权限模型（两把钥匙 + 逐消息校验 + TOFU）在真实配置文件上成立。
 /// 用法：`opsdesk-client --perm-check --keys keys.json --target ip:port --host-fp FP`
 fn perm_check_cli(args: &[String]) -> Result<()> {
-    use opsdesk_ui::state::perm::{Authorizer, MsgKind};
+    use opsdesk_ui::state::perm::MsgKind;
 
     let get = |name: &str| {
         args.iter()
@@ -137,41 +137,30 @@ fn perm_check_cli(args: &[String]) -> Result<()> {
     let host_fp = get("--host-fp").unwrap_or_default();
 
     let file = opsdesk_ui::infra::perm_io::PermFile::load(std::path::Path::new(&keys_path))?;
-    let auth: Authorizer = file.to_authorizer();
+    let auth = file.to_authorizer();
 
     println!(
-        "{{\"keys\":{},\"grants\":{},\"known_hosts\":{}}}",
-        auth.install_key_count(),
-        auth.grants().len(),
-        auth.known_hosts().count()
+        "{{\"keys\":{},\"known_hosts\":{}}}",
+        auth.key_count(),
+        auth.host_count()
     );
 
-    // 连接前预检
-    let fps: Vec<String> = auth.installed_keys().map(|(fp, _)| fp.clone()).collect();
-    for fp in &fps {
-        match auth.preflight_connect(&target, fp, &host_fp) {
-            Ok(()) => println!("connect {fp}: 允许"),
-            Err(d) => println!("connect {fp}: 拒绝 — {}", d.message()),
-        }
-        for msg in [
-            MsgKind::Frame,
-            MsgKind::Input,
-            MsgKind::Clipboard,
-            MsgKind::FileUp,
-            MsgKind::FileDown,
-            MsgKind::Power,
-            MsgKind::Screenshot,
-            MsgKind::Push,
-        ] {
-            match auth.check(&target, fp, &host_fp, msg) {
-                Ok(()) => println!("  {:<8} {fp}: 放行", msg.name()),
-                Err(d) => println!("  {:<8} {fp}: 拒绝 — {}", msg.name(), d.message()),
+    for k in auth.keys().to_vec() {
+        match auth.session(&target, &k.fp, &host_fp) {
+            Ok(session) => {
+                println!("connect [{}] {}: 允许", k.role.label(), k.label);
+                for msg in MsgKind::all() {
+                    match auth.check(&session, msg) {
+                        Ok(()) => println!("  {:<10} 放行", msg.name()),
+                        Err(d) => println!("  {:<10} 拒绝 — {}", msg.name(), d.message()),
+                    }
+                }
             }
+            Err(d) => println!("connect [{}] {}: 拒绝 — {}", k.role.label(), k.label, d.message()),
         }
     }
     Ok(())
 }
-
 /// `YYYY-MM-DD`（本地时区近似：用 UTC 日期，日志按天切分够用）。
 fn today_string() -> String {
     let secs = std::time::SystemTime::now()
