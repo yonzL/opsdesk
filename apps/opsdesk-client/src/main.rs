@@ -124,7 +124,7 @@ fn push_cli(args: &[String]) -> Result<()> {
 /// 用途：验证 S3 的权限模型（两把钥匙 + 逐消息校验 + TOFU）在真实配置文件上成立。
 /// 用法：`opsdesk-client --perm-check --keys keys.json --target ip:port --host-fp FP`
 fn perm_check_cli(args: &[String]) -> Result<()> {
-    use opsdesk_ui::state::perm::MsgKind;
+    use opsdesk_ui::state::perm::{plan, Intent};
 
     let get = |name: &str| {
         args.iter()
@@ -133,31 +133,39 @@ fn perm_check_cli(args: &[String]) -> Result<()> {
             .cloned()
     };
     let keys_path = get("--keys").ok_or_else(|| anyhow::anyhow!("缺少 --keys"))?;
-    let target = get("--target").ok_or_else(|| anyhow::anyhow!("缺少 --target"))?;
-    let host_fp = get("--host-fp").unwrap_or_default();
+    // 通讯录里这台主机填的密钥名称；留空 = 默认密钥
+    let key_name = get("--key-name").unwrap_or_default();
+    let intent = Intent::from_str(&get("--intent").unwrap_or_else(|| "control".into()));
 
     let file = opsdesk_ui::infra::perm_io::PermFile::load(std::path::Path::new(&keys_path))?;
-    let auth = file.to_authorizer();
+    let conflicts = file.conflicting_names();
+    let reg = file.to_registry();
 
     println!(
-        "{{\"keys\":{},\"known_hosts\":{}}}",
-        auth.key_count(),
-        auth.host_count()
+        "{{\"keys\":{},\"default\":\"{}\",\"known_hosts\":{},\"conflicts\":{}}}",
+        reg.key_count(),
+        reg.default_key().unwrap_or(""),
+        reg.host_count(),
+        conflicts.len()
     );
 
-    for k in auth.keys().to_vec() {
-        match auth.session(&target, &k.fp, &host_fp) {
-            Ok(session) => {
-                println!("connect [{}] {}: 允许", k.role.label(), k.label);
-                for msg in MsgKind::all() {
-                    match auth.check(&session, msg) {
-                        Ok(()) => println!("  {:<10} 放行", msg.name()),
-                        Err(d) => println!("  {:<10} 拒绝 — {}", msg.name(), d.message()),
-                    }
-                }
+    println!("界面选择：{}", intent.label());
+    match plan(&reg, &key_name, intent) {
+        Ok(p) => {
+            println!(
+                "使用密钥：{}（{}）",
+                p.key_name,
+                p.key_role.label()
+            );
+            println!(
+                "实际能否操作：{}",
+                if p.effective_control { "可以（键鼠/文件/电源全部生效）" } else { "不可以（被控端只送画面）" }
+            );
+            if let Some(n) = p.notice {
+                println!("提示：{n}");
             }
-            Err(d) => println!("connect [{}] {}: 拒绝 — {}", k.role.label(), k.label, d.message()),
         }
+        Err(e) => println!("拒绝 — {}", e.message()),
     }
     Ok(())
 }

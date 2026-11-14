@@ -30,6 +30,7 @@ use gpui_kit::{
     div, prelude::*, App, Context, Entity, EventEmitter, IntoElement, MouseButton, Render,
     Subscription, Window,
 };
+use gpui_component::ActiveTheme as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 
 // ---------------------------------------------------------------- 配色（与 book_window 一致的暗色）
@@ -128,24 +129,28 @@ impl EditSpec {
             .with_placeholder_in_row(0, "例如：办公室 / Win10 实验机")
     }
 
-    /// 「编辑主机」：两行「显示名」「地址:端口」。
-    pub fn edit_host(name: &str, addr: &str) -> Self {
+    /// 「编辑主机」：三行「显示名」「地址:端口」「密钥名称」。
+    pub fn edit_host(name: &str, addr: &str, key_name: &str) -> Self {
         Self::new(
             "编辑主机",
             vec![
                 EditField::new("显示名", name).with_placeholder("通讯录里显示的名字"),
                 EditField::new("地址:端口", addr).with_placeholder("192.168.1.10:21118"),
+                EditField::new("密钥名称（留空=默认密钥）", key_name)
+                    .with_placeholder("这台机器用哪把钥匙，留空用默认"),
             ],
         )
     }
 
-    /// 「新增主机」：两行「显示名」「地址:端口」，空值起步。
+    /// 「新增主机」：三行「显示名」「地址:端口」「密钥名称」，空值起步。
     pub fn new_host(group: &str) -> Self {
         Self::new(
             format!("新增主机（{}）", group),
             vec![
                 EditField::new("显示名", "").with_placeholder("例如：A线-1号"),
                 EditField::new("地址:端口", "").with_placeholder("192.168.1.10:21118"),
+                EditField::new("密钥名称（留空=默认密钥）", "")
+                    .with_placeholder("如：运维密钥 / 值班密钥"),
             ],
         )
         .with_confirm_label("添加")
@@ -193,9 +198,22 @@ impl EditSpec {
 /// 返回 `Ok(已 trim 的值)` 或 `Err(给用户看的提示)`。`submit()` 与单测共用这一段，
 /// 所以校验逻辑不必起窗口就能测。
 pub fn normalize_values(spec: &EditSpec, raw: &[String]) -> Result<Vec<String>, String> {
+    // 最后一行的标签里带「密钥名称」时允许为空（空 = 用默认密钥）
     let values: Vec<String> = raw.iter().map(|v| v.trim().to_string()).collect();
     if let Some(msg) = &spec.empty_error {
-        if values.iter().any(|v| v.is_empty()) {
+        // 允许为空的行：标签里含「密钥名称」的那些
+        let optional: Vec<usize> = spec
+            .fields
+            .iter()
+            .enumerate()
+            .filter(|(_, f)| f.label.contains("密钥名称"))
+            .map(|(i, _)| i)
+            .collect();
+        let has_empty = values
+            .iter()
+            .enumerate()
+            .any(|(i, v)| v.is_empty() && !optional.contains(&i));
+        if has_empty {
             return Err(msg.clone());
         }
     }
@@ -476,7 +494,7 @@ impl Render for EditPanel {
                 .flex()
                 .flex_col()
                 .gap_1()
-                .child(div().text_xs().text_color(gpui_kit::rgb(LABEL_FG)).child(label));
+                .child(div().text_xs().text_color(cx.theme().muted_foreground).child(label));
             if let Some(input) = input {
                 // Input 的 render 根节点是 size_full()，必须给高度约束，否则它会吃满整张卡片把按钮挤出可视区
                 row_el = row_el.child(gpui_kit::div().h(gpui_kit::px(34.0)).child(Input::new(&input)));
@@ -486,7 +504,7 @@ impl Render for EditPanel {
 
         // 错误提示
         if let Some(err) = self.error.clone() {
-            card = card.child(div().text_xs().text_color(gpui_kit::rgb(ERROR_FG)).child(err));
+            card = card.child(div().text_xs().text_color(cx.theme().danger).child(err));
         }
 
         // 底部：[取消] [确定]
@@ -518,19 +536,29 @@ mod tests {
     }
 
     #[test]
+    fn key_name_may_be_empty_and_means_default_key() {
+        let spec = EditSpec::edit_host("D1", "1.2.3.4:21118", "");
+        assert_eq!(spec.fields.len(), 3, "显示名/地址/密钥名称 三行");
+        assert!(spec.fields[2].label.contains("密钥名称"));
+        // 空值不触发校验错误（交给控制端回落到默认密钥）
+        let out = normalize_values(&spec, &["D1".into(), "1.2.3.4:21118".into(), "".into()]);
+        assert!(out.is_ok(), "空密钥名称应被接受：{out:?}");
+    }
+
+    #[test]
     fn edit_host_spec_has_name_and_addr_rows() {
-        let spec = EditSpec::edit_host("D1", "192.168.99.191:21118");
+        let spec = EditSpec::edit_host("D1", "192.168.99.191:21118", "运维密钥");
         assert_eq!(spec.title, "编辑主机");
-        assert_eq!(spec.row_count(), 2);
+        assert_eq!(spec.row_count(), 3);
         assert_eq!(spec.label_of(0), Some("显示名"));
         assert_eq!(spec.label_of(1), Some("地址:端口"));
-        assert_eq!(spec.label_of(2), None);
+        assert!(spec.label_of(2).unwrap().contains("密钥名称"));
         assert_eq!(spec.fields[1].value, "192.168.99.191:21118");
     }
 
     #[test]
     fn normalize_trims_and_rejects_empty() {
-        let spec = EditSpec::edit_host("  D1 ", " 1.2.3.4:1 ");
+        let spec = EditSpec::edit_host("  D1 ", " 1.2.3.4:1 ", "");
         let out = normalize_values(&spec, &[" D1 ".into(), " 1.2.3.4:1 ".into()]).unwrap();
         assert_eq!(out, vec!["D1".to_string(), "1.2.3.4:1".to_string()]);
 

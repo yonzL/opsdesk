@@ -83,14 +83,11 @@ impl BookWindow {
                             .map(|p| p.to_path_buf())
                             .unwrap_or_else(std::env::temp_dir);
                         let keys_path = data_dir.join("keys.json");
-                        let (auth, dups) = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                            Ok(f) => {
-                                let dups = f.duplicate_keys();
-                                (f.to_authorizer(), dups)
-                            }
+                        let (reg, conflicts) = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                            Ok(f) => (f.to_registry(), f.conflicting_names()),
                             Err(e) => {
                                 tracing::warn!(error = %e, "读不到 keys.json，按空表打开");
-                                (crate::state::perm::Authorizer::new(), Vec::new())
+                                (crate::state::perm::KeyRegistry::new(), Vec::new())
                             }
                         };
                         let targets: Vec<String> = this
@@ -99,7 +96,14 @@ impl BookWindow {
                             .iter()
                             .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
                             .collect();
-                        crate::window::perm::open(&mut *cx, auth, keys_path, targets, dups);
+                        let used_names: Vec<String> = this
+                                    .state
+                                    .groups()
+                                    .iter()
+                                    .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
+                                    .filter(|n| !n.trim().is_empty())
+                                    .collect();
+                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names, conflicts);
                     }
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
@@ -162,7 +166,8 @@ impl BookWindow {
         else {
             return;
         };
-        let spec = edit::EditSpec::edit_host(&host.name, &host.addr);
+        let key_name = host.identity.clone().unwrap_or_default();
+        let spec = edit::EditSpec::edit_host(&host.name, &host.addr, &key_name);
         let parent = cx.entity().downgrade();
         let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
             None,
@@ -190,11 +195,17 @@ impl BookWindow {
                             let _ = parent.update(cx, |book: &mut BookWindow, cx| {
                                 let name = values.first().cloned().unwrap_or_default();
                                 let addr = values.get(1).cloned().unwrap_or_default();
+                                let key_name = values.get(2).cloned().unwrap_or_default();
                                 // 编辑面板给的是 "ip:port" 整体，这里原样写回
                                 if let Some(g) = book.state.groups_mut().get_mut(gi) {
                                     if let Some(h) = g.hosts.get_mut(hi) {
                                         h.name = name;
                                         h.addr = addr;
+                                        h.identity = if key_name.trim().is_empty() {
+                                            None
+                                        } else {
+                                            Some(key_name)
+                                        };
                                         book.state.mark_dirty();
                                         book.save_or_log();
                                     }
@@ -302,13 +313,25 @@ impl BookWindow {
                           ev: &edit::EditPanelEvent,
                           cx: &mut Context<DialogHost>| {
                         if let edit::EditPanelEvent::Confirmed(values) = ev {
-                            let name = values.get(1).cloned().unwrap_or_default();
-                            let ip = values.get(2).cloned().unwrap_or_default();
-                            let port = values.get(3).and_then(|p| p.parse::<u16>().ok()).unwrap_or(crate::infra::book_io::DEFAULT_PORT);
-                            let note = values.get(4).cloned().unwrap_or_default();
-                            let identity = values.get(5).cloned().unwrap_or_default();
+                            let name = values.first().cloned().unwrap_or_default();
+                            let addr_field = values.get(1).cloned().unwrap_or_default();
+                            let key_name = values.get(2).cloned().unwrap_or_default();
+                            // "ip:port" 拆开
+                            let (ip, port) = match addr_field.split_once(':') {
+                                Some((a, p)) => (
+                                    a.trim().to_string(),
+                                    p.trim().parse::<u16>().unwrap_or(crate::infra::book_io::DEFAULT_PORT),
+                                ),
+                                None => (addr_field.trim().to_string(), crate::infra::book_io::DEFAULT_PORT),
+                            };
+                            let note = String::new();
+                            let identity = if key_name.trim().is_empty() {
+                                None
+                            } else {
+                                Some(key_name.clone())
+                            };
                             let _ = parent.update(cx, |book: &mut BookWindow, cx| {
-                                if book.state.add_host(gi, &name, &ip, port, &note, Some(identity.as_str())) {
+                                if book.state.add_host(gi, &name, &ip, port, &note, identity.as_deref()) {
                                     book.save_or_log();
                                 }
                                 cx.notify();
@@ -743,14 +766,11 @@ impl Render for BookWindow {
                                     .map(|p| p.to_path_buf())
                                     .unwrap_or_else(std::env::temp_dir);
                                 let keys_path = data_dir.join("keys.json");
-                                let (auth, dups) = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                                    Ok(f) => {
-                                        let dups = f.duplicate_keys();
-                                        (f.to_authorizer(), dups)
-                                    }
+                                let (reg, conflicts) = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                                    Ok(f) => (f.to_registry(), f.conflicting_names()),
                                     Err(e) => {
                                         tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
-                                        (crate::state::perm::Authorizer::new(), Vec::new())
+                                        (crate::state::perm::KeyRegistry::new(), Vec::new())
                                     }
                                 };
                                 let targets: Vec<String> = this
@@ -759,7 +779,14 @@ impl Render for BookWindow {
                                     .iter()
                                     .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
                                     .collect();
-                                crate::window::perm::open(&mut *cx, auth, keys_path, targets, dups);
+                                let used_names: Vec<String> = this
+                                    .state
+                                    .groups()
+                                    .iter()
+                                    .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
+                                    .filter(|n| !n.trim().is_empty())
+                                    .collect();
+                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names, conflicts);
                             })),
                     ),
             )
