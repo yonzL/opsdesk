@@ -16,6 +16,9 @@ pub struct AppConfig {
     /// 主窗口高（逻辑像素）
     #[serde(default = "default_h")]
     pub window_h: f32,
+    /// 双击主机时的默认行为：`control`（默认）或 `monitor`
+    #[serde(default = "default_double_click")]
+    pub double_click: String,
 }
 
 fn default_w() -> f32 {
@@ -25,11 +28,16 @@ fn default_h() -> f32 {
     820.0
 }
 
+fn default_double_click() -> String {
+    "control".to_string()
+}
+
 impl Default for AppConfig {
     fn default() -> Self {
         Self {
             window_w: default_w(),
             window_h: default_h(),
+            double_click: default_double_click(),
         }
     }
 }

@@ -124,7 +124,7 @@ fn push_cli(args: &[String]) -> Result<()> {
 /// 用途：验证 S3 的权限模型（两把钥匙 + 逐消息校验 + TOFU）在真实配置文件上成立。
 /// 用法：`opsdesk-client --perm-check --keys keys.json --target ip:port --host-fp FP`
 fn perm_check_cli(args: &[String]) -> Result<()> {
-    use opsdesk_ui::state::perm::{plan, Intent};
+    use opsdesk_ui::state::perm::Intent;
 
     let get = |name: &str| {
         args.iter()
@@ -133,37 +133,27 @@ fn perm_check_cli(args: &[String]) -> Result<()> {
             .cloned()
     };
     let keys_path = get("--keys").ok_or_else(|| anyhow::anyhow!("缺少 --keys"))?;
-    // 通讯录里这台主机填的密钥名称；留空 = 默认密钥
     let key_name = get("--key-name").unwrap_or_default();
     let intent = Intent::from_str(&get("--intent").unwrap_or_else(|| "control".into()));
 
     let file = opsdesk_ui::infra::perm_io::PermFile::load(std::path::Path::new(&keys_path))?;
-    let conflicts = file.conflicting_names();
     let reg = file.to_registry();
 
     println!(
-        "{{\"keys\":{},\"default\":\"{}\",\"known_hosts\":{},\"conflicts\":{}}}",
+        "{{\"keys\":{},\"default\":\"{}\",\"known_hosts\":{}}}",
         reg.key_count(),
         reg.default_key().unwrap_or(""),
-        reg.host_count(),
-        conflicts.len()
+        reg.host_count()
     );
-
-    println!("界面选择：{}", intent.label());
-    match plan(&reg, &key_name, intent) {
-        Ok(p) => {
+    println!("界面选择：{}（仅界面行为，不改变权限）", intent.label());
+    match reg.resolve(&key_name) {
+        Ok(k) => {
+            println!("将使用密钥：{}", k.name);
+            println!("私钥路径：{}", if k.path.is_empty() { "（未登记）" } else { &k.path });
             println!(
-                "使用密钥：{}（{}）",
-                p.key_name,
-                p.key_role.label()
+                "权限：由服务端按这把公钥绑定的角色决定——客户端无权更改；\
+                 若服务端绑的是监视公钥，本次只会收到画面"
             );
-            println!(
-                "实际能否操作：{}",
-                if p.effective_control { "可以（键鼠/文件/电源全部生效）" } else { "不可以（被控端只送画面）" }
-            );
-            if let Some(n) = p.notice {
-                println!("提示：{n}");
-            }
         }
         Err(e) => println!("拒绝 — {}", e.message()),
     }

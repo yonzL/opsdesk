@@ -1,9 +1,7 @@
-//! 密钥设置窗口：登记**密钥名称 → 角色 → 私钥文件**，并设默认密钥。
+//! 密钥设置窗口：**像管理密码一样管理密钥**——名字 + 私钥路径 + 备注 + 默认项。
 //!
-//! 权限不在这里配置——它由**被控端**按公钥裁决。这里只回答一个问题：
-//! "通讯录里写的密钥名称，对应哪把私钥、是控制还是监视"。
-//!
-//! 另外维护 TOFU 的信任目标（可解绑）。
+//! 没有角色切换：能不能操作由**服务端**按公钥绑定的角色决定。
+//! 这里只回答"我有哪几把钥匙、通讯录默认用哪把"。
 
 use std::path::PathBuf;
 
@@ -12,15 +10,13 @@ use gpui_component::button::ButtonVariants as _;
 use gpui_kit::{App, Context, IntoElement, Render, Window, WindowOptions, div, prelude::*};
 
 use crate::infra::perm_io::PermFile;
-use crate::state::perm::{KeyRegistry, Role};
+use crate::state::perm::{KeyRegistry, KeySpec};
 
 pub struct PermWindow {
     reg: KeyRegistry,
     path: PathBuf,
-    /// 通讯录里出现过的密钥名称（提示"哪些名字还没登记"）
+    /// 通讯录里出现过、但这里没登记的名称（提示用）
     used_names: Vec<String>,
-    /// 加载时发现的同名多角色冲突
-    conflicts: Vec<String>,
     status: String,
 }
 
@@ -29,24 +25,14 @@ impl PermWindow {
         reg: KeyRegistry,
         path: PathBuf,
         used_names: Vec<String>,
-        conflicts: Vec<String>,
         _w: &mut Window,
         _cx: &mut Context<Self>,
     ) -> Self {
-        let status = if conflicts.is_empty() {
-            "改动即时生效；点「保存」写入 keys.json".to_string()
-        } else {
-            format!(
-                "⚠ 这些名称在文件里配了两种角色，已按更严格的「监视」处理：{}",
-                conflicts.join("、")
-            )
-        };
         Self {
             reg,
             path,
             used_names,
-            conflicts,
-            status,
+            status: "改动即时生效；点「保存」写入 keys.json".into(),
         }
     }
 
@@ -62,53 +48,84 @@ impl PermWindow {
             }
         }
     }
+
+    /// 导入一把密钥：弹系统文件对话框（后台线程），拿到路径后按文件名建一条记录。
+    fn import_key(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let picked = cx
+                .background_spawn(async move {
+                    crate::infra::file_dialog::pick_file("选择私钥文件")
+                })
+                .await;
+            let Some(p) = picked else {
+                return;
+            };
+            let name = p
+                .file_stem()
+                .map(|s| s.to_string_lossy().to_string())
+                .unwrap_or_else(|| "未命名密钥".into());
+            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+                v.reg.upsert(KeySpec {
+                    name: name.clone(),
+                    path: p.display().to_string(),
+                    note: String::new(),
+                });
+                // 第一把导入的密钥自动成为默认
+                if v.reg.default_key().is_none() {
+                    v.reg.set_default(Some(name.clone()));
+                }
+                v.status = format!("已导入密钥「{name}」");
+                cx.notify();
+            });
+        })
+        .detach();
+    }
 }
 
 impl Render for PermWindow {
     fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
         let faint = cx.theme().muted_foreground;
-        let primary = cx.theme().primary;
-
-        // ── 密钥表
-        let keys = self.reg.keys().to_vec();
         let default_name = self.reg.default_key().map(|s| s.to_string());
+        let keys = self.reg.keys().to_vec();
+
         let mut list = gpui_component::v_flex().w_full().min_w_0().gap_1();
         if keys.is_empty() {
             list = list.child(
                 div()
                     .text_xs()
                     .text_color(faint)
-                    .child("还没有密钥：这里登记的名字要与通讯录「密钥名称」一致"),
+                    .child("还没有密钥：点「导入密钥」选私钥文件，名字要跟通讯录里填的一致"),
             );
         }
         for k in keys {
             let is_default = default_name.as_deref() == Some(k.name.as_str());
-            let name_toggle = k.name.clone();
-            let role_toggle = k.name.clone();
-            let color = match k.role {
-                Role::Control => primary,
-                Role::Monitor => faint,
-            };
+            let for_default = k.name.clone();
+            let for_remove = k.name.clone();
             list = list.child(
                 gpui_component::h_flex()
                     .w_full()
                     .gap_2()
-                    .h(gpui_kit::px(30.0))
+                    .h(gpui_kit::px(32.0))
                     .border_b_1()
                     .border_color(cx.theme().border)
                     .child(
                         div()
-                            .w(gpui_kit::px(26.0))
+                            .w(gpui_kit::px(22.0))
                             .text_sm()
-                            .child(if is_default { "★" } else { " " }),
+                            .text_color(if is_default {
+                                cx.theme().primary
+                            } else {
+                                faint
+                            })
+                            .child(if is_default { "★" } else { "" }),
                     )
-                    .child(div().w(gpui_kit::px(180.0)).min_w_0().truncate().text_sm().child(k.name.clone()))
                     .child(
                         div()
-                            .w(gpui_kit::px(70.0))
+                            .w(gpui_kit::px(170.0))
+                            .min_w_0()
+                            .truncate()
                             .text_sm()
-                            .text_color(color)
-                            .child(k.role.label()),
+                            .child(k.name.clone()),
                     )
                     .child(
                         div()
@@ -124,44 +141,44 @@ impl Render for PermWindow {
                             }),
                     )
                     .child(
-                        gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
-                            "role-{}",
-                            k.name
-                        )))
-                        .label("切换角色").ghost()
-                        .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            if let Some(cur) = this.reg.get(&role_toggle) {
-                                let next = match cur.role {
-                                    Role::Control => Role::Monitor,
-                                    Role::Monitor => Role::Control,
-                                };
-                                let mut spec = cur.clone();
-                                spec.role = next;
-                                this.reg.upsert(spec);
-                                this.status = match next {
-                                    Role::Monitor => "已改成监视：这台机器用这把钥匙时只能看".into(),
-                                    Role::Control => "已改成控制：这台机器用这把钥匙时可操作".into(),
-                                };
-                            }
-                            cx.notify();
-                        })),
+                        div()
+                            .w(gpui_kit::px(120.0))
+                            .min_w_0()
+                            .truncate()
+                            .text_xs()
+                            .text_color(faint)
+                            .child(k.note.clone()),
                     )
                     .child(
                         gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
                             "def-{}",
                             k.name
                         )))
-                        .label("设为默认").ghost()
+                        .label(if is_default { "已是默认" } else { "设为默认" })
+                        .ghost()
                         .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            this.reg.set_default(Some(name_toggle.clone()));
+                            this.reg.set_default(Some(for_default.clone()));
                             this.status = "已设为默认密钥（通讯录未填密钥名时用它）".into();
+                            cx.notify();
+                        })),
+                    )
+                    .child(
+                        gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
+                            "rm-{}",
+                            k.name
+                        )))
+                        .label("移除")
+                        .ghost()
+                        .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
+                            this.reg.remove(&for_remove);
+                            this.status = format!("已移除密钥「{for_remove}」");
                             cx.notify();
                         })),
                     ),
             );
         }
 
-        // ── 信任目标
+        // 信任目标
         let mut hosts: Vec<(String, String)> = self
             .reg
             .hosts()
@@ -197,7 +214,8 @@ impl Render for PermWindow {
                         gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
                             "unbind-{t_unbind}"
                         )))
-                        .label("解绑").ghost()
+                        .label("解绑")
+                        .ghost()
                         .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
                             this.reg.unbind_host(&t_unbind);
                             this.status = "已解绑：下次连这台会要求重新绑定".into();
@@ -207,7 +225,6 @@ impl Render for PermWindow {
             );
         }
 
-        // 通讯录里用到但没登记的名字
         let unregistered: Vec<String> = self
             .used_names
             .iter()
@@ -215,16 +232,9 @@ impl Render for PermWindow {
             .cloned()
             .collect();
 
-        let control_count = self
-            .reg
-            .keys()
-            .iter()
-            .filter(|k| k.role == Role::Control)
-            .count();
-        let monitor_count = self.reg.key_count() - control_count;
-
         let mut root = gpui_component::v_flex()
             .size_full()
+            .min_w_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
@@ -234,56 +244,50 @@ impl Render for PermWindow {
             )
             .child(
                 gpui_component::v_flex()
-                    .flex_1()
+                    .w_full()
                     .min_w_0()
                     .p_3()
                     .gap_2()
                     .child(div().text_xs().child(format!(
-                        "控制密钥 {control_count} 把 · 监视密钥 {monitor_count} 把 · 默认：{} · 信任目标 {host_count} 个",
-                        default_name.clone().unwrap_or_else(|| "（未设置）".into())
+                        "密钥 {} 把 · 默认：{} · 信任目标 {} 个",
+                        self.reg.key_count(),
+                        default_name.clone().unwrap_or_else(|| "（未设置）".into()),
+                        host_count
                     )))
                     .child(div().text_xs().text_color(faint).child(
-                        "角色只在控制端用于提示：真正能做什么由被控端按公钥裁决——绑定监视公钥的主机不响应控制消息",
-                    )),
-            )
-            .child(
-                gpui_component::v_flex()
-                    .flex_1()
-                    .min_w_0()
-                    .px_3()
-                    .gap_2()
-                    .child(list)
+                        "客户端只保管密钥；能不能操作由服务端给这把公钥绑的角色（控制/监视）决定",
+                    ))
                     .child(
-                        gpui_component::h_flex().gap_2().child(
-                            gpui_component::button::Button::new("save")
-                                .label("保存")
-                                .primary()
-                                .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                    this.save();
-                                    cx.notify();
-                                })),
-                        ),
+                        gpui_component::h_flex()
+                            .gap_2()
+                            .child(
+                                gpui_component::button::Button::new("import")
+                                    .label("导入密钥")
+                                    .primary()
+                                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
+                                        this.import_key(w, cx);
+                                    })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("save")
+                                    .label("保存")
+                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                        this.save();
+                                        cx.notify();
+                                    })),
+                            ),
                     )
+                    .child(list)
                     .child(div().text_xs().child("信任的目标指纹（known_hosts）"))
                     .child(
                         div()
                             .w_full()
-                            .h(gpui_kit::px(190.0))
+                            .h(gpui_kit::px(180.0))
                             .overflow_hidden()
                             .child(host_list),
                     ),
             );
 
-        if !self.conflicts.is_empty() {
-            root = root.child(
-                div()
-                    .px_3()
-                    .pb_1()
-                    .text_xs()
-                    .text_color(cx.theme().danger)
-                    .child(format!("⚠ 同名多角色：{}", self.conflicts.join("、"))),
-            );
-        }
         if !unregistered.is_empty() {
             root = root.child(
                 div()
@@ -318,34 +322,19 @@ fn shorten(s: &str) -> String {
 }
 
 /// 打开密钥设置窗口。
-pub fn open(
-    cx: &mut App,
-    reg: KeyRegistry,
-    path: PathBuf,
-    used_names: Vec<String>,
-    conflicts: Vec<String>,
-) {
+pub fn open(cx: &mut App, reg: KeyRegistry, path: PathBuf, used_names: Vec<String>) {
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
-        gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(620.0)),
+        gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)),
         cx,
     ));
     let opts = WindowOptions {
         window_bounds: Some(bounds),
-        window_min_size: Some(gpui_kit::size(gpui_kit::px(780.0), gpui_kit::px(500.0))),
+        window_min_size: Some(gpui_kit::size(gpui_kit::px(780.0), gpui_kit::px(480.0))),
         ..gpui_component::TitleBar::window_options()
     };
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| {
-            PermWindow::new(
-                reg.clone(),
-                path.clone(),
-                used_names.clone(),
-                conflicts.clone(),
-                w,
-                cx,
-            )
-        })
+        cx.new(|cx| PermWindow::new(reg.clone(), path.clone(), used_names.clone(), w, cx))
     });
     match opened {
         Ok(_) => tracing::info!("密钥设置窗口已打开"),

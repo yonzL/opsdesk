@@ -79,7 +79,8 @@
 //!     fn on_host_action(&mut self, a: &crate::book_menu::HostAction, w: &mut Window, cx: &mut Context<Self>) {
 //!         use crate::book_menu::HostMenuItem as I;
 //!         let act = match a.item {
-//!             I::OpenSession => MenuAct::OpenSession,
+//!             I::RemoteControl => MenuAct::RemoteControl,
+//!             I::RemoteMonitor => MenuAct::RemoteMonitor,
 //!             I::Push => MenuAct::Push,
 //!             I::Edit => MenuAct::Rename,   // 主机那项老代码里就叫 Rename（标签写「编辑」）
 //!             I::Delete => MenuAct::Delete,
@@ -198,7 +199,10 @@ pub struct GroupAction {
 /// 主机右键菜单里的六项。
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum HostMenuItem {
-    OpenSession,
+    /// 远程控制（界面行为；能否真的操作由服务端绑定的公钥角色决定）
+    RemoteControl,
+    /// 远程监视
+    RemoteMonitor,
     Push,
     Edit,
     Delete,
@@ -211,7 +215,8 @@ impl HostMenuItem {
     /// 与老代码 `book_window.rs:1046-1048` 保持一致）。
     pub fn label(self) -> &'static str {
         match self {
-            HostMenuItem::OpenSession => "打开会话",
+            HostMenuItem::RemoteControl => "远程控制",
+            HostMenuItem::RemoteMonitor => "远程监视",
             HostMenuItem::Push => "推送",
             HostMenuItem::Edit => "编辑",
             HostMenuItem::Delete => "删除",
@@ -223,7 +228,8 @@ impl HostMenuItem {
     /// 左侧图标。
     pub fn icon(self) -> IconName {
         match self {
-            HostMenuItem::OpenSession => IconName::Monitor,
+            HostMenuItem::RemoteControl => IconName::Monitor,
+            HostMenuItem::RemoteMonitor => IconName::Minus,
             HostMenuItem::Push => IconName::Upload,
             HostMenuItem::Edit => IconName::Pencil,
             HostMenuItem::Delete => IconName::Trash,
@@ -334,7 +340,11 @@ pub fn host_menu(
     can_move_down: bool,
 ) -> PopupMenu {
     let mut menu = menu.min_w(px(MENU_MIN_WIDTH)).label(title).separator();
-    for item in [HostMenuItem::OpenSession, HostMenuItem::Push] {
+    for item in [
+        HostMenuItem::RemoteControl,
+        HostMenuItem::RemoteMonitor,
+        HostMenuItem::Push,
+    ] {
         menu = menu.menu_with_icon(
             item.label(),
             item.icon(),

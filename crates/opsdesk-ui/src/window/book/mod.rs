@@ -83,11 +83,11 @@ impl BookWindow {
                             .map(|p| p.to_path_buf())
                             .unwrap_or_else(std::env::temp_dir);
                         let keys_path = data_dir.join("keys.json");
-                        let (reg, conflicts) = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                            Ok(f) => (f.to_registry(), f.conflicting_names()),
+                        let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                            Ok(f) => f.to_registry(),
                             Err(e) => {
                                 tracing::warn!(error = %e, "读不到 keys.json，按空表打开");
-                                (crate::state::perm::KeyRegistry::new(), Vec::new())
+                                crate::state::perm::KeyRegistry::new()
                             }
                         };
                         let targets: Vec<String> = this
@@ -103,7 +103,7 @@ impl BookWindow {
                                     .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
                                     .filter(|n| !n.trim().is_empty())
                                     .collect();
-                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names, conflicts);
+                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names);
                     }
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
@@ -401,8 +401,44 @@ impl BookWindow {
                 tracing::info!(?addr, "菜单：打开推送窗口");
                 crate::window::push::open(&mut *cx, groups, addr, data_dir);
             }
-            I::OpenSession => {
-                tracing::info!(group = a.group, host = a.host, "会话尚未实现（S4）");
+            I::RemoteControl | I::RemoteMonitor => {
+                // 会话属于 S4；这里只把"用哪把钥匙、什么意图"算出来并记日志，
+                // 真有 agent 之后直接照着连。
+                let key_name = self
+                    .state
+                    .groups()
+                    .get(a.group)
+                    .and_then(|g| g.hosts.get(a.host))
+                    .and_then(|h| h.identity.clone())
+                    .unwrap_or_default();
+                let intent = if matches!(a.item, I::RemoteControl) {
+                    crate::state::perm::Intent::Control
+                } else {
+                    crate::state::perm::Intent::Monitor
+                };
+                let data_dir = self
+                    .state
+                    .path()
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(std::env::temp_dir);
+                let keys_path = data_dir.join("keys.json");
+                let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                    Ok(f) => f.to_registry(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json");
+                        crate::state::perm::KeyRegistry::new()
+                    }
+                };
+                match reg.resolve(&key_name) {
+                    Ok(k) => tracing::info!(
+                        host = a.host,
+                        intent = intent.as_str(),
+                        key = %k.name,
+                        "准备打开会话（S4 未实现）：权限由服务端按公钥角色裁决"
+                    ),
+                    Err(e) => tracing::warn!(error = %e.message(), "无法确定用哪把密钥"),
+                }
             }
         }
         cx.notify();
@@ -465,7 +501,8 @@ impl BookWindow {
                     "up" => I::Up,
                     "down" => I::Down,
                     "push" => I::Push,
-                    "open" => I::OpenSession,
+                    "open" => I::RemoteControl,
+                    "monitor" => I::RemoteMonitor,
                     _ => I::Delete,
                 };
                 self.on_host_action(
@@ -766,11 +803,11 @@ impl Render for BookWindow {
                                     .map(|p| p.to_path_buf())
                                     .unwrap_or_else(std::env::temp_dir);
                                 let keys_path = data_dir.join("keys.json");
-                                let (reg, conflicts) = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                                    Ok(f) => (f.to_registry(), f.conflicting_names()),
+                                let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                                    Ok(f) => f.to_registry(),
                                     Err(e) => {
                                         tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
-                                        (crate::state::perm::KeyRegistry::new(), Vec::new())
+                                        crate::state::perm::KeyRegistry::new()
                                     }
                                 };
                                 let targets: Vec<String> = this
@@ -786,7 +823,7 @@ impl Render for BookWindow {
                                     .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
                                     .filter(|n| !n.trim().is_empty())
                                     .collect();
-                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names, conflicts);
+                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names);
                             })),
                     ),
             )
