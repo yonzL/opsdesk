@@ -3,3 +3,4 @@
 //! 这里才允许 `std::fs`；`window/*` 与 `state/*` 不直接碰文件系统。
 
 pub mod book_io;
+pub mod config;

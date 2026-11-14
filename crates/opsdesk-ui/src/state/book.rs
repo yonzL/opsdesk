@@ -49,6 +49,16 @@ impl BookState {
         &self.groups
     }
 
+    /// 可变访问（编辑弹窗回写时用）；调用方负责 `mark_dirty` + 落盘。
+    pub fn groups_mut(&mut self) -> &mut Vec<Group> {
+        &mut self.groups
+    }
+
+    /// 标记有改动，等 `save()` 落盘。
+    pub fn mark_dirty(&mut self) {
+        self.dirty = true;
+    }
+
     pub fn filter(&self) -> &str {
         &self.filter
     }

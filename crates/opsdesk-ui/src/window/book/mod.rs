@@ -17,6 +17,10 @@ pub struct BookWindow {
     state: BookState,
     search: gpui_kit::Entity<InputState>,
     _search_sub: gpui_kit::Subscription,
+    /// 界面偏好（窗口尺寸），改了就写盘
+    config: crate::infra::config::AppConfig,
+    config_path: std::path::PathBuf,
+    _tick: Option<gpui_kit::Task<()>>,
 }
 
 impl BookWindow {
@@ -39,7 +43,37 @@ impl BookWindow {
             state,
             search,
             _search_sub,
+            config: crate::infra::config::AppConfig::default(),
+            config_path: std::path::PathBuf::new(),
+            _tick: None,
         }
+    }
+
+    /// 记住窗口尺寸：每 2 秒比对一次，变了就落盘（不做每帧写盘）。
+    fn start_size_ticker(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let this = cx.entity().downgrade();
+        let task = cx.spawn_in(window, async move |_weak, cx| {
+            loop {
+                cx.background_executor()
+                    .timer(std::time::Duration::from_secs(2))
+                    .await;
+                let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, _cx| {
+                    let size = w.viewport_size();
+                    let (cw, ch) = (size.width.as_f32(), size.height.as_f32());
+                    if this.config.differs(cw, ch) {
+                        this.config.window_w = cw;
+                        this.config.window_h = ch;
+                        if let Err(e) = this.config.save(&this.config_path) {
+                            tracing::warn!(error = %e, "保存窗口尺寸失败");
+                        }
+                    }
+                }) else {
+                    break;
+                };
+                let _ = done;
+            }
+        });
+        self._tick = Some(task);
     }
 
     /// 首次运行：磁盘上没有通讯录时建一个默认分组，避免界面全空。
@@ -49,6 +83,75 @@ impl BookWindow {
             self.state.save_force()?;
         }
         Ok(())
+    }
+
+    /// 双击主机：在**独立窗口**里编辑（gpui-component 0.9.1 的浮层坐标不可靠）。
+    fn open_edit_host(&mut self, gi: usize, hi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(host) = self
+            .state
+            .groups()
+            .get(gi)
+            .and_then(|g| g.hosts.get(hi))
+            .cloned()
+        else {
+            return;
+        };
+        let spec = edit::EditSpec::edit_host(&host.name, &host.addr);
+        let parent = cx.entity().downgrade();
+        let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
+            None,
+            gpui_kit::size(gpui_kit::px(460.0), gpui_kit::px(300.0)),
+            cx,
+        ));
+        let opts = WindowOptions {
+            window_bounds: Some(bounds),
+            is_minimizable: false,
+            is_resizable: false,
+            ..gpui_component::TitleBar::window_options()
+        };
+        let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
+            cx.new(|cx| {
+                let mut spec = spec.clone();
+                spec.hide_title = true;
+                let panel = cx.new(|cx| edit::EditPanel::new(spec, w, cx));
+                let sub = cx.subscribe(
+                    &panel,
+                    move |this: &mut DialogHost,
+                          _p: gpui_kit::Entity<edit::EditPanel>,
+                          ev: &edit::EditPanelEvent,
+                          cx: &mut Context<DialogHost>| {
+                        if let edit::EditPanelEvent::Confirmed(values) = ev {
+                            let _ = parent.update(cx, |book: &mut BookWindow, cx| {
+                                let name = values.first().cloned().unwrap_or_default();
+                                let addr = values.get(1).cloned().unwrap_or_default();
+                                // 编辑面板给的是 "ip:port" 整体，这里原样写回
+                                if let Some(g) = book.state.groups_mut().get_mut(gi) {
+                                    if let Some(h) = g.hosts.get_mut(hi) {
+                                        h.name = name;
+                                        h.addr = addr;
+                                        book.state.mark_dirty();
+                                        book.save_or_log();
+                                    }
+                                }
+                                cx.notify();
+                            });
+                        }
+                        this.done = true;
+                        cx.notify();
+                    },
+                );
+                DialogHost {
+                    panel,
+                    title: format!("编辑主机 · {}", host.name),
+                    done: false,
+                    _sub: sub,
+                }
+            })
+        });
+        if let Err(e) = opened {
+            tracing::error!(error = %e, "打开编辑窗口失败");
+        }
+        let _ = window;
     }
 
     fn save_or_log(&mut self) {
@@ -176,8 +279,11 @@ impl Render for BookWindow {
                         .h(gpui_kit::px(30.0))
                         .on_mouse_down(
                             MouseButton::Left,
-                            cx.listener(move |this: &mut Self, _e, _w, cx| {
+                            cx.listener(move |this: &mut Self, e: &gpui_kit::MouseDownEvent, w: &mut Window, cx: &mut Context<Self>| {
                                 this.state.select(gi, hi);
+                                if e.click_count >= 2 {
+                                    this.open_edit_host(gi, hi, w, cx);
+                                }
                                 cx.notify();
                             }),
                         )
@@ -262,6 +368,7 @@ impl Render for BookWindow {
 
 /// 打开通讯录窗口（S1 入口）。
 pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> anyhow::Result<()> {
+    let book_path_cfg = book_path.clone();
     gpui_kit::application()
         .with_assets(gpui_kit::assets::AllAssets)
         .run(move |cx: &mut App| {
@@ -269,9 +376,14 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
             gpui_component::init(cx);
             gpui_component::Theme::change(pref.mode(), None, cx);
 
+            let cfg_path = crate::infra::config::AppConfig::path_beside(&book_path_cfg);
+            let cfg = crate::infra::config::AppConfig::load(&cfg_path);
             let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
                 None,
-                gpui_kit::size(gpui_kit::px(520.0), gpui_kit::px(820.0)),
+                gpui_kit::size(
+                    gpui_kit::px(cfg.window_w),
+                    gpui_kit::px(cfg.window_h),
+                ),
                 cx,
             ));
             let opts = WindowOptions {
@@ -282,11 +394,43 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
             let _ = gpui_kit::open_window(opts, cx, move |w, cx| {
                 let mut view = cx.new(|cx| BookWindow::new(path.clone(), w, cx));
                 // 首次运行建默认分组
-                let _ = view.update(cx, |v: &mut BookWindow, _cx| {
+                let cfg_path = crate::infra::config::AppConfig::path_beside(&path);
+                let loaded = crate::infra::config::AppConfig::load(&cfg_path);
+                let _ = view.update(cx, |v: &mut BookWindow, cx| {
                     let _ = v.ensure_seed();
+                    v.config = loaded;
+                    v.config_path = cfg_path;
+                    v.start_size_ticker(w, cx);
                 });
                 view
             });
         });
     Ok(())
+}
+
+/// 编辑对话框窗口的宿主：TitleBar + 面板，确认后关窗。
+struct DialogHost {
+    panel: gpui_kit::Entity<edit::EditPanel>,
+    title: String,
+    done: bool,
+    _sub: gpui_kit::Subscription,
+}
+
+impl Render for DialogHost {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        if self.done {
+            w.remove_window();
+        }
+        gpui_component::v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                gpui_component::TitleBar::new()
+                    .bg(cx.theme().title_bar)
+                    .text_color(cx.theme().foreground)
+                    .child(self.title.clone()),
+            )
+            .child(div().p_3().flex_1().min_w_0().child(self.panel.clone()))
+    }
 }
