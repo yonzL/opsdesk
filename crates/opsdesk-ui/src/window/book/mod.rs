@@ -156,6 +156,117 @@ impl BookWindow {
         let _ = window;
     }
 
+    // ---------------------------------------------------------------- 菜单动作
+
+    fn on_host_action(&mut self, a: &menu::HostAction, window: &mut Window, cx: &mut Context<Self>) {
+        use menu::HostMenuItem as I;
+        match a.item {
+            I::Edit => self.open_edit_host(a.group, a.host, window, cx),
+            I::Delete => {
+                self.state.delete_host(a.group, a.host);
+                self.save_or_log();
+            }
+            I::Up => {
+                self.state.move_host(a.group, a.host, true);
+                self.save_or_log();
+            }
+            I::Down => {
+                self.state.move_host(a.group, a.host, false);
+                self.save_or_log();
+            }
+            // 会话/推送属于 S4/S2，先占位不误报成功
+            I::OpenSession | I::Push => {
+                tracing::info!(group = a.group, host = a.host, "会话/推送尚未实现（S2/S4）");
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_group_action(&mut self, a: &menu::GroupAction, _w: &mut Window, cx: &mut Context<Self>) {
+        use menu::GroupMenuItem as I;
+        match a.item {
+            I::Delete => {
+                if !self.state.delete_group(a.group) {
+                    tracing::warn!(group = a.group, "分组非空，拒绝删除");
+                }
+                self.save_or_log();
+            }
+            I::Up => {
+                self.state.move_group(a.group, true);
+                self.save_or_log();
+            }
+            I::Down => {
+                self.state.move_group(a.group, false);
+                self.save_or_log();
+            }
+            I::Rename => {
+                tracing::info!(group = a.group, "重命名分组尚未接弹窗（下一步）");
+            }
+            I::Import | I::Export => {
+                tracing::info!("导入/导出尚未接（下一步）");
+            }
+        }
+        cx.notify();
+    }
+
+    fn on_blank_action(&mut self, a: &menu::BlankAction, _w: &mut Window, cx: &mut Context<Self>) {
+        use menu::BlankMenuItem as I;
+        match a.item {
+            I::NewGroup => {
+                self.state.add_group("");
+                self.save_or_log();
+            }
+            I::NewHost => {
+                tracing::info!("新增主机弹窗（六项表单）尚未接（下一步）");
+            }
+            I::Import | I::Export => {
+                tracing::info!("导入/导出尚未接（下一步）");
+            }
+        }
+        cx.notify();
+    }
+
+    /// 开发钩子：`OPSDESK_MENU_DEMO="host:gi:hi:delete"` 直接走菜单动作，
+    /// 用于无人值守验证「Action → handler → state → 落盘」这条链路（鼠标点菜单不可靠）。
+    fn demo_action(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
+        let parts: Vec<&str> = spec.split(':').collect();
+        let idx = |i: usize| parts.get(i).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
+        match parts.first().copied().unwrap_or("") {
+            "host" => {
+                use menu::HostMenuItem as I;
+                let item = match parts.get(3).copied().unwrap_or("") {
+                    "edit" => I::Edit,
+                    "up" => I::Up,
+                    "down" => I::Down,
+                    _ => I::Delete,
+                };
+                self.on_host_action(
+                    &menu::HostAction { group: idx(1), host: idx(2), item },
+                    window,
+                    cx,
+                );
+            }
+            "group" => {
+                use menu::GroupMenuItem as I;
+                let item = match parts.get(2).copied().unwrap_or("") {
+                    "up" => I::Up,
+                    "down" => I::Down,
+                    _ => I::Delete,
+                };
+                self.on_group_action(&menu::GroupAction { group: idx(1), item }, window, cx);
+            }
+            "blank" => {
+                use menu::BlankMenuItem as I;
+                let item = match parts.get(1).copied().unwrap_or("") {
+                    "host" => I::NewHost,
+                    _ => I::NewGroup,
+                };
+                self.on_blank_action(&menu::BlankAction { item }, window, cx);
+            }
+            _ => {}
+        }
+    }
+
     fn save_or_log(&mut self) {
         if let Err(e) = self.state.save() {
             tracing::error!(error = %format!("{e:#}"), "写通讯录失败");
@@ -413,6 +524,9 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                 let loaded = crate::infra::config::AppConfig::load(&cfg_path);
                 let _ = view.update(cx, |v: &mut BookWindow, cx| {
                     let _ = v.ensure_seed();
+                    if let Ok(spec) = std::env::var("OPSDESK_MENU_DEMO") {
+                        v.demo_action(&spec, w, cx);
+                    }
                     v.config = loaded;
                     v.config_path = cfg_path;
                     v.start_size_ticker(w, cx);
