@@ -73,19 +73,26 @@ impl BookWindow {
                     // 待开推送窗口：在这里开（不在 render 里开窗口）
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
-                        let hosts: Vec<String> = this
+                        let groups: Vec<crate::window::push::PushHost> = this
                             .state
                             .groups()
                             .iter()
-                            .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
-                            .collect();
+                            .flat_map(|g| {
+                                g.hosts.iter().map(|h| crate::window::push::PushHost {
+                                    group: g.name.clone(),
+                                    name: h.name.clone(),
+                                    addr: h.addr.clone(),
+                                    note: h.note.clone(),
+                                })
+                            })
+                            .collect::<Vec<_>>();
                         let data_dir = this
                             .state
                             .path()
                             .parent()
                             .map(|p| p.to_path_buf())
                             .unwrap_or_else(std::env::temp_dir);
-                        crate::window::push::open(&mut *cx, hosts, Some(addr), data_dir);
+                        crate::window::push::open(&mut *cx, groups, Some(addr), data_dir);
                     }
                     let size = w.viewport_size();
                     let (cw, ch) = (size.width.as_f32(), size.height.as_f32());
@@ -319,12 +326,19 @@ impl BookWindow {
                     .get(a.group)
                     .and_then(|g| g.hosts.get(a.host))
                     .map(|h| h.addr.clone());
-                let hosts: Vec<String> = self
+                let groups: Vec<crate::window::push::PushHost> = self
                     .state
                     .groups()
                     .iter()
-                    .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
-                    .collect();
+                    .flat_map(|g| {
+                        g.hosts.iter().map(|h| crate::window::push::PushHost {
+                            group: g.name.clone(),
+                            name: h.name.clone(),
+                            addr: h.addr.clone(),
+                            note: h.note.clone(),
+                        })
+                    })
+                    .collect::<Vec<_>>();
                 let data_dir = self
                     .state
                     .path()
@@ -332,7 +346,7 @@ impl BookWindow {
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(std::env::temp_dir);
                 tracing::info!(?addr, "菜单：打开推送窗口");
-                crate::window::push::open(&mut *cx, hosts, addr, data_dir);
+                crate::window::push::open(&mut *cx, groups, addr, data_dir);
             }
             I::OpenSession => {
                 tracing::info!(group = a.group, host = a.host, "会话尚未实现（S4）");

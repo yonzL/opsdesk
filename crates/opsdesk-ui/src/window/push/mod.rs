@@ -23,6 +23,15 @@ use crate::infra::preflight;
 use crate::state::push::{PushState, RowState};
 use crate::state::push_run::{self, HostTransfer as _, SendOutcome, SendSpec};
 
+/// 一台可选主机（复用通讯录信息：名字用于显示，地址用于连接）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct PushHost {
+    pub group: String,
+    pub name: String,
+    pub addr: String,
+    pub note: String,
+}
+
 /// 冲突策略（D6）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Conflict {
@@ -39,6 +48,15 @@ impl Conflict {
             Conflict::Rename => "自动改名",
         }
     }
+    /// 按钮上的短标签（工具行横向空间紧张）
+    fn short(self) -> &'static str {
+        match self {
+            Conflict::Overwrite => "覆盖",
+            Conflict::Skip => "跳过",
+            Conflict::Rename => "改名",
+        }
+    }
+
     fn next(self) -> Self {
         match self {
             Conflict::Overwrite => Conflict::Skip,
@@ -68,7 +86,9 @@ struct Shared {
 pub struct PushWindow {
     shared: Arc<Mutex<Shared>>,
     /// 可选主机（来自通讯录）
-    hosts: Vec<String>,
+    groups: Vec<(String, Vec<String>)>,
+    /// 地址 → 通讯录信息（单行显示名字，悬浮看详情）
+    meta: std::collections::HashMap<String, PushHost>,
     /// 勾选状态
     picked: std::collections::HashSet<String>,
     status: String,
@@ -79,7 +99,8 @@ pub struct PushWindow {
 
 impl PushWindow {
     pub fn new(
-        hosts: Vec<String>,
+        groups: Vec<(String, Vec<String>)>,
+        meta: std::collections::HashMap<String, PushHost>,
         base: PathBuf,
         preselect: Option<String>,
         window: &mut Window,
@@ -112,11 +133,32 @@ impl PushWindow {
 
         Self {
             shared,
-            hosts,
+            groups,
+            meta,
             picked,
             status: "选择文件与主机后点「开始分发」".into(),
             show_picker: false,
             _tick: Some(task),
+        }
+    }
+
+    /// 勾选变化时同步队列：未开始分发时，表格行就等于勾选的主机。
+    fn sync_rows_from_picks(&mut self) {
+        let targets: Vec<String> = self
+            .groups
+            .iter()
+            .flat_map(|(_, hosts)| hosts.iter())
+            .filter(|h| self.picked.contains(*h))
+            .cloned()
+            .collect();
+        if let Ok(mut s) = self.shared.lock() {
+            if s.running {
+                return;
+            }
+            let total = s.push.total_bytes();
+            let conc = s.push.concurrency();
+            s.push = PushState::new(targets, total);
+            s.push.set_concurrency(conc);
         }
     }
 
@@ -168,10 +210,11 @@ impl PushWindow {
             }
         };
 
-        // 组队列（勾选顺序无意义，按 hosts 顺序保证可复现）
+        // 组队列（按通告录顺序，保证可复现）
         let targets: Vec<String> = self
-            .hosts
+            .groups
             .iter()
+            .flat_map(|(_, hosts)| hosts.iter())
             .filter(|h| self.picked.contains(*h))
             .cloned()
             .collect();
@@ -332,7 +375,7 @@ impl Render for PushWindow {
             )
             .child(
                 gpui_component::button::Button::new("conflict")
-                    .label(conflict.label())
+                    .label(conflict.short())
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                         if let Ok(mut s) = this.shared.lock() {
                             s.conflict = s.conflict.next();
@@ -340,10 +383,14 @@ impl Render for PushWindow {
                         cx.notify();
                     })),
             )
-            .child(div().flex_1())
+            ;
+        let action_row = gpui_component::h_flex()
+            .w_full()
+            .gap_2()
+            .justify_end()
             .child(
                 gpui_component::button::Button::new("pauseall")
-                    .label("全部暂停/恢复")
+                    .label("全暂停")
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                         if let Ok(mut s) = this.shared.lock() {
                             for i in 0..s.push.rows().len() {
@@ -355,7 +402,7 @@ impl Render for PushWindow {
             )
             .child(
                 gpui_component::button::Button::new("cancelall")
-                    .label("全部取消")
+                    .label("全取消")
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                         if let Ok(mut s) = this.shared.lock() {
                             s.push.cancel_pending();
@@ -365,7 +412,7 @@ impl Render for PushWindow {
             )
             .child(
                 gpui_component::button::Button::new("start")
-                    .label(if running { "分发中…" } else { "开始分发" })
+                    .label(if running { "分发中" } else { "开始" })
                     .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
                         if !this.shared.lock().unwrap().running {
                             this.start(w, cx);
@@ -373,43 +420,7 @@ impl Render for PushWindow {
                     })),
             );
 
-        // ── 主机选择面板（点「选择主机」才展开）
-        let mut picker = gpui_component::v_flex().gap_1().w_full().min_w_0();
-        if self.show_picker {
-            for h in self.hosts.clone() {
-                let checked = self.picked.contains(&h);
-                let addr = h.clone();
-                picker = picker.child(
-                    div()
-                        .id(gpui_kit::SharedString::from(format!("pick-{h}")))
-                        .w_full()
-                        .h(gpui_kit::px(24.0))
-                        .flex()
-                        .items_center()
-                        .gap_2()
-                        .child(
-                            gpui_component::Icon::new(if checked {
-                                gpui_kit::assets::IconName::SquareCheck
-                            } else {
-                                gpui_kit::assets::IconName::Square
-                            })
-                            .w(gpui_kit::px(14.0))
-                            .h(gpui_kit::px(14.0))
-                            .text_color(cx.theme().primary),
-                        )
-                        .child(div().text_sm().child(h.clone()))
-                        .on_mouse_down(
-                            gpui_kit::MouseButton::Left,
-                            cx.listener(move |this: &mut Self, _e, _w, cx| {
-                                if !this.picked.remove(&addr) {
-                                    this.picked.insert(addr.clone());
-                                }
-                                cx.notify();
-                            }),
-                        ),
-                );
-            }
-        }
+        // ── 主机选择：独立对话框（草图：三态勾选树 + 取消/确认）
 
         // ── 表头 + 行（主机 / 进度 / 操作）
         let header = gpui_component::h_flex()
@@ -569,7 +580,8 @@ impl Render for PushWindow {
                     .gap_2()
                     .child(file_row)
                     .child(tool_row)
-                    .child(picker)
+                    .child(action_row)
+
                     .child(
                         div()
                             .flex_1()
@@ -607,10 +619,20 @@ impl PushWindow {
 /// 在**同一个 App** 里开推送窗口（不能起第二个 `application()`）。
 pub fn open(
     cx: &mut App,
-    hosts: Vec<String>,
+    hosts: Vec<PushHost>,
     preselect: Option<String>,
     data_dir: PathBuf,
 ) {
+    // 拆成「分组 → 地址」（勾选树）与「地址 → 通讯录信息」（单行显示名、悬浮看详情）
+    let mut groups: Vec<(String, Vec<String>)> = Vec::new();
+    let mut meta: std::collections::HashMap<String, PushHost> = std::collections::HashMap::new();
+    for h in hosts {
+        match groups.iter_mut().find(|(g, _)| *g == h.group) {
+            Some((_, list)) => list.push(h.addr.clone()),
+            None => groups.push((h.group.clone(), vec![h.addr.clone()])),
+        }
+        meta.insert(h.addr.clone(), h);
+    }
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
         gpui_kit::size(gpui_kit::px(820.0), gpui_kit::px(560.0)),
@@ -621,16 +643,202 @@ pub fn open(
         ..gpui_component::TitleBar::window_options()
     };
     let base = data_dir.join("push-targets");
-    tracing::info!(hosts = hosts.len(), ?preselect, base = %base.display(), "push::open");
+    tracing::info!(groups = groups.len(), hosts = meta.len(), ?preselect, base = %base.display(), "push::open");
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
         tracing::info!("open_window 调用中…");
         tracing::info!("push 窗口构建中…");
-        let v = cx.new(|cx| PushWindow::new(hosts.clone(), base.clone(), preselect.clone(), w, cx));
+        let v = cx.new(|cx| PushWindow::new(groups.clone(), meta.clone(), base.clone(), preselect.clone(), w, cx));
         tracing::info!("push 视图已建");
         v
     });
     match opened {
         Ok(_) => tracing::info!("推送窗口已打开"),
         Err(e) => tracing::error!(error = %format!("{e:#}"), "推送窗口打开失败"),
+    }
+}
+
+/// 主机选择对话框（草图：分组三态勾选 + 滚动 + 取消/确认）。
+pub struct HostPicker {
+    groups: Vec<(String, Vec<String>)>,
+    meta: std::collections::HashMap<String, PushHost>,
+    picked: std::collections::HashSet<String>,
+    /// 确认时回写到推送窗口
+    target: gpui_kit::WeakEntity<PushWindow>,
+}
+
+impl HostPicker {
+    pub fn new(
+        groups: Vec<(String, Vec<String>)>,
+        meta: std::collections::HashMap<String, PushHost>,
+        picked: std::collections::HashSet<String>,
+        target: gpui_kit::WeakEntity<PushWindow>,
+        _w: &mut Window,
+        _cx: &mut Context<Self>,
+    ) -> Self {
+        Self {
+            groups,
+            meta,
+            picked,
+            target,
+        }
+    }
+
+    fn group_state(&self, hosts: &[String]) -> char {
+        let n = hosts.iter().filter(|h| self.picked.contains(*h)).count();
+        if n == 0 {
+            '☐'
+        } else if n == hosts.len() {
+            '☑'
+        } else {
+            '▣'
+        }
+    }
+}
+
+impl Render for HostPicker {
+    fn render(&mut self, w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let faint = cx.theme().muted_foreground;
+        let mut tree = gpui_component::v_flex().w_full().min_w_0().gap_1();
+
+        for (gi, (gname, hosts)) in self.groups.clone().into_iter().enumerate() {
+            let gstate = self.group_state(&hosts);
+            let hosts_for_group = hosts.clone();
+            tree = tree.child(
+                div()
+                    .id(gpui_kit::SharedString::from(format!("g-{gi}")))
+                    .w_full()
+                    .h(gpui_kit::px(26.0))
+                    .flex()
+                    .items_center()
+                    .gap_2()
+                    .child(div().text_sm().child(format!("{gstate} {gname}")))
+                    .on_mouse_down(
+                        gpui_kit::MouseButton::Left,
+                        cx.listener(move |this: &mut Self, _e, _w, cx| {
+                            // 三态：全选 → 全不选 → 全选
+                            let all = hosts_for_group
+                                .iter()
+                                .all(|h| this.picked.contains(h));
+                            for h in &hosts_for_group {
+                                if all {
+                                    this.picked.remove(h);
+                                } else {
+                                    this.picked.insert(h.clone());
+                                }
+                            }
+                            cx.notify();
+                        }),
+                    ),
+            );
+            for (hi, h) in hosts.iter().enumerate() {
+                let checked = self.picked.contains(h);
+                let addr = h.clone();
+                tree = tree.child(
+                    div()
+                        .id(gpui_kit::SharedString::from(format!("h-{gi}-{hi}")))
+                        .w_full()
+                        .h(gpui_kit::px(24.0))
+                        .pl_4()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(div().text_sm().text_color(faint).child(format!(
+                            "{} {}",
+                            if checked { "☑" } else { "☐" },
+                            h
+                        )))
+                        .on_mouse_down(
+                            gpui_kit::MouseButton::Left,
+                            cx.listener(move |this: &mut Self, _e, _w, cx| {
+                                if !this.picked.remove(&addr) {
+                                    this.picked.insert(addr.clone());
+                                }
+                                cx.notify();
+                            }),
+                        ),
+                );
+            }
+        }
+
+        let picked = self.picked.clone();
+        let target = self.target.clone();
+        gpui_component::v_flex()
+            .size_full()
+            .bg(cx.theme().background)
+            .text_color(cx.theme().foreground)
+            .child(
+                gpui_component::TitleBar::new()
+                    .bg(cx.theme().title_bar)
+                    .child("选择主机"),
+            )
+            .child(
+                gpui_component::v_flex()
+                    .flex_1()
+                    .min_w_0()
+                    .p_3()
+                    .gap_2()
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .overflow_hidden()
+                            .child(tree),
+                    )
+                    .child(
+                        gpui_component::h_flex()
+                            .w_full()
+                            .justify_end()
+                            .gap_2()
+                            .child(
+                                gpui_component::button::Button::new("pick-cancel")
+                                    .label("取消")
+                                    .on_click(cx.listener(|_this: &mut Self, _e, w, _cx| {
+                                        w.remove_window();
+                                    })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("pick-ok")
+                                    .label("确认")
+                                    .on_click(cx.listener(move |_this: &mut Self, _e, w, cx| {
+                                        let set = picked.clone();
+                                        let _ = target.update(cx, |push: &mut PushWindow, cx| {
+                                            push.picked = set;
+                                            push.sync_rows_from_picks();
+                                            cx.notify();
+                                        });
+                                        w.remove_window();
+                                    })),
+                            ),
+                    ),
+            )
+    }
+}
+
+impl PushWindow {
+    /// 打开主机选择对话框（在真实 UI 回调里开窗口）。
+    fn open_picker(&mut self, cx: &mut Context<Self>) {
+        let groups = self.groups.clone();
+        let meta = self.meta.clone();
+        let picked = self.picked.clone();
+        let weak = cx.entity().downgrade();
+        let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
+            None,
+            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(560.0)),
+            cx,
+        ));
+        let opts = WindowOptions {
+            window_bounds: Some(bounds),
+            is_resizable: false,
+            ..gpui_component::TitleBar::window_options()
+        };
+        let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
+            cx.new(|cx| {
+                HostPicker::new(groups.clone(), meta.clone(), picked.clone(), weak.clone(), w, cx)
+            })
+        });
+        match opened {
+            Ok(_) => tracing::info!("主机选择窗口已打开"),
+            Err(e) => tracing::error!(error = %format!("{e:#}"), "主机选择窗口打开失败"),
+        }
     }
 }
