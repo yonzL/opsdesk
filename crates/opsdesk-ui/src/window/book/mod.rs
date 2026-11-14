@@ -156,6 +156,115 @@ impl BookWindow {
         let _ = window;
     }
 
+    /// 重命名分组：独立窗口（沿用编辑主机的 DialogHost 路径）。
+    fn open_rename_group(&mut self, gi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.state.groups().get(gi).cloned() else {
+            return;
+        };
+        let spec = edit::EditSpec::rename_group(&group.name);
+        let parent = cx.entity().downgrade();
+        let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
+            None,
+            gpui_kit::size(gpui_kit::px(440.0), gpui_kit::px(220.0)),
+            cx,
+        ));
+        let opts = WindowOptions {
+            window_bounds: Some(bounds),
+            is_minimizable: false,
+            is_resizable: false,
+            ..gpui_component::TitleBar::window_options()
+        };
+        let _ = gpui_kit::open_window(opts, cx, move |w, cx| {
+            cx.new(|cx| {
+                let mut spec = spec.clone();
+                spec.hide_title = true;
+                let panel = cx.new(|cx| edit::EditPanel::new(spec, w, cx));
+                let sub = cx.subscribe(
+                    &panel,
+                    move |this: &mut DialogHost,
+                          _p: gpui_kit::Entity<edit::EditPanel>,
+                          ev: &edit::EditPanelEvent,
+                          cx: &mut Context<DialogHost>| {
+                        if let edit::EditPanelEvent::Confirmed(values) = ev {
+                            let name = values.first().cloned().unwrap_or_default();
+                            let _ = parent.update(cx, |book: &mut BookWindow, cx| {
+                                book.state.rename_group(gi, &name);
+                                book.save_or_log();
+                                cx.notify();
+                            });
+                        }
+                        this.done = true;
+                        cx.notify();
+                    },
+                );
+                DialogHost {
+                    panel,
+                    title: format!("重命名分组 · {}", group.name),
+                    done: false,
+                    _sub: sub,
+                }
+            })
+        });
+        let _ = window;
+    }
+
+    /// 新增主机：六项表单（分组名/主机名/IPv4/端口号/备注/身份），确认后追加。
+    fn open_new_host(&mut self, gi: usize, window: &mut Window, cx: &mut Context<Self>) {
+        let Some(group) = self.state.groups().get(gi).cloned() else {
+            return;
+        };
+        let spec = edit::EditSpec::new_host(&group.name);
+        let parent = cx.entity().downgrade();
+        let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
+            None,
+            gpui_kit::size(gpui_kit::px(480.0), gpui_kit::px(400.0)),
+            cx,
+        ));
+        let opts = WindowOptions {
+            window_bounds: Some(bounds),
+            is_minimizable: false,
+            is_resizable: false,
+            ..gpui_component::TitleBar::window_options()
+        };
+        let _ = gpui_kit::open_window(opts, cx, move |w, cx| {
+            cx.new(|cx| {
+                let mut spec = spec.clone();
+                spec.hide_title = true;
+                let panel = cx.new(|cx| edit::EditPanel::new(spec, w, cx));
+                let sub = cx.subscribe(
+                    &panel,
+                    move |this: &mut DialogHost,
+                          _p: gpui_kit::Entity<edit::EditPanel>,
+                          ev: &edit::EditPanelEvent,
+                          cx: &mut Context<DialogHost>| {
+                        if let edit::EditPanelEvent::Confirmed(values) = ev {
+                            let name = values.get(1).cloned().unwrap_or_default();
+                            let ip = values.get(2).cloned().unwrap_or_default();
+                            let port = values.get(3).and_then(|p| p.parse::<u16>().ok()).unwrap_or(crate::infra::book_io::DEFAULT_PORT);
+                            let note = values.get(4).cloned().unwrap_or_default();
+                            let identity = values.get(5).cloned().unwrap_or_default();
+                            let _ = parent.update(cx, |book: &mut BookWindow, cx| {
+                                if book.state.add_host(gi, &name, &ip, port, &note, Some(identity.as_str())) {
+                                    book.save_or_log();
+                                }
+                                cx.notify();
+                            });
+                        }
+                        this.done = true;
+                        cx.notify();
+                    },
+                );
+                DialogHost {
+                    panel,
+                    title: format!("新增主机 · {}", group.name),
+                    done: false,
+                    _sub: sub,
+                }
+            })
+        });
+        let _ = window;
+    }
+
     // ---------------------------------------------------------------- 菜单动作
 
     fn on_host_action(&mut self, a: &menu::HostAction, window: &mut Window, cx: &mut Context<Self>) {
@@ -330,6 +439,10 @@ impl BookWindow {
                             .child(format!("{name}  ({hosts})")),
                     ),
             )
+            .context_menu({
+                let gname = name.to_string();
+                move |menu, _w, _cx| menu::group_menu(menu, format!("分组：{gname}"), gi, gi > 0, true)
+            })
     }
 }
 
