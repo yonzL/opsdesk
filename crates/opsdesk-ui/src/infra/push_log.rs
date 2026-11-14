@@ -6,7 +6,6 @@
 //! 实现上刻意保持简单：**不开后台线程**、追加写、只在分发事件发生时写一行。
 //! 分发是低频操作（每月一次、50 台），这点 I/O 不值得引入额外复杂度。
 
-use std::io::Write;
 use std::path::{Path, PathBuf};
 
 use serde::{Deserialize, Serialize};

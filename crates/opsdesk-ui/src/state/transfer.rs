@@ -307,6 +307,12 @@ impl TransferQueue {
         s
     }
 
+    /// 一行汇总，界面底部直接显示。
+    pub fn summary_line(&self) -> String {
+        let (done, failed, pending, skipped, cancelled) = self.summary();
+        format!("完成 {done} · 失败 {failed} · 待办 {pending} · 跳过 {skipped} · 取消 {cancelled}")
+    }
+
     pub fn is_finished(&self) -> bool {
         !self
             .tasks

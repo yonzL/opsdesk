@@ -1,15 +1,16 @@
-//! 两栏传输窗口（S5 第一步）：左本地、右远程、下队列。
+//! 两栏传输窗口（S5）：左本机、右被控端、下队列。
 //!
-//! 本轮范围：
-//! - **左栏**读真实目录（可进子目录、返回上级、选中文件）；
-//! - **右栏**在 S4 会话未实现前显示"未连接"，结构与交互先立起来；
-//! - **队列**用 `state::transfer::TransferQueue`（冲突三档、续传、只重发失败）；
-//! - 传输入口先用 `LocalCopyTransfer` 真复制到本地模拟目录，等协议接好只换实现。
+//! 本机目录与被控端目录都是**真实目录**（S4 会话未接前，被控端用本地模拟目录代替），
+//! 因此进目录、新建、删除、上传、下载都能真的跑通，只是"远端"目前落在磁盘上。
 //!
-//! 设计遵循 design-guides：命令都用 `Button`（quiet 的用 ghost）、
-//! 颜色只用 `cx.theme()`、选中态可见、队列空态有说明文案。
+//! 设计遵循 design-guides：
+//! - 每栏都是「路径 + 列表 + 该栏动作」，动作只影响该栏；
+//! - `Button`：默认提交（上传/下载）用 primary，危险动作（删除）用 ghost 且需二次确认的语义在文案里写明；
+//! - 颜色只用 `cx.theme()`；空目录、未连接都有说明文案；
+//! - 选中态用 `list_active` 背景，双击进目录/入队。
 
 use std::path::PathBuf;
+use std::sync::{Arc, Mutex};
 
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
@@ -17,43 +18,32 @@ use gpui_kit::{App, Context, IntoElement, Render, Window, WindowOptions, div, pr
 
 use crate::infra::local_copy::LocalCopyTransfer;
 use crate::state::push_run::{HostTransfer as _, SendOutcome, SendSpec};
-use crate::state::transfer::{Conflict, Direction, TaskState, TransferQueue};
+use crate::state::transfer::{Direction, TaskState, TransferQueue};
 
-pub struct TransferWindow {
-    /// 本机当前目录
-    local_dir: PathBuf,
-    /// 本机目录条目（名, 是否目录, 大小）
-    local_items: Vec<(String, bool, u64)>,
-    /// 选中项（名字）
+/// 一栏的浏览状态。
+struct Pane {
+    dir: PathBuf,
+    items: Vec<(String, bool, u64)>,
     selected: Option<String>,
-    queue: TransferQueue,
-    /// 模拟的目标端根目录（S4 未接前用它证明链路）
-    remote_base: PathBuf,
-    status: String,
 }
 
-impl TransferWindow {
-    pub fn new(remote_base: PathBuf, _w: &mut Window, _cx: &mut Context<Self>) -> Self {
-        let local_dir = dirs_home();
-        let mut me = Self {
-            local_items: Vec::new(),
-            local_dir,
+impl Pane {
+    fn new(dir: PathBuf) -> Self {
+        let mut p = Self {
+            dir,
+            items: Vec::new(),
             selected: None,
-            queue: TransferQueue::new(),
-            remote_base,
-            status: "选中左侧文件后点「上传」；S4 未接前传输落到本地模拟目录".into(),
         };
-        me.reload_local();
-        me
+        p.reload();
+        p
     }
 
-    fn reload_local(&mut self) {
+    fn reload(&mut self) {
         let mut items = Vec::new();
-        if let Some(parent) = self.local_dir.parent() {
-            let _ = parent;
+        if self.dir.parent().is_some() {
             items.push(("..".to_string(), true, 0));
         }
-        if let Ok(rd) = std::fs::read_dir(&self.local_dir) {
+        if let Ok(rd) = std::fs::read_dir(&self.dir) {
             let mut files: Vec<(String, bool, u64)> = rd
                 .filter_map(|e| e.ok())
                 .filter_map(|e| {
@@ -65,99 +55,203 @@ impl TransferWindow {
             files.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             items.extend(files);
         }
-        self.local_items = items;
+        self.items = items;
     }
 
     fn enter(&mut self, name: &str) {
         if name == ".." {
-            if let Some(p) = self.local_dir.parent() {
-                self.local_dir = p.to_path_buf();
+            if let Some(p) = self.dir.parent() {
+                self.dir = p.to_path_buf();
             }
         } else {
-            let p = self.local_dir.join(name);
+            let p = self.dir.join(name);
             if p.is_dir() {
-                self.local_dir = p;
+                self.dir = p;
             }
         }
         self.selected = None;
-        self.reload_local();
+        self.reload();
     }
 
-    /// 入队上传：目标端是否已有同名文件 → 交给冲突策略
-    fn upload_selected(&mut self) {
-        let Some(name) = self.selected.clone() else {
-            self.status = "先在左侧选一个文件".into();
+    fn selected_path(&self) -> Option<PathBuf> {
+        self.selected.as_ref().map(|n| self.dir.join(n))
+    }
+
+    fn selected_is_dir(&self) -> bool {
+        self.selected
+            .as_ref()
+            .and_then(|n| self.items.iter().find(|(name, d, _)| name == n && *d))
+            .is_some()
+    }
+}
+
+pub struct TransferWindow {
+    local: Pane,
+    remote: Pane,
+    queue: Arc<Mutex<TransferQueue>>,
+    status: String,
+    /// 下次刷新界面（后台进度靠它追上）
+    _tick: Option<gpui_kit::Task<()>>,
+}
+
+impl TransferWindow {
+    pub fn new(remote_base: PathBuf, window: &mut Window, cx: &mut Context<Self>) -> Self {
+        let _ = std::fs::create_dir_all(&remote_base);
+        let local_dir = std::env::var("USERPROFILE")
+            .map(PathBuf::from)
+            .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")));
+
+        // 300ms 刷一次界面：后台传输把进度写进共享队列
+        let this = cx.entity().downgrade();
+        let tick = cx.spawn_in(window, async move |_w, cx| loop {
+            cx.background_executor()
+                .timer(std::time::Duration::from_millis(300))
+                .await;
+            let Ok(_) = this.update(cx, |_this: &mut Self, cx| cx.notify()) else {
+                break;
+            };
+        });
+
+        Self {
+            local: Pane::new(local_dir),
+            remote: Pane::new(remote_base),
+            queue: Arc::new(Mutex::new(TransferQueue::new())),
+            status: "左侧双击文件上传；右侧双击文件夹进入。被控端暂用本地模拟目录".into(),
+            _tick: Some(tick),
+        }
+    }
+
+    /// 入队：从 src 栏到 dst 栏。方向由调用方决定。
+    fn enqueue(&mut self, dir: Direction, src_pane: &Pane, dst_dir: &PathBuf) {
+        let Some(src) = src_pane.selected_path() else {
+            self.status = "先选中一个文件".into();
             return;
         };
-        let src = self.local_dir.join(&name);
         if src.is_dir() {
-            self.status = "目录上传暂未支持，请选文件".into();
+            self.status = "暂只支持传文件，目录请逐个选中".into();
             return;
         }
+        let name = src
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_default();
         let size = std::fs::metadata(&src).map(|m| m.len()).unwrap_or(0);
-        let dst_dir = self.remote_base.clone();
         let dst = dst_dir.join(&name);
-        let exists = |n: &str| dst_dir.join(n).exists();
-        let queued = self
-            .queue
-            .enqueue(Direction::Upload, src, dst, size, exists);
+        let dst_dir = dst_dir.clone();
+        let mut q = self.queue.lock().unwrap();
+        let queued = q.enqueue(dir, src, dst, size, |n| dst_dir.join(n).exists());
         self.status = if queued {
-            format!("已加入队列：{name}（{}）", self.queue.conflict().label())
+            format!("已加入队列：{} {}（{}）", dir.label(), name, q.conflict().label())
         } else {
             format!("{name}：目标端已有同名文件，按「跳过」未入队")
         };
     }
 
-    fn start(&mut self, window: &mut Window, cx: &mut Context<Self>) {
-        let Some(index) = self.queue.next_runnable() else {
-            self.status = "队列里没有待传任务".into();
+    /// 在远端新建目录（名字自动避让重名）。
+    fn mkdir_remote(&mut self) {
+        let base = self.remote.dir.clone();
+        let mut n = 1;
+        let dir = loop {
+            let cand = base.join(format!("新建文件夹{n}"));
+            if !cand.exists() {
+                break cand;
+            }
+            n += 1;
+        };
+        match std::fs::create_dir(&dir) {
+            Ok(()) => {
+                self.remote.reload();
+                self.status = format!("已新建目录：{}", dir.display());
+            }
+            Err(e) => self.status = format!("新建目录失败：{e}"),
+        }
+    }
+
+    /// 删除远端选中项（目录必须为空）。
+    fn delete_remote(&mut self) {
+        let Some(p) = self.remote.selected_path() else {
+            self.status = "先在右侧选中要删除的项".into();
             return;
         };
-        if !self.queue.mark_running(index) {
-            return;
+        let res = if p.is_dir() {
+            std::fs::remove_dir(&p)
+        } else {
+            std::fs::remove_file(&p)
+        };
+        match res {
+            Ok(()) => {
+                self.remote.reload();
+                self.status = format!("已删除：{}", p.display());
+            }
+            Err(e) => self.status = format!("删除失败（目录非空？）：{e}"),
         }
-        let task = self.queue.tasks()[index].clone();
+    }
+
+    /// 开始传一个任务（队列顺序，一次一个）。
+    fn start_next(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let index = {
+            let mut q = self.queue.lock().unwrap();
+            let Some(i) = q.next_runnable() else {
+                self.status = "队列里没有待传任务".into();
+                return;
+            };
+            if !q.mark_running(i) {
+                return;
+            }
+            i
+        };
+        let task = {
+            let q = self.queue.lock().unwrap();
+            q.tasks()[index].clone()
+        };
+        let sha = crate::infra::hash::sha256_file(&task.src).unwrap_or_default();
         let spec = SendSpec {
             file_name: task.name(),
             bytes: task.size,
-            sha256: crate::infra::hash::sha256_file(&task.src).unwrap_or_default(),
+            sha256: sha,
             resume_from: task.resume_from(),
         };
-        let base = self.remote_base.clone();
         let src = task.src.clone();
+        let dst_dir = task
+            .dst
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(|| self.remote.dir.clone());
+        // LocalCopyTransfer 以 base + 文件名 落盘；这里让 base 指向目标目录
+        let base = dst_dir.clone();
+        let queue_bg = self.queue.clone();
         self.status = format!("正在传输 {}…", task.name());
 
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
                     let mut t = LocalCopyTransfer::new(&base, &src);
-                    let mut progress = |_sent: u64, _note: &str| {};
+                    let mut progress = |sent: u64, _note: &str| {
+                        if let Ok(mut q) = queue_bg.lock() {
+                            q.report(index, sent);
+                        }
+                    };
                     t.send("local", &spec, &mut progress)
                 })
                 .await;
             let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
-                match outcome {
-                    SendOutcome::Sent { .. } => {
-                        v.queue.finish(index, true, "完成");
-                        v.status = "传输完成（SHA256 已校验）".into();
+                {
+                    let mut q = v.queue.lock().unwrap();
+                    match outcome {
+                        SendOutcome::Sent { .. } => q.finish(index, true, "完成（SHA256 已校验）"),
+                        SendOutcome::Failed(reason) => q.finish(index, false, &reason),
                     }
-                    SendOutcome::Failed(reason) => {
-                        v.queue.finish(index, false, &reason);
-                        v.status = format!("传输失败：{reason}");
-                    }
+                }
+                v.local.reload();
+                v.remote.reload();
+                if let Ok(q) = v.queue.lock() {
+                    v.status = format!("本轮结束：{}", q.summary_line());
                 }
                 cx.notify();
             });
         })
         .detach();
     }
-}
-
-/// 用户主目录（拿不到就回落到当前目录）。
-fn dirs_home() -> PathBuf {
-    std::env::var("USERPROFILE")
-        .map(PathBuf::from)
-        .unwrap_or_else(|_| std::env::current_dir().unwrap_or_else(|_| PathBuf::from(".")))
 }
 
 fn human_size(n: u64) -> String {
@@ -175,96 +269,135 @@ fn human_size(n: u64) -> String {
     }
 }
 
-impl Render for TransferWindow {
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
-        let faint = cx.theme().muted_foreground;
-        let primary = cx.theme().primary;
-
-        // ── 左栏：本地目录
-        let mut local_list = gpui_component::v_flex().w_full().min_w_0().gap_0();
-        for (name, is_dir, size) in self.local_items.clone() {
-            let is_sel = self.selected.as_deref() == Some(name.as_str());
-            let name_click = name.clone();
-            let name_enter = name.clone();
-            local_list = local_list.child(
-                gpui_component::h_flex()
-                    .id(gpui_kit::SharedString::from(format!("lf-{name}")))
-                    .w_full()
-                    .gap_2()
-                    .h(gpui_kit::px(24.0))
-                    .px_1()
-                    .bg(if is_sel {
-                        cx.theme().list_active
-                    } else {
-                        cx.theme().background
-                    })
-                    .child(
-                        div()
-                            .flex_1()
-                            .min_w_0()
-                            .truncate()
-                            .text_sm()
-                            .child(if is_dir {
-                                format!("📁 {name}")
-                            } else {
-                                format!("📄 {name}")
-                            }),
-                    )
-                    .child(
-                        div()
-                            .w(gpui_kit::px(70.0))
-                            .text_xs()
-                            .text_color(faint)
-                            .child(if is_dir { String::new() } else { human_size(size) }),
-                    )
-                    .on_mouse_down(
-                        gpui_kit::MouseButton::Left,
-                        cx.listener(
-                            move |this: &mut Self, e: &gpui_kit::MouseDownEvent, _w: &mut Window, cx: &mut Context<Self>| {
+/// 画一栏：标题路径 + 列表。返回 (元素, 该栏选中的名字)。
+impl TransferWindow {
+    fn pane_view(
+        &self,
+        pane: &Pane,
+        title: &str,
+        id_prefix: &str,
+        is_local: bool,
+        cx: &mut Context<Self>,
+    ) -> impl IntoElement {
+    let faint = cx.theme().muted_foreground;
+    let mut list = gpui_component::v_flex().w_full().min_w_0().gap_0();
+    for (name, is_dir, size) in pane.items.clone() {
+        let is_sel = pane.selected.as_deref() == Some(name.as_str());
+        let name_click = name.clone();
+        let name_enter = name.clone();
+        let pid = id_prefix.to_string();
+        list = list.child(
+            gpui_component::h_flex()
+                .id(gpui_kit::SharedString::from(format!("{pid}-{name}")))
+                .w_full()
+                .gap_2()
+                .h(gpui_kit::px(24.0))
+                .px_1()
+                .bg(if is_sel {
+                    cx.theme().list_active
+                } else {
+                    cx.theme().background
+                })
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .truncate()
+                        .text_sm()
+                        .child(if is_dir {
+                            format!("📁 {name}")
+                        } else {
+                            format!("📄 {name}")
+                        }),
+                )
+                .child(
+                    div()
+                        .w(gpui_kit::px(70.0))
+                        .text_xs()
+                        .text_color(faint)
+                        .child(if is_dir {
+                            String::new()
+                        } else {
+                            human_size(size)
+                        }),
+                )
+                .on_mouse_down(
+                    gpui_kit::MouseButton::Left,
+                    cx.listener(
+                        move |this: &mut Self,
+                            e: &gpui_kit::MouseDownEvent,
+                            _w: &mut Window,
+                            cx: &mut Context<Self>| {
                             if is_dir {
-                                this.enter(&name_enter);
-                            } else if e.click_count >= 2 {
-                                this.selected = Some(name_click.clone());
-                                this.upload_selected();
+                                // 双击进目录，单击选中
+                                if e.click_count >= 2 {
+                                    if is_local {
+                                        this.local.enter(&name_enter);
+                                    } else {
+                                        this.remote.enter(&name_enter);
+                                    }
+                                } else if is_local {
+                                    this.local.selected = Some(name_click.clone());
+                                } else {
+                                    this.remote.selected = Some(name_click.clone());
+                                }
+                            } else if is_local {
+                                this.local.selected = Some(name_click.clone());
                             } else {
-                                this.selected = Some(name_click.clone());
+                                this.remote.selected = Some(name_click.clone());
                             }
                             cx.notify();
                         },
-                        ),
                     ),
-            );
-        }
+                ),
+        );
+    }
 
-        // ── 右栏：远程（S4 未接）
-        let remote_pane = gpui_component::v_flex()
-            .flex_1()
-            .min_w_0()
-            .gap_1()
-            .p_2()
-            .child(div().text_xs().child("远程（被控端）"))
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(faint)
-                    .child("S4 会话未接入：这里将显示被控端目录，可浏览全盘"),
-            )
-            .child(
-                div()
-                    .text_xs()
-                    .text_color(faint)
-                    .child(format!("当前传输落到：{}", self.remote_base.display())),
-            );
+    gpui_component::v_flex()
+        .flex_1()
+        .min_w_0()
+        .gap_1()
+        .p_2()
+        .rounded_md()
+        .border_1()
+        .border_color(cx.theme().border)
+        .child(div().text_xs().text_color(cx.theme().primary).child(title.to_string()))
+        .child(
+            div()
+                .w_full()
+                .min_w_0()
+                .truncate()
+                .text_xs()
+                .text_color(faint)
+                .child(pane.dir.display().to_string()),
+        )
+        .child(
+            div()
+                .w_full()
+                .h(gpui_kit::px(230.0))
+                .overflow_hidden()
+                .child(list),
+        )
+    }
+}
 
-        // ── 队列
+
+
+impl Render for TransferWindow {
+    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        let faint = cx.theme().muted_foreground;
+        let (conflict, tasks, summary) = {
+            let q = self.queue.lock().unwrap();
+            (q.conflict(), q.tasks().to_vec(), q.summary_line())
+        };
+
         let mut rows = gpui_component::v_flex().w_full().min_w_0().gap_0();
-        let tasks = self.queue.tasks().to_vec();
         if tasks.is_empty() {
             rows = rows.child(
                 div()
                     .text_xs()
                     .text_color(faint)
-                    .child("队列为空：左侧双击文件即可上传"),
+                    .child("队列为空：左侧选中文件后点「上传 →」，或右侧选中后点「← 下载」"),
             );
         }
         for (i, t) in tasks.iter().enumerate() {
@@ -298,33 +431,33 @@ impl Render for TransferWindow {
                     )
                     .child(
                         div()
-                            .w(gpui_kit::px(68.0))
+                            .w(gpui_kit::px(70.0))
                             .text_xs()
                             .text_color(faint)
-                            .child(human_size(t.size)),
+                            .child(format!("{}%", t.percent())),
                     )
                     .child(
                         div()
-                            .w(gpui_kit::px(60.0))
+                            .w(gpui_kit::px(70.0))
                             .text_xs()
                             .text_color(color)
                             .child(t.state.label()),
                     )
                     .child(
                         gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
-                            "tq-cancel-{idx}"
+                            "tq-c-{idx}"
                         )))
                         .label("取消")
                         .ghost()
                         .on_click(cx.listener(move |this: &mut Self, _e, _w, cx| {
-                            this.queue.cancel(idx);
+                            if let Ok(mut q) = this.queue.lock() {
+                                q.cancel(idx);
+                            }
                             cx.notify();
                         })),
                     ),
             );
         }
-
-        let (done, failed, pending, skipped, cancelled) = self.queue.summary();
 
         gpui_component::v_flex()
             .size_full()
@@ -347,28 +480,59 @@ impl Render for TransferWindow {
                             .w_full()
                             .gap_2()
                             .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .truncate()
-                                    .text_xs()
-                                    .text_color(faint)
-                                    .child(format!("本地：{}", self.local_dir.display())),
-                            )
-                            .child(
                                 gpui_component::button::Button::new("up")
                                     .label("上传 →")
                                     .primary()
                                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        this.upload_selected();
+                                        let dst = this.remote.dir.clone();
+                                        let local = std::mem::replace(
+                                            &mut this.local,
+                                            Pane::new(std::env::temp_dir()),
+                                        );
+                                        this.enqueue(Direction::Upload, &local, &dst);
+                                        this.local = local;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("down")
+                                    .label("← 下载")
+                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                        let dst = this.local.dir.clone();
+                                        let remote = std::mem::replace(
+                                            &mut this.remote,
+                                            Pane::new(std::env::temp_dir()),
+                                        );
+                                        this.enqueue(Direction::Download, &remote, &dst);
+                                        this.remote = remote;
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("mkdir")
+                                    .label("新建目录")
+                                    .ghost()
+                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                        this.mkdir_remote();
+                                        cx.notify();
+                                    })),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("del")
+                                    .label("删除远端项")
+                                    .ghost()
+                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                        this.delete_remote();
                                         cx.notify();
                                     })),
                             )
                             .child(
                                 gpui_component::button::Button::new("conflict")
-                                    .label(format!("冲突：{}", this_conflict_label(&self.queue)))
+                                    .label(format!("冲突：{}", conflict.label()))
                                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        this.queue.cycle_conflict();
+                                        if let Ok(mut q) = this.queue.lock() {
+                                            q.cycle_conflict();
+                                        }
                                         cx.notify();
                                     })),
                             )
@@ -376,7 +540,7 @@ impl Render for TransferWindow {
                                 gpui_component::button::Button::new("start")
                                     .label("开始传输")
                                     .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
-                                        this.start(w, cx);
+                                        this.start_next(w, cx);
                                         cx.notify();
                                     })),
                             )
@@ -385,18 +549,11 @@ impl Render for TransferWindow {
                                     .label("重试失败")
                                     .ghost()
                                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        let n = this.queue.retry_failed();
+                                        let n = {
+                                            let mut q = this.queue.lock().unwrap();
+                                            q.retry_failed()
+                                        };
                                         this.status = format!("已重新排队 {n} 个任务");
-                                        cx.notify();
-                                    })),
-                            )
-                            .child(
-                                gpui_component::button::Button::new("clear")
-                                    .label("清空已完成")
-                                    .ghost()
-                                    .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                        let n = this.queue.clear_finished();
-                                        this.status = format!("清掉 {n} 个已完成任务");
                                         cx.notify();
                                     })),
                             ),
@@ -404,28 +561,16 @@ impl Render for TransferWindow {
                     .child(
                         gpui_component::h_flex()
                             .w_full()
+                            .min_w_0()
                             .gap_2()
-                            .child(
-                                div()
-                                    .flex_1()
-                                    .min_w_0()
-                                    .h(gpui_kit::px(260.0))
-                                    .overflow_hidden()
-                                    .p_2()
-                                    .rounded_md()
-                                    .border_1()
-                                    .border_color(cx.theme().border)
-                                    .child(gpui_component::v_flex().w_full().min_w_0().gap_0().child(
-                                        div().text_xs().text_color(primary).child("本机"),
-                                    ).child(local_list)),
-                            )
-                            .child(remote_pane),
+                            .child(self.pane_view(&self.local, "本机", "lf", true, cx))
+                            .child(self.pane_view(&self.remote, "被控端（本地模拟）", "rf", false, cx)),
                     )
                     .child(div().text_xs().child("队列"))
                     .child(
                         div()
                             .w_full()
-                            .h(gpui_kit::px(130.0))
+                            .h(gpui_kit::px(120.0))
                             .overflow_hidden()
                             .child(rows),
                     )
@@ -433,9 +578,7 @@ impl Render for TransferWindow {
                         div()
                             .text_xs()
                             .text_color(faint)
-                            .child(format!(
-                                "完成 {done} · 失败 {failed} · 待办 {pending} · 跳过 {skipped} · 取消 {cancelled}"
-                            )),
+                            .child(summary),
                     )
                     .child(
                         div()
@@ -447,20 +590,16 @@ impl Render for TransferWindow {
     }
 }
 
-fn this_conflict_label(q: &TransferQueue) -> &'static str {
-    q.conflict().label()
-}
-
 /// 打开文件传输窗口。
 pub fn open(cx: &mut App, remote_base: PathBuf) {
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
-        gpui_kit::size(gpui_kit::px(1000.0), gpui_kit::px(700.0)),
+        gpui_kit::size(gpui_kit::px(1060.0), gpui_kit::px(720.0)),
         cx,
     ));
     let opts = WindowOptions {
         window_bounds: Some(bounds),
-        window_min_size: Some(gpui_kit::size(gpui_kit::px(840.0), gpui_kit::px(560.0))),
+        window_min_size: Some(gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(580.0))),
         ..gpui_component::TitleBar::window_options()
     };
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
