@@ -69,7 +69,24 @@ impl BookWindow {
                 cx.background_executor()
                     .timer(std::time::Duration::from_secs(2))
                     .await;
-                let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, _cx| {
+                let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, cx: &mut gpui_kit::Context<Self>| {
+                    // 待开推送窗口：在这里开（不在 render 里开窗口）
+                    if let Some(addr) = this.pending_push.take() {
+                        tracing::info!(%addr, "ticker: 打开推送窗口");
+                        let hosts: Vec<String> = this
+                            .state
+                            .groups()
+                            .iter()
+                            .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
+                            .collect();
+                        let data_dir = this
+                            .state
+                            .path()
+                            .parent()
+                            .map(|p| p.to_path_buf())
+                            .unwrap_or_else(std::env::temp_dir);
+                        crate::window::push::open(&mut *cx, hosts, Some(addr), data_dir);
+                    }
                     let size = w.viewport_size();
                     let (cw, ch) = (size.width.as_f32(), size.height.as_f32());
                     if this.config.differs(cw, ch) {
@@ -684,6 +701,9 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                     let _ = v.ensure_seed();
                     if let Ok(spec) = std::env::var("OPSDESK_MENU_DEMO") {
                         v.demo_action(&spec, w, cx);
+                    }
+                    if let Ok(addr) = std::env::var("OPSDESK_PUSH_DEMO") {
+                        v.pending_push = Some(addr);
                     }
                     v.config = loaded;
                     v.config_path = cfg_path;

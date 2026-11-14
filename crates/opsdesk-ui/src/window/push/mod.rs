@@ -531,6 +531,7 @@ pub fn open(
         ..gpui_component::TitleBar::window_options()
     };
     let base = data_dir.join("push-targets");
+    tracing::info!(hosts = hosts.len(), ?preselect, base = %base.display(), "push::open");
     let _ = gpui_kit::open_window(opts, cx, move |w, cx| {
         cx.new(|cx| PushWindow::new(hosts.clone(), base.clone(), preselect.clone(), w, cx))
     });
