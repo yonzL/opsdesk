@@ -35,6 +35,8 @@ pub struct BookWindow {
     pending_perm: bool,
     /// 待打开审计窗口
     pending_audit: bool,
+    /// 待打开文件传输窗口
+    pending_transfer: bool,
 }
 
 impl BookWindow {
@@ -62,6 +64,7 @@ impl BookWindow {
             pending_push: None,
             pending_perm: false,
             pending_audit: false,
+            pending_transfer: false,
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
             _tick: None,
@@ -78,6 +81,16 @@ impl BookWindow {
                     .await;
                 let Ok(done) = this.update_in(cx, |this: &mut Self, w: &mut Window, cx: &mut gpui_kit::Context<Self>| {
                     // 待开推送窗口：在这里开（不在 render 里开窗口）
+                    if this.pending_transfer {
+                        this.pending_transfer = false;
+                        let base = this
+                            .state
+                            .path()
+                            .parent()
+                            .map(|p| p.join("transfer-target"))
+                            .unwrap_or_else(std::env::temp_dir);
+                        crate::window::transfer::open(&mut *cx, base);
+                    }
                     if this.pending_audit {
                         this.pending_audit = false;
                         let log_dir = this
@@ -987,6 +1000,9 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                     }
                     if std::env::var("OPSDESK_AUDIT_DEMO").is_ok() {
                         v.pending_audit = true;
+                    }
+                    if std::env::var("OPSDESK_TRANSFER_DEMO").is_ok() {
+                        v.pending_transfer = true;
                     }
                     if let Ok(addr) = std::env::var("OPSDESK_PUSH_DEMO") {
                         v.pending_push = Some(addr);

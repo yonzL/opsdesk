@@ -9,8 +9,41 @@ use tracing_subscriber::layer::SubscriberExt as _;
 use tracing_subscriber::util::SubscriberInitExt as _;
 use tracing_subscriber::EnvFilter;
 
+/// 启动时清理过期日志（保留 90 天）。桌面端不需要常驻定时器，开一次够用。
+fn sweep_old_logs() {
+    let dir = exe_dir().join("logs");
+    if !dir.exists() {
+        return;
+    }
+    let audit = opsdesk_ui::infra::audit_log::cleanup(&dir);
+    // 分发日志用同一套规则
+    let names: Vec<String> = std::fs::read_dir(&dir)
+        .map(|it| {
+            it.filter_map(|e| e.ok())
+                .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
+                .collect()
+        })
+        .unwrap_or_default();
+    let olds = opsdesk_ui::infra::logfile::expired(
+        &names,
+        "push",
+        &opsdesk_ui::infra::logfile::today(),
+        opsdesk_ui::infra::logfile::KEEP_DAYS,
+    );
+    let mut push = 0;
+    for n in olds {
+        if std::fs::remove_file(dir.join(n)).is_ok() {
+            push += 1;
+        }
+    }
+    if audit + push > 0 {
+        tracing::info!(audit, push, "已清理过期日志");
+    }
+}
+
 fn main() -> ExitCode {
     let _log_guard = init_logging();
+    sweep_old_logs();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
