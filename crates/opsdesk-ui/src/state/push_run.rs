@@ -67,7 +67,11 @@ pub struct RunReport {
 /// 2. 批次里每台：先探活（离线 → 跳过且不占名额），再预检（拒绝 → 失败），最后发送；
 /// 3. 发送完成比对摘要，不一致判失败；
 /// 4. 一台处理完立刻继续调度，直到没有可跑的行。
-pub fn run_to_completion(state: &mut PushState, transfer: &mut dyn HostTransfer) -> RunReport {
+pub fn run_to_completion(
+    state: &mut PushState,
+    transfer: &mut dyn HostTransfer,
+    spec_template: &SendSpec,
+) -> RunReport {
     let mut report = RunReport::default();
 
     loop {
@@ -97,9 +101,9 @@ pub fn run_to_completion(state: &mut PushState, transfer: &mut dyn HostTransfer)
             let addr = state.rows()[index].addr.clone();
             let resume_from = state.rows()[index].resume_offset();
             let spec = SendSpec {
-                file_name: String::new(),
-                bytes: state.total_bytes(),
-                sha256: String::new(),
+                file_name: spec_template.file_name.clone(),
+                bytes: spec_template.bytes,
+                sha256: spec_template.sha256.clone(),
                 resume_from,
             };
 
@@ -269,6 +273,16 @@ mod tests {
         (0..n).map(|i| format!("10.0.0.{i}:21118")).collect()
     }
 
+    /// 测试用模板：文件名与摘要都给上（摘要用占位值，假实现会原样回传）
+    fn spec_ok() -> SendSpec {
+        SendSpec {
+            file_name: "payload.bin".into(),
+            bytes: 1000,
+            sha256: "aa".repeat(32),
+            resume_from: 0,
+        }
+    }
+
     /// 把 spec 的摘要设成"正确值"，避免测试里到处传空串
     fn good_digest() -> String {
         "aa".repeat(32)
@@ -279,7 +293,7 @@ mod tests {
         let mut st = PushState::new(targets(4), 1000);
         st.set_concurrency(2);
         let mut fake = Fake::online_all();
-        let mut rep = run_to_completion(&mut st, &mut fake);
+        let mut rep = run_to_completion(&mut st, &mut fake, &spec_ok());
         // spec.sha256 是空串，假实现回传空串 → digest_eq("", "") 为真
         assert_eq!((rep.done, rep.failed), (4, 0));
         assert_eq!(fake.calls.len(), 4, "每台都真的发过一次");
@@ -292,7 +306,7 @@ mod tests {
         let mut st = PushState::new(targets(3), 1000);
         st.set_concurrency(1);
         let mut fake = Fake::online_all().with_offline("10.0.0.1:21118");
-        let rep = run_to_completion(&mut st, &mut fake);
+        let rep = run_to_completion(&mut st, &mut fake, &spec_ok());
         assert_eq!(rep.skipped, 1);
         assert_eq!(rep.done, 2);
         assert!(
@@ -306,7 +320,7 @@ mod tests {
         let mut st = PushState::new(targets(3), 1000);
         st.set_concurrency(2);
         let mut fake = Fake::online_all().with_bad_digest("10.0.0.0:21118");
-        let rep = run_to_completion(&mut st, &mut fake);
+        let rep = run_to_completion(&mut st, &mut fake, &spec_ok());
         assert_eq!(rep.failed, 1, "坏包算失败");
         assert_eq!(rep.done, 2);
 
@@ -314,7 +328,7 @@ mod tests {
         fake.bad_digest.clear();
         fake.calls.clear();
         assert_eq!(st.retry_failed(), 1);
-        let rep2 = run_to_completion(&mut st, &mut fake);
+        let rep2 = run_to_completion(&mut st, &mut fake, &spec_ok());
         assert_eq!(rep2.done, 3, "done 是累计：前两台之前就成了");
         assert_eq!(
             fake.calls,
@@ -328,7 +342,7 @@ mod tests {
         let mut st = PushState::new(targets(2), 1000);
         st.set_concurrency(2);
         let mut fake = Fake::online_all().with_low_disk("10.0.0.0:21118");
-        let rep = run_to_completion(&mut st, &mut fake);
+        let rep = run_to_completion(&mut st, &mut fake, &spec_ok());
         assert_eq!(rep.failed, 1);
         assert!(
             !fake.calls.contains(&"10.0.0.0:21118".to_string()),
@@ -349,7 +363,7 @@ mod tests {
         st.set_concurrency(1);
         st.toggle_pause(0);
         let mut fake = Fake::online_all();
-        let rep = run_to_completion(&mut st, &mut fake);
+        let rep = run_to_completion(&mut st, &mut fake, &spec_ok());
         assert_eq!(rep.done, 1);
         assert!(!fake.calls.contains(&"10.0.0.0:21118".to_string()));
         assert_eq!(st.rows()[0].state, RowState::Paused);

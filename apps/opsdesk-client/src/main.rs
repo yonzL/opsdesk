@@ -35,11 +35,108 @@ fn run() -> Result<()> {
             Ok(())
         }
         Some("--ui") => open_ui(ThemeArg::parse(&args)),
+        Some("--push") => push_cli(&args),
         Some(other) => {
             print_help();
             anyhow::bail!("未知参数: {other}");
         }
     }
+}
+
+/// 无界面分发：跑**真实**链路（复制 + SHA256 + 并发 + 断点续传 + push 日志）。
+///
+/// 这条路径与推送窗口共用 `state::push_run` + `infra::local_copy`，
+/// 用于在没有可靠截图的情况下验证分发核心（也便于脚本化回归）。
+///
+/// 用法：
+/// `opsdesk-client --push --file X --base DIR --to a,b,c [--concurrency 2]`
+fn push_cli(args: &[String]) -> Result<()> {
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let file = get("--file").ok_or_else(|| anyhow::anyhow!("缺少 --file"))?;
+    let base = get("--base").unwrap_or_else(|| "push-targets".to_string());
+    let targets = get("--to").ok_or_else(|| anyhow::anyhow!("缺少 --to"))?;
+    let concurrency: usize = get("--concurrency")
+        .and_then(|s| s.parse().ok())
+        .unwrap_or(1);
+
+    let src = std::path::PathBuf::from(&file);
+    let bytes = std::fs::metadata(&src)?.len();
+    let digest = opsdesk_ui::infra::hash::sha256_file(&src)?;
+    let targets: Vec<String> = targets
+        .split(',')
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty())
+        .collect();
+
+    let mut state = opsdesk_ui::state::push::PushState::new(targets.clone(), bytes);
+    let conc = state.set_concurrency(concurrency);
+    let mut transfer = opsdesk_ui::infra::local_copy::LocalCopyTransfer::new(&base, &src);
+    let spec = opsdesk_ui::state::push_run::SendSpec {
+        file_name: src
+            .file_name()
+            .map(|n| n.to_string_lossy().to_string())
+            .unwrap_or_else(|| "payload.bin".into()),
+        bytes,
+        sha256: digest.clone(),
+        resume_from: 0,
+    };
+    let report = opsdesk_ui::state::push_run::run_to_completion(&mut state, &mut transfer, &spec);
+
+    // 写 push 日志（按天一份）
+    let log_dir = std::path::PathBuf::from(&base).join("logs");
+    let today = today_string();
+    for (i, row) in state.rows().iter().enumerate() {
+        let rec = opsdesk_ui::infra::push_log::PushRecord {
+            target: row.addr.clone(),
+            file: src
+                .file_name()
+                .map(|n| n.to_string_lossy().to_string())
+                .unwrap_or_default(),
+            dest: format!("{}/{}", base, opsdesk_ui::infra::local_copy::host_dir_name(&row.addr)),
+            bytes,
+            elapsed_ms: 0,
+            ok: row.state == opsdesk_ui::state::push::RowState::Done,
+            sha256: digest.clone(),
+            sha256_match: Some(row.state == opsdesk_ui::state::push::RowState::Done),
+            note: row.note.clone(),
+        };
+        let _ = i;
+        if let Err(e) = opsdesk_ui::infra::push_log::append(&log_dir, &today, &rec) {
+            eprintln!("写 push 日志失败: {e}");
+        }
+    }
+
+    println!(
+        "{{\"file\":\"{}\",\"bytes\":{},\"sha256\":\"{}\",\"concurrency\":{},\"done\":{},\"failed\":{},\"skipped\":{},\"cancelled\":{}}}",
+        file, bytes, digest, conc, report.done, report.failed, report.skipped, report.cancelled
+    );
+    Ok(())
+}
+
+/// `YYYY-MM-DD`（本地时区近似：用 UTC 日期，日志按天切分够用）。
+fn today_string() -> String {
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = secs / 86_400;
+    // 从 1970-01-01 起算的民用日期
+    let z = days as i64 + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = z - era * 146_097;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = if m <= 2 { y + 1 } else { y };
+    format!("{y:04}-{m:02}-{d:02}")
 }
 
 #[derive(Clone, Copy)]
