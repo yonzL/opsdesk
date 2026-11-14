@@ -105,6 +105,10 @@ pub struct SessionWindow {
     stream_tick: Option<gpui_kit::Task<()>>,
     /// 已发送的输入事件数（只用于前几次记日志，验证界面接线是否生效）
     sent_events: u32,
+    /// 画面区布局（钩子线程用它把客户区坐标映射到远端像素）
+    hook_layout: std::sync::Arc<std::sync::Mutex<Option<crate::infra::input_hook::FrameLayout>>>,
+    /// 低层钩子是否已启动
+    hook_started: bool,
     status: String,
 }
 
@@ -136,6 +140,8 @@ impl SessionWindow {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
+            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            hook_started: false,
             status: "正在连接…".into(),
         };
         me.start_probe(target, key_path, window, cx);
@@ -202,6 +208,7 @@ impl SessionWindow {
                             v.frame_size = Some(size);
                         }
                         v.start_streaming(cx);
+                        v.start_input_hook();
                         v.status = if control {
                             "已连接（服务端判定：控制）— 画面协议待接入".to_string()
                         } else {
@@ -276,6 +283,22 @@ impl SessionWindow {
             Err(e) => format!("截图失败：{e}"),
         };
     }
+    /// 启动低层钩子（只装一次）。gpui 的鼠标事件在画面区不触发，
+    /// 所以走 WH_MOUSE_LL / WH_KEYBOARD_LL —— 见 infra/input_hook.rs 顶部说明。
+    fn start_input_hook(&mut self) {
+        if self.hook_started {
+            return;
+        }
+        self.hook_started = true;
+        let ctx = std::sync::Arc::new(crate::infra::input_hook::HookContext {
+            conn: self.conn.clone(),
+            layout: self.hook_layout.clone(),
+        });
+        match crate::infra::input_hook::start(ctx) {
+            Ok(()) => tracing::info!("会话：低层钩子已启动"),
+            Err(e) => tracing::error!(error = %e, "低层钩子启动失败"),
+        }
+    }
     /// 连续推流：每 250ms 取一帧（约 4 fps），HUD 顺便更新帧率与码率。
     ///
     /// 说明：取帧是**阻塞**调用（内部是同步 socket）。250ms 一轮、单帧几十毫秒，
@@ -323,6 +346,14 @@ impl SessionWindow {
             let _ = std::fs::rename(&path, &stamped);
             self.frame_path = Some(stamped);
             self.frame_size = Some((w, h));
+            if let Ok(mut slot) = self.hook_layout.lock() {
+                *slot = Some(crate::infra::input_hook::FrameLayout {
+                    remote: (w, h),
+                    // 标题栏 + 工具条 + HUD 约 96px；四周留白 12px
+                    top: 96.0,
+                    inset: 12.0,
+                });
+            }
             self.fps = Some(1.0 / dt);
             self.mbps = Some((jpg.len() as f64 / (1024.0 * 1024.0)) / dt);
         }
@@ -716,6 +747,8 @@ mod tests {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
+            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            hook_started: false,
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -742,6 +775,8 @@ mod tests {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
+            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            hook_started: false,
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
