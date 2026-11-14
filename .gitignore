@@ -1,0 +1,17 @@
+# 构建产物
+/target
+**/*.rs.bk
+
+# 运行时产物
+logs/
+book.json
+*.log
+agent-*.log
+
+# 本地环境
+.env
+.DS_Store
+
+# 编辑器
+.vscode/
+.idea/

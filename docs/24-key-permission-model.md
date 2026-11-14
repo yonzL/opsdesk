@@ -1,0 +1,130 @@
+# LDesk 密钥与权限模型
+
+> 依据：① 你提出的"被控端两组密钥（控制/监视）、控制端每台可指定密钥"；
+> ② 2026-11-14 对 Veyon 4.x 源码的只读调研（`main` 分支 + `v4.11.4` tag）。
+> 结论先行：**密钥只做身份，权限单独一张表**，控制/监视用能力位（caps）表达。
+
+## 1. Veyon 到底怎么做的（带证据）
+
+| 问题 | 事实 | 证据 |
+|---|---|---|
+| 密钥单位 | **一个"命名密钥对"**，落在 `<公钥目录>/<name>/key`（PEM, RSA-4096, SHA-512 签名） | `core/src/Filesystem.cpp:150-165`、`plugins/authkeys/AuthKeysManager.cpp:314,339`、`core/src/CryptoCore.h:37-46` |
+| 多密钥 | 被控端可**同时信任多个 name**：客户端报 name → 服务端按名字取公钥验签 | `server/src/ServerAuthenticationManager.cpp:124-158` |
+| 控制端选钥 | 优先 `VEYON_AUTH_KEY_NAME`，否则**扫目录挑第一把可读私钥**（隐式） | `core/src/VeyonCore.cpp:708-732` |
+| 控制 vs 监视 | **密钥层没有权限位**。分离靠两个独立 Feature（`RemoteView` / `RemoteControl`）+ 被控端整机黑名单 `disabledFeatures` | `plugins/remoteaccess/RemoteAccessFeaturePlugin.cpp:42-56, 201-207, 319, 327, 356-358`、`core/src/VeyonConfigurationProperties.h:90` |
+| 授权粒度 | `AccessControlProvider::checkAccess` **只在建连时算一次**，返回 Allow/Deny/ToBeConfirmed，**没有 per-feature 权限** | `core/src/AccessControlProvider.h:39-44`、`server/src/ServerAccessControlManager.cpp:118-144`、`core/src/AccessControlRule.h:37-73` |
+| 首次信任 | **没有自动接受**：公钥不在白名单目录 → 直接 `AuthState::Failed`（fail-closed） | `server/src/ServerAuthenticationManager.cpp:146-158` |
+| 与位置关系 | Location 只做**规则条件**，密钥完全不知道 location 存在 | `core/src/AccessControlProvider.cpp:83-121` |
+| 撤销 | 删密钥只挡**新连接**；源码中无运行期重校验，已连会话不会被踢 | `ServerAuthenticationManager.cpp:87-95,107-166`；文档仅提"泄露需全网换钥" |
+
+**一句话**：Veyon = 「密钥证明你是谁 + 建连时一次性裁决能不能连 + 功能开关决定能不能控」。
+它做不到"这把钥匙只能监视、那把能控制"。
+
+## 2. LDesk 的目标模型（比 Veyon 多一层）
+
+### 2.1 三个概念分开
+
+```
+身份（auth_key）       ← 一把密钥一对（公/私），纯身份、零权限
+能力（caps 位图）      ← VIEW / CONTROL / FILE_PUSH / FILE_PULL / CMD / POWER
+授权（grant）          ← (被控端, 密钥) → caps，每台可不同
+```
+
+你要的"控制密钥 / 监视密钥"落地为：
+**两把独立的密钥对**（不是一对里的两种用法）+ 被控端为它们的公钥分别授不同的 caps。
+
+- 控制端持 `console-control` 私钥 → 在被控端上 grant = `VIEW|CONTROL|FILE_PUSH|FILE_PULL`
+- 值班台持 `duty-monitor` 私钥 → grant = `VIEW`（只有 VIEW，服务端**拒收**任何输入帧）
+- 两者可以同时信任在同一台机器上；也可以按组批量授，个别机器覆盖
+
+### 2.2 数据模型（字段级）
+
+```sql
+auth_key(
+  key_id      TEXT PRIMARY KEY,      -- UUID，协议里传这个，不传可读名
+  name        TEXT UNIQUE NOT NULL,  -- 'console-control'，^[A-Za-z0-9_-]{1,64}$
+  algo        TEXT NOT NULL DEFAULT 'rsa4096-sha512',
+  pubkey_pem  BLOB NOT NULL,
+  fingerprint TEXT UNIQUE NOT NULL,  -- SHA256(SPKI) hex，用于核对与去重
+  private_ref TEXT,                  -- 仅控制端：DPAPI 加密句柄/加密文件，不存明文
+  created_at  INTEGER NOT NULL,
+  not_after   INTEGER,
+  revoked_at  INTEGER,
+  revoked_reason TEXT
+);
+
+target(                               -- 被控端（200 台静态 IP）
+  target_id   TEXT PRIMARY KEY,
+  name        TEXT UNIQUE NOT NULL,
+  ip          TEXT UNIQUE NOT NULL,
+  port        INTEGER NOT NULL DEFAULT 21118,
+  group_id    TEXT,
+  agent_fingerprint TEXT,             -- 被控端自身公钥指纹 → 双向认证，防 IP 冒名
+  enrolled_at INTEGER NOT NULL,
+  enroll_by   TEXT NOT NULL CHECK(enroll_by IN ('image','pairing_code','manual'))
+);
+
+grant(                                -- 这张表是 Veyon 缺的那层
+  target_id TEXT NOT NULL REFERENCES target(target_id),
+  key_id    TEXT NOT NULL REFERENCES auth_key(key_id),
+  caps      INTEGER NOT NULL,         -- 1 VIEW | 2 CONTROL | 4 FILE_PUSH | 8 FILE_PULL | 16 CMD | 32 POWER
+  expires_at INTEGER,
+  PRIMARY KEY (target_id, key_id)
+);
+
+session_log(                          -- 审计
+  conn_id TEXT PRIMARY KEY, target_id TEXT, key_id TEXT,
+  granted_caps INTEGER, started_at INTEGER, closed_at INTEGER, close_reason TEXT
+);
+```
+
+### 2.3 握手与运行期校验
+
+1. 被控端发 `challenge(32B)` + `agent_fingerprint` + `proto_ver`；
+2. 控制端发 `key_id` + `sign(challenge)`（**显式指定密钥**，禁止 Veyon 那种"挑第一把可读私钥"）；
+3. 被控端按 `key_id` 查本地公钥，查不到 → 立即拒绝（fail-closed）；
+4. 验签通过 → 查 `grant(target_id, key_id)` 得 `caps`；`caps==0` 或已 revoke → 拒绝；
+5. 控制端校验被控端 `agent_fingerprint`（**双向认证**，Veyon 没有）；
+6. **每条消息都按 `required_cap` 校验**，不是只在建连时算一次：
+   监视会话收到输入注入帧 → 断开 + 审计（`close_reason='caps_violation'`）。
+
+### 2.4 首次信任（200 台）
+
+- **主路径**：装机镜像里预置"控制端公钥"，开机即完成信任（`enroll_by='image'`）；
+- **补充路径**：被控端屏幕显示 6 位一次性配对码 + 有效期，控制台输入后把公钥写进去
+  （`enroll_by='pairing_code'`，**必须有人在机器旁**）；
+- **不做**"局域网内自动接受"——那等于丢掉 fail-closed。
+
+### 2.5 撤销与轮换
+
+- 控制端置 `revoked_at` → 新连接即拒；
+- 同时下发 `revoked key_id 列表` → 被控端**主动关闭**匹配的活跃会话（`close_reason='revoked'`）；
+  这一步 Veyon 没有，我们补上；
+- 轮换用 `not_after` + 新旧两把同时有 grant，到期前切换，避免 200 台同时断连。
+
+## 3. 可以直接抄 Veyon 的
+
+1. 被控端只存公钥、控制端只存私钥（无账号体系下最干净）；
+2. 挑战-响应（nonce + 签名），RSA-4096/SHA-512，不自创协议；
+3. 一台被控端同时信任多把公钥（删一把不影响其他）；
+4. fail-closed：查不到公钥/授权 → 直接拒；
+5. 整机功能黑名单作为最后一道闸（即使授权写错，被控端也能强制只剩 VIEW）。
+
+## 4. 明确不抄的
+
+| Veyon 做法 | 为什么不抄 |
+|---|---|
+| 控制端"自动挑第一把可读私钥" | 多密钥时不可控；我们必须每台显式绑定 |
+| 授权只在建连时算一次 | 监视模式会变成纯 UI 自觉，服务端必须逐消息校验 |
+| 权限挂在 OS 用户组上 | 我们没有账号体系，这层依赖不成立 |
+| 私钥默认放全局目录可读 | 控制端私钥必须 DPAPI/口令加密 |
+| 撤销不主动断会话 | 我们要主动踢 |
+| 用客户端自称的 username 做授权主体 | 授权主体必须是 `key_id` |
+| 位置信息存在每台机器配置里 | 200 台的 topology 必须集中在控制端 |
+
+## 5. 待你拍板
+
+1. **两把独立密钥对**（控制 / 监视）这个形态，确认？（对应你说的"两组密钥"）
+2. `caps` 位图里除了 VIEW / CONTROL / FILE_PUSH / FILE_PULL，**要不要现在就留 CMD（执行命令）和 POWER（开关机）**？
+   —— 你说过分发"预留执行命令的接口"，我倾向现在就留位。
+3. 首次信任用**镜像预置公钥**为主，配对码做补充，可以吗？
