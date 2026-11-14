@@ -149,6 +149,18 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
 
         match req {
             Request::Ping => wire::write_frame(&mut writer, &Response::Pong)?,
+            Request::Frame => {
+                // 两种角色都能看（监视角色本来就是"只看+截图"）
+                match crate::infra::screen::capture_main_screen() {
+                    Ok(c) => wire::write_frame_pixels(&mut writer, c.width, c.height, &c.bgra)?,
+                    Err(e) => wire::write_frame(
+                        &mut writer,
+                        &Response::Error {
+                            reason: format!("抓屏失败: {e}"),
+                        },
+                    )?,
+                }
+            }
             Request::List { dir } => {
                 let base = safe_join(&cfg.inbox, &dir);
                 let mut items = Vec::new();
@@ -340,6 +352,7 @@ pub fn collect_responses(responses: &[Response]) -> BTreeMap<String, usize> {
             Response::Verified { .. } => "verified",
             Response::Listing(_) => "listing",
             Response::Pong => "pong",
+
         };
         *m.entry(key.to_string()).or_insert(0) += 1;
     }

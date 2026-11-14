@@ -89,6 +89,10 @@ pub struct SessionWindow {
     control: Option<bool>,
     /// 握手 RTT（毫秒）
     rtt_ms: Option<u128>,
+    /// 已取到的远端画面（BMP 落盘路径，交给 img() 渲染）
+    frame_path: Option<std::path::PathBuf>,
+    /// 远端画面分辨率
+    frame_size: Option<(u32, u32)>,
     status: String,
 }
 
@@ -110,6 +114,8 @@ impl SessionWindow {
             connected: false,
             control: None,
             rtt_ms: None,
+            frame_path: None,
+            frame_size: None,
             status: "正在连接…".into(),
         };
         me.start_probe(target, key_path, window, cx);
@@ -132,8 +138,21 @@ impl SessionWindow {
                             let control = c.control();
                             let rtt = c.rtt();
                             let ping = c.ping().ok();
+                            // 顺手取一帧，验证画面链路（抓屏失败不算连接失败）
+                            let frame = c.frame().ok().and_then(|(w, h, bgra)| {
+                                let cap = crate::infra::screen::Capture {
+                                    width: w,
+                                    height: h,
+                                    bgra,
+                                };
+                                let path = std::env::temp_dir()
+                                    .join(format!("opsdesk-frame-{}.bmp", std::process::id()));
+                                crate::infra::screen::write_bmp(&path, &cap)
+                                    .ok()
+                                    .map(|_| (path, (w, h)))
+                            });
                             c.close();
-                            Ok((control, rtt, ping))
+                            Ok((control, rtt, ping, frame))
                         }
                         Err(e) => Err(e),
                     }
@@ -141,10 +160,14 @@ impl SessionWindow {
                 .await;
             let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
                 match outcome {
-                    Ok((control, rtt, ping)) => {
+                    Ok((control, rtt, ping, frame)) => {
                         v.connected = true;
                         v.control = Some(control);
                         v.rtt_ms = Some(ping.unwrap_or(rtt).as_millis());
+                        if let Some((path, size)) = frame {
+                            v.frame_path = Some(path);
+                            v.frame_size = Some(size);
+                        }
                         v.status = if control {
                             "已连接（服务端判定：控制）— 画面协议待接入".to_string()
                         } else {
@@ -269,7 +292,15 @@ impl Render for SessionWindow {
                     .text_color(faint)
                     .child(format!("意图 {}", self.intent.label())),
             )
-            .child(div().text_xs().text_color(faint).child("分辨率 —"))
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.frame_size {
+                        Some((w, h)) => format!("分辨率 {w}x{h}"),
+                        None => "分辨率 —".to_string(),
+                    }),
+            )
             .child(div().text_xs().text_color(faint).child("帧率 —"))
             .child(div().text_xs().text_color(faint).child("码率 —"))
             .child(
@@ -320,16 +351,18 @@ impl Render for SessionWindow {
                     .flex()
                     .items_center()
                     .justify_center()
-                    .child(
-                        div()
+                    .child(match self.frame_path.clone() {
+                        Some(path) => gpui_kit::img(path).object_fit(gpui_kit::ObjectFit::Contain).w_full().h_full().into_any_element(),
+                        None => div()
                             .text_xs()
                             .text_color(faint)
                             .child(if self.connected {
-                                "画面占位".to_string()
+                                "已连接，但抓屏不可用（服务端无桌面会话？）"
                             } else {
-                                "等待被控端画面".to_string()
-                            }),
-                    ),
+                                "等待被控端画面"
+                            })
+                            .into_any_element(),
+                    }),
             )
             .child(
                 div()

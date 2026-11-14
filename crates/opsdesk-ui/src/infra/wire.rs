@@ -11,7 +11,7 @@ use std::io::{Read, Write};
 use serde::{Deserialize, Serialize};
 
 /// 单帧上限：4 MiB（文件块按 256 KiB 分片，留足余量）。
-pub const MAX_FRAME: u32 = 4 * 1024 * 1024;
+pub const MAX_FRAME: u32 = 32 * 1024 * 1024;
 
 /// 握手第一步：客户端出示**公钥**（不是指纹——指纹由服务端自己算）。
 #[derive(Clone, Debug, Serialize, Deserialize, PartialEq, Eq)]
@@ -59,6 +59,8 @@ pub enum Request {
     List { dir: String },
     /// 探测服务是否在线（探活）
     Ping,
+    /// 请求一帧画面（S4）
+    Frame,
 }
 
 /// 服务端 → 客户端 的回应。
@@ -93,6 +95,41 @@ pub fn write_frame<W: Write, T: Serialize>(w: &mut W, msg: &T) -> std::io::Resul
     w.write_all(&(bytes.len() as u32).to_be_bytes())?;
     w.write_all(&bytes)?;
     w.flush()
+}
+
+/// 写一帧**裸像素**（不走 JSON：1080p 一帧 8 MB，转 JSON 会膨胀成十几 MB 文本）。
+///
+/// 格式：`u32 宽 | u32 高 | u32 字节数 | BGRA 原始数据`
+pub fn write_frame_pixels<W: Write>(
+    w: &mut W,
+    width: u32,
+    height: u32,
+    bgra: &[u8],
+) -> std::io::Result<()> {
+    w.write_all(&width.to_be_bytes())?;
+    w.write_all(&height.to_be_bytes())?;
+    w.write_all(&(bgra.len() as u32).to_be_bytes())?;
+    w.write_all(bgra)?;
+    w.flush()
+}
+
+/// 读一帧裸像素。
+pub fn read_frame_pixels<R: Read>(r: &mut R) -> std::io::Result<(u32, u32, Vec<u8>)> {
+    let mut head = [0u8; 12];
+    r.read_exact(&mut head)?;
+    let width = u32::from_be_bytes(head[0..4].try_into().unwrap());
+    let height = u32::from_be_bytes(head[4..8].try_into().unwrap());
+    let len = u32::from_be_bytes(head[8..12].try_into().unwrap());
+    let expect = (width as u64) * (height as u64) * 4;
+    if len == 0 || len as u64 != expect || len > MAX_FRAME {
+        return Err(std::io::Error::new(
+            std::io::ErrorKind::InvalidData,
+            format!("裸帧尺寸非法：{width}x{height} 但 {len} 字节"),
+        ));
+    }
+    let mut bgra = vec![0u8; len as usize];
+    r.read_exact(&mut bgra)?;
+    Ok((width, height, bgra))
 }
 
 /// 读一帧。
@@ -145,6 +182,27 @@ mod tests {
         let mut rd: &[u8] = &[0, 0, 0, 0];
         let r: std::io::Result<Request> = read_frame(&mut rd);
         assert!(r.is_err());
+    }
+
+    #[test]
+    fn raw_pixels_roundtrip() {
+        let pixels = vec![9u8; 4 * 3 * 4];
+        let mut buf = Vec::new();
+        write_frame_pixels(&mut buf, 4, 3, &pixels).unwrap();
+        let mut rd = buf.as_slice();
+        let (w, h, back) = read_frame_pixels(&mut rd).unwrap();
+        assert_eq!((w, h), (4, 3));
+        assert_eq!(back, pixels);
+    }
+
+    #[test]
+    fn raw_pixels_reject_inconsistent_length() {
+        let mut buf = Vec::new();
+        buf.extend_from_slice(&4u32.to_be_bytes());
+        buf.extend_from_slice(&3u32.to_be_bytes());
+        buf.extend_from_slice(&999u32.to_be_bytes()); // 长度与宽高不符
+        let mut rd = buf.as_slice();
+        assert!(read_frame_pixels(&mut rd).is_err());
     }
 
     #[test]

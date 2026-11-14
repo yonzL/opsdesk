@@ -177,6 +177,12 @@ impl WireClient {
         }
     }
 
+    /// 取一帧画面（服务端抓屏）。返回 (宽, 高, BGRA)。
+    pub fn frame(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
+        wire::write_frame(&mut self.stream, &Request::Frame).map_err(|e| e.to_string())?;
+        wire::read_frame_pixels(&mut self.reader).map_err(|e| format!("读帧失败: {e}"))
+    }
+
     /// 主动断开（让服务端尽快看到 EOF）。
     pub fn close(mut self) {
         let _ = self.stream.flush();
@@ -283,6 +289,43 @@ mod tests {
         c.close();
         let _ = handle.join();
         assert!(!inbox.join("p.bin").exists(), "不该落地任何文件");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monitor_role_can_fetch_frames() {
+        let (ctrl, _kp) = keys("frame-mon");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 21;
+        let mon = KeyPair::from_seed(&seed);
+        let dir = std::env::temp_dir().join(format!("opsdesk-frame-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mon_path = dir.join("mon.key");
+        mon.save(&mon_path).unwrap();
+
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: Some(mon.fingerprint()),
+            },
+            inbox: dir.join("inbox"),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).expect("握手过");
+        assert!(!c.control());
+        match c.frame() {
+            Ok((w, h, bgra)) => {
+                assert!(w > 0 && h > 0);
+                assert_eq!(bgra.len(), (w * h * 4) as usize, "像素长度要对得上");
+            }
+            Err(e) => {
+                // 抓屏在无桌面会话下会失败；这种情况允许，但要能报错而不是崩
+                assert!(e.contains("抓屏失败") || e.contains("被拒"), "{e}");
+            }
+        }
+        c.close();
+        let _ = handle.join();
         let _ = std::fs::remove_dir_all(&dir);
     }
 
