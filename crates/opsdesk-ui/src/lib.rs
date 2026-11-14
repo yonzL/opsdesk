@@ -7,6 +7,8 @@
 //!
 //! 目前只有 S0 骨架：能开窗口、能落日志、能切主题。
 
+pub mod infra;
+
 #[cfg(feature = "ui")]
 pub mod app;
 
