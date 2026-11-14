@@ -312,7 +312,7 @@ impl BookWindow {
                 tracing::info!(group = a.group, "重命名分组尚未接弹窗（下一步）");
             }
             I::Import | I::Export => {
-                tracing::info!("导入/导出尚未接（下一步）");
+                tracing::info!("分组菜单里的导入/导出：走空白菜单同一实现（下一步）");
             }
         }
         cx.notify();
@@ -374,6 +374,82 @@ impl BookWindow {
             }
             _ => {}
         }
+    }
+
+    /// 导入：系统对话框在**后台线程**弹（UI 线程同步弹会卡死，LDesk 实测过）。
+    fn import_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        cx.spawn_in(window, async move |this, cx| {
+            let path = cx
+                .background_spawn(async move {
+                    crate::infra::file_dialog::pick_file("导入通讯录（.json / .csv）")
+                })
+                .await;
+            let Some(src) = path else {
+                tracing::info!("导入已取消");
+                return;
+            };
+            let is_csv = src
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("csv"))
+                .unwrap_or(false);
+            let loaded = if is_csv {
+                std::fs::read_to_string(&src)
+                    .map(|t| crate::infra::book_io::parse_book(&t))
+                    .map_err(|e| format!("读不到 {}: {e}", src.display()))
+            } else {
+                crate::infra::book_io::load_book(&src)
+                    .map_err(|e| format!("不是有效通讯录: {e}"))
+            };
+            let _ = this.update_in(cx, |book: &mut BookWindow, _w, cx| {
+                match loaded {
+                    Ok(groups) => {
+                        let n: usize = groups.iter().map(|g| g.hosts.len()).sum();
+                        if n == 0 {
+                            tracing::warn!(path = %src.display(), "导入文件里没有主机");
+                        } else {
+                            book.state.replace_groups(groups);
+                            book.save_or_log();
+                            tracing::info!(count = n, path = %src.display(), "导入完成");
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "导入失败"),
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    /// 导出：同上，后台线程弹保存对话框；按扩展名写 CSV 或 JSON。
+    fn export_book(&mut self, window: &mut Window, cx: &mut Context<Self>) {
+        let groups = self.state.groups().to_vec();
+        cx.spawn_in(window, async move |_this, cx| {
+            let path = cx
+                .background_spawn(async move {
+                    crate::infra::file_dialog::pick_save("导出通讯录", "book.json")
+                })
+                .await;
+            let Some(dst) = path else {
+                tracing::info!("导出已取消");
+                return;
+            };
+            let is_csv = dst
+                .extension()
+                .map(|e| e.eq_ignore_ascii_case("csv"))
+                .unwrap_or(false);
+            let res = if is_csv {
+                std::fs::write(&dst, crate::infra::book_io::to_csv(&groups))
+                    .map_err(|e| e.to_string())
+            } else {
+                crate::infra::book_io::save_book_json(&dst, &groups)
+                    .map_err(|e| e.to_string())
+            };
+            match res {
+                Ok(()) => tracing::info!(path = %dst.display(), "导出完成"),
+                Err(e) => tracing::error!(error = %e, "导出失败"),
+            }
+        })
+        .detach();
     }
 
     fn save_or_log(&mut self) {

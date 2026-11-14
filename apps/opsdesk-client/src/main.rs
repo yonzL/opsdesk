@@ -70,7 +70,14 @@ fn open_ui(theme: ThemeArg) -> Result<()> {
     let pref = match theme {
         ThemeArg::Dark => ThemePreference::Dark,
         ThemeArg::Light => ThemePreference::Light,
-        ThemeArg::System => ThemePreference::System,
+        // 跟随系统：读 HKCU 的 AppsUseLightTheme（0=深色，1=浅色），读不到就按浅色
+        ThemeArg::System => {
+            if windows_apps_use_light() == Some(false) {
+                ThemePreference::Dark
+            } else {
+                ThemePreference::Light
+            }
+        }
     };
     let book = exe_dir().join("book.json");
     tracing::info!(?pref, path = %book.display(), "打开通讯录");
@@ -80,6 +87,31 @@ fn open_ui(theme: ThemeArg) -> Result<()> {
 #[cfg(not(feature = "ui"))]
 fn open_ui(_theme: ThemeArg) -> Result<()> {
     anyhow::bail!("这个构建没有界面：用 `cargo build -p opsdesk-client --features ui`")
+}
+
+/// 读注册表 `HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize\AppsUseLightTheme`。
+///
+/// 返回 `Some(true)` = 浅色，`Some(false)` = 深色，`None` = 读不到（走默认）。
+/// 不引入额外依赖：直接问 `reg.exe`，一次启动只调一次，代价可忽略。
+fn windows_apps_use_light() -> Option<bool> {
+    if !cfg!(windows) {
+        return None;
+    }
+    let out = std::process::Command::new("reg")
+        .args([
+            "query",
+            r"HKCU\Software\Microsoft\Windows\CurrentVersion\Themes\Personalize",
+            "/v",
+            "AppsUseLightTheme",
+        ])
+        .output()
+        .ok()?;
+    let text = String::from_utf8_lossy(&out.stdout);
+    // reg query 输出的是 `AppsUseLightTheme    REG_DWORD    0x0` —— 十六进制，别直接 parse::<u32>
+    let raw = text.split_whitespace().last()?;
+    let digits = raw.strip_prefix("0x").or_else(|| raw.strip_prefix("0X")).unwrap_or(raw);
+    let value = u32::from_str_radix(digits, 16).ok()?;
+    Some(value != 0)
 }
 
 /// exe 所在目录（数据、配置、日志都放这里，用户看得见）。

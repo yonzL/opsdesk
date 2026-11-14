@@ -4,3 +4,4 @@
 
 pub mod book_io;
 pub mod config;
+pub mod file_dialog;

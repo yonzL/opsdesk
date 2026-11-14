@@ -54,6 +54,16 @@ impl BookState {
         &mut self.groups
     }
 
+    /// 整本替换（导入用）；选中与过滤一并清掉。返回主机总数。
+    pub fn replace_groups(&mut self, groups: Vec<Group>) -> usize {
+        let n: usize = groups.iter().map(|g| g.hosts.len()).sum();
+        self.groups = groups;
+        self.selected = None;
+        self.filter.clear();
+        self.dirty = true;
+        n
+    }
+
     /// 标记有改动，等 `save()` 落盘。
     pub fn mark_dirty(&mut self) {
         self.dirty = true;
