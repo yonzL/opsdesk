@@ -70,6 +70,8 @@ fn run() -> Result<()> {
         Some("--ui") => open_ui(ThemeArg::parse(&args)),
         Some("--push") => push_cli(&args),
         Some("--perm-check") => perm_check_cli(&args),
+        Some("--agent-serve") => agent_serve_cli(&args),
+        Some("--agent-put") => agent_put_cli(&args),
         Some(other) => {
             print_help();
             anyhow::bail!("未知参数: {other}");
@@ -190,6 +192,108 @@ fn perm_check_cli(args: &[String]) -> Result<()> {
         }
         Err(e) => println!("拒绝 — {}", e.message()),
     }
+    Ok(())
+}
+/// 被控端：起一次监听并处理一次连接（最小可用，用于真机/回环联调）。
+///
+/// `--agent-serve --control SHA256:ctrl --monitor SHA256:mon --inbox DIR [--port 0]`
+fn agent_serve_cli(args: &[String]) -> Result<()> {
+    use opsdesk_ui::infra::agent::{serve_once, AgentConfig, BoundKeys};
+
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let cfg = AgentConfig {
+        keys: BoundKeys {
+            control: get("--control"),
+            monitor: get("--monitor"),
+        },
+        inbox: std::path::PathBuf::from(get("--inbox").unwrap_or_else(|| "inbox".into())),
+    };
+    let (port, handle) = serve_once(cfg).map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
+    println!("{{\"listening\":{port}}}");
+    match handle.join() {
+        Ok(Some(r)) => println!(
+            "{{\"role\":\"{:?}\",\"written\":{},\"sha_match\":{},\"denied\":{}}}",
+            r.role, r.written_bytes, r.sha_match.map(|b| b as i32).unwrap_or(-1), r.denied_ops
+        ),
+        _ => println!("{{\"role\":null}}"),
+    }
+    Ok(())
+}
+
+/// 客户端：按给定指纹连上去上传一个文件，打印服务端答复。
+///
+/// `--agent-put --port P --key-fp SHA256:ctrl --file X`
+fn agent_put_cli(args: &[String]) -> Result<()> {
+    use opsdesk_ui::infra::wire::{self, Hello, Request, Response, Welcome};
+    use std::io::Write;
+
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let port: u16 = get("--port")
+        .ok_or_else(|| anyhow::anyhow!("缺少 --port"))?
+        .parse()?;
+    let key_fp = get("--key-fp").unwrap_or_default();
+    let file = get("--file").ok_or_else(|| anyhow::anyhow!("缺少 --file"))?;
+    let data = std::fs::read(&file)?;
+
+    let mut s = std::net::TcpStream::connect(("127.0.0.1", port))?;
+    let mut reader = s.try_clone()?;
+    wire::write_frame(
+        &mut s,
+        &Hello {
+            key_fp: key_fp.clone(),
+            actor_host: std::env::var("COMPUTERNAME").unwrap_or_default(),
+        },
+    )?;
+    let welcome: Welcome = wire::read_frame(&mut reader)?;
+    println!("welcome: {welcome:?}");
+    if !matches!(welcome, Welcome::Ok { .. }) {
+        return Ok(());
+    }
+
+    let name = std::path::Path::new(&file)
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_else(|| "payload.bin".into());
+    wire::write_frame(
+        &mut s,
+        &Request::PutStart {
+            name,
+            size: data.len() as u64,
+        },
+    )?;
+    let _: Response = wire::read_frame(&mut reader)?;
+
+    let mut denied = 0;
+    let mut offset = 0u64;
+    for chunk in data.chunks(64 * 1024) {
+        wire::write_frame(
+            &mut s,
+            &Request::PutChunk {
+                offset,
+                data: chunk.to_vec(),
+            },
+        )?;
+        let r: Response = wire::read_frame(&mut reader)?;
+        if matches!(r, Response::Denied { .. }) {
+            denied += 1;
+        }
+        offset += chunk.len() as u64;
+    }
+    let sha = opsdesk_ui::infra::hash::sha256_bytes(&data);
+    wire::write_frame(&mut s, &Request::PutEnd { sha256: sha })?;
+    let end: Response = wire::read_frame(&mut reader)?;
+    println!("end: {end:?} (denied chunks: {denied})");
+    let _ = s.flush();
     Ok(())
 }
 /// `YYYY-MM-DD`（本地时区近似：用 UTC 日期，日志按天切分够用）。

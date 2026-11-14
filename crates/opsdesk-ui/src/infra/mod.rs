@@ -2,6 +2,7 @@
 //!
 //! 这里才允许 `std::fs`；`window/*` 与 `state/*` 不直接碰文件系统。
 
+pub mod agent;
 pub mod audit_log;
 pub mod book_io;
 pub mod config;
@@ -9,6 +10,7 @@ pub mod file_dialog;
 pub mod hash;
 pub mod local_copy;
 pub mod logfile;
+pub mod wire;
 pub mod perm_io;
 pub mod preflight;
 pub mod push_log;
