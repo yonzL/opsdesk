@@ -1,18 +1,20 @@
 // 桌面应用：Windows 上不弹控制台窗口（日志写文件，见 init_logging）
 #![cfg_attr(windows, windows_subsystem = "windows")]
 
-use std::io::Write as _;
 use std::path::PathBuf;
 use std::process::ExitCode;
 
 use anyhow::Result;
+use tracing_subscriber::layer::SubscriberExt as _;
+use tracing_subscriber::util::SubscriberInitExt as _;
+use tracing_subscriber::EnvFilter;
 
 fn main() -> ExitCode {
-    init_logging();
+    let _log_guard = init_logging();
     match run() {
         Ok(()) => ExitCode::SUCCESS,
         Err(e) => {
-            log::error!("失败: {e:#}");
+            tracing::error!(error = %format!("{e:#}"), "启动失败");
             eprintln!("错误: {e:#}");
             ExitCode::FAILURE
         }
@@ -70,7 +72,7 @@ fn open_ui(theme: ThemeArg) -> Result<()> {
         ThemeArg::Light => ThemePreference::Light,
         ThemeArg::System => ThemePreference::System,
     };
-    log::info!("打开控制台（theme={pref:?}）");
+    tracing::info!(?pref, "打开控制台");
     app::run(pref)
 }
 
@@ -87,29 +89,37 @@ pub fn exe_dir() -> PathBuf {
         .unwrap_or_else(std::env::temp_dir)
 }
 
-/// 日志写到 `<exe>/logs/opsdesk-client.log`（桌面应用没有控制台）。
-fn init_logging() {
+/// 日志：`tracing` + `tracing-subscriber`，按天切分写 `<exe>/logs/opsdesk-client.YYYY-MM-DD.log`。
+///
+/// - `RUST_LOG` 覆盖默认级别（默认 `info`）；
+/// - `gpui` 一类的 `log` crate 记录通过 `tracing-log` 桥接进来（GPUI 内部仍在用 `log`）；
+/// - 返回的 guard 必须在 `main` 存续期间存活，否则后台写盘线程会被回收、末行日志丢失。
+fn init_logging() -> tracing_appender::non_blocking::WorkerGuard {
     let dir = exe_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
-    let path = dir.join("opsdesk-client.log");
 
-    let mut builder =
-        env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info"));
-    if let Ok(file) = std::fs::OpenOptions::new().create(true).append(true).open(&path) {
-        builder.target(env_logger::Target::Pipe(Box::new(file)));
-    }
-    let _ = builder
-        .format(|buf, rec| {
-            writeln!(
-                buf,
-                "[{} {} {}] {}",
-                rec.level(),
-                rec.target(),
-                rec.line().unwrap_or(0),
-                rec.args()
-            )
-        })
+    // 按天切分：tracing-appender 会在跨天时换文件，文件名带日期前缀
+    let appender = tracing_appender::rolling::daily(&dir, "opsdesk-client.log");
+    let (writer, guard) = tracing_appender::non_blocking(appender);
+
+    // `log` → `tracing` 桥：让 GPUI/winit 的 log::info! 也进同一个文件
+    let _ = tracing_log::LogTracer::init();
+
+    let filter = EnvFilter::try_from_default_env()
+        .unwrap_or_else(|_| EnvFilter::new("info,gpui=warn,gpui_windows=warn"));
+
+    let file_layer = tracing_subscriber::fmt::layer()
+        .with_writer(writer)
+        .with_ansi(false)
+        .with_target(true)
+        .with_thread_ids(false);
+
+    let _ = tracing_subscriber::registry()
+        .with(filter)
+        .with(file_layer)
         .try_init();
+
+    guard
 }
 
 fn print_help() {
@@ -123,5 +133,5 @@ fn print_help() {
     println!("  -V, --version    版本");
     println!("  -h, --help       帮助");
     println!();
-    println!("日志: <exe目录>/logs/opsdesk-client.log");
+    println!("日志: <exe目录>/logs/opsdesk-client.<日期>.log（按天切分，RUST_LOG 可调级别）");
 }

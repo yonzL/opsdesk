@@ -16,5 +16,8 @@ ui = ["opsdesk-ui/ui"]
 [dependencies]
 opsdesk-ui = { path = "../../crates/opsdesk-ui" }
 log.workspace = true
-env_logger.workspace = true
 anyhow.workspace = true
+tracing = "0.1.44"
+tracing-log = "0.2.0"
+tracing-subscriber = { version = "0.3.23", features = ["fmt", "env-filter", "json"] }
+tracing-appender = "0.2.5"
