@@ -44,7 +44,6 @@ use gpui_component::{
     list::ListItem,
     menu::PopupMenu,
     tree::{Tree, TreeEntry, TreeItem, TreeState, tree},
-    v_flex,
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::{

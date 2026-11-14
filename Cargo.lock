@@ -4493,9 +4493,11 @@ dependencies = [
  "csv",
  "gpui-component",
  "gpui-kit",
+ "hex",
  "log",
  "serde",
  "serde_json",
+ "sha2 0.11.1",
  "tracing",
  "windows 0.62.2",
 ]

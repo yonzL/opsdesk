@@ -15,3 +15,6 @@ agent-*.log
 # 编辑器
 .vscode/
 .idea/
+
+# 实验环境凭据
+docs/28-lab-environment.md
