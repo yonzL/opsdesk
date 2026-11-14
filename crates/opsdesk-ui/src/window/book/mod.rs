@@ -11,6 +11,7 @@ use gpui_kit::{
 };
 
 pub mod edit;
+pub mod key_pick;
 pub mod menu;
 pub mod tree;
 
@@ -401,6 +402,43 @@ impl BookWindow {
                 tracing::info!(?addr, "菜单：打开推送窗口");
                 crate::window::push::open(&mut *cx, groups, addr, data_dir);
             }
+            I::SetKey => {
+                // 官方 Select 选密钥（留空=默认）
+                let (addr, cur) = self
+                    .state
+                    .groups()
+                    .get(a.group)
+                    .and_then(|g| g.hosts.get(a.host))
+                    .map(|h| (h.addr.clone(), h.identity.clone()))
+                    .unwrap_or_default();
+                let data_dir = self
+                    .state
+                    .path()
+                    .parent()
+                    .map(|p| p.to_path_buf())
+                    .unwrap_or_else(std::env::temp_dir);
+                let keys_path = data_dir.join("keys.json");
+                let keys: Vec<String> = match crate::infra::perm_io::PermFile::load(&keys_path) {
+                    Ok(f) => f.to_registry().keys().iter().map(|k| k.name.clone()).collect(),
+                    Err(e) => {
+                        tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json");
+                        Vec::new()
+                    }
+                };
+                if keys.is_empty() {
+                    tracing::warn!("还没有登记任何密钥，先去密钥设置里导入");
+                }
+                let weak = cx.entity().downgrade();
+                crate::window::book::key_pick::open(
+                    &mut *cx,
+                    keys,
+                    cur,
+                    addr,
+                    weak,
+                    a.group,
+                    a.host,
+                );
+            }
             I::RemoteControl | I::RemoteMonitor => {
                 // 会话属于 S4；这里只把"用哪把钥匙、什么意图"算出来并记日志，
                 // 真有 agent 之后直接照着连。
@@ -503,6 +541,7 @@ impl BookWindow {
                     "push" => I::Push,
                     "open" => I::RemoteControl,
                     "monitor" => I::RemoteMonitor,
+                    "key" => I::SetKey,
                     _ => I::Delete,
                 };
                 self.on_host_action(
@@ -637,6 +676,25 @@ impl BookWindow {
             })
             .collect();
         self.tree.sync(&visible, cx);
+    }
+
+    /// 设置某台主机的密钥名称（None = 用默认密钥）。
+    pub fn set_host_key(
+        &mut self,
+        group: usize,
+        host: usize,
+        key_name: Option<String>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(g) = self.state.groups_mut().get_mut(group) {
+            if let Some(h) = g.hosts.get_mut(host) {
+                h.identity = key_name.filter(|k| !k.trim().is_empty());
+                self.state.mark_dirty();
+                self.save_or_log();
+            }
+        }
+        self.sync_tree(cx);
+        cx.notify();
     }
 
     fn save_or_log(&mut self) {

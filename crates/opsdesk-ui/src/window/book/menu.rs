@@ -81,6 +81,7 @@
 //!         let act = match a.item {
 //!             I::RemoteControl => MenuAct::RemoteControl,
 //!             I::RemoteMonitor => MenuAct::RemoteMonitor,
+//!             I::SetKey => MenuAct::SetKey,
 //!             I::Push => MenuAct::Push,
 //!             I::Edit => MenuAct::Rename,   // 主机那项老代码里就叫 Rename（标签写「编辑」）
 //!             I::Delete => MenuAct::Delete,
@@ -203,6 +204,7 @@ pub enum HostMenuItem {
     RemoteControl,
     /// 远程监视
     RemoteMonitor,
+    SetKey,
     Push,
     Edit,
     Delete,
@@ -217,6 +219,7 @@ impl HostMenuItem {
         match self {
             HostMenuItem::RemoteControl => "远程控制",
             HostMenuItem::RemoteMonitor => "远程监视",
+            HostMenuItem::SetKey => "选择密钥…",
             HostMenuItem::Push => "推送",
             HostMenuItem::Edit => "编辑",
             HostMenuItem::Delete => "删除",
@@ -230,6 +233,7 @@ impl HostMenuItem {
         match self {
             HostMenuItem::RemoteControl => IconName::Monitor,
             HostMenuItem::RemoteMonitor => IconName::Minus,
+            HostMenuItem::SetKey => IconName::Key,
             HostMenuItem::Push => IconName::Upload,
             HostMenuItem::Edit => IconName::Pencil,
             HostMenuItem::Delete => IconName::Trash,
