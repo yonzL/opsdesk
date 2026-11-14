@@ -4,12 +4,14 @@
 //! 不做 I/O（落盘走 `state::book::BookState::save` → `infra::book_io`）。
 
 use gpui_component::ActiveTheme as _;
+use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, Context, IntoElement, MouseButton, Render, Window, WindowOptions, div, prelude::*,
 };
 
 pub mod edit;
+pub mod menu;
 
 use crate::state::book::BookState;
 
@@ -257,6 +259,7 @@ impl Render for BookWindow {
             if !open {
                 continue;
             }
+            let hosts_len = hosts.len();
             for (hi, name, addr, note) in hosts {
                 let is_sel = selected == Some((gi, hi));
                 let bg: gpui_kit::Hsla = if is_sel {
@@ -270,6 +273,8 @@ impl Render for BookWindow {
                 } else {
                     format!("{note}\n{addr}")
                 };
+                let hname = name.clone();
+                let total_in_group = hosts_len;
                 // 单行只显示主机名（决策 U2），其余信息走官方 tooltip
                 list = list.child(
                     div()
@@ -318,7 +323,17 @@ impl Render for BookWindow {
                                             .child(name),
                                     ),
                             ),
-                        ),
+                        )
+                        .context_menu(move |menu, _w, _cx| {
+                            menu::host_menu(
+                                menu,
+                                format!("主机：{hname}"),
+                                gi,
+                                hi,
+                                hi > 0,
+                                hi + 1 < total_in_group,
+                            )
+                        })
                 );
             }
         }
