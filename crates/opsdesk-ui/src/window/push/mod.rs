@@ -387,7 +387,7 @@ impl Render for PushWindow {
         let action_row = gpui_component::h_flex()
             .w_full()
             .gap_2()
-            .justify_end()
+            .flex_wrap()
             .child(
                 gpui_component::button::Button::new("pauseall")
                     .label("全暂停")
@@ -429,9 +429,9 @@ impl Render for PushWindow {
             .h(gpui_kit::px(24.0))
             .border_b_1()
             .border_color(cx.theme().border)
-            .child(div().w(gpui_kit::px(150.0)).flex_shrink_0().text_xs().child("主机"))
+            .child(div().w(gpui_kit::px(110.0)).flex_shrink_0().text_xs().child("主机"))
             .child(div().flex_1().min_w_0().text_xs().child("进度"))
-            .child(div().w(gpui_kit::px(220.0)).flex_shrink_0().text_xs().child("操作"));
+            .child(div().flex_shrink_0().text_xs().child("操作"));
 
         let mut table = gpui_component::v_flex().w_full().min_w_0().child(header);
         if rows.is_empty() {
@@ -458,7 +458,7 @@ impl Render for PushWindow {
                     .border_color(cx.theme().border)
                     .child(
                         div()
-                            .w(gpui_kit::px(150.0))
+                            .w(gpui_kit::px(110.0))
                             .flex_shrink_0()
                             .truncate()
                             .text_sm()
@@ -497,7 +497,7 @@ impl Render for PushWindow {
                     )
                     .child(
                         gpui_component::h_flex()
-                            .w(gpui_kit::px(220.0))
+                            .w(gpui_kit::px(190.0))
                             .flex_shrink_0()
                             .gap_1()
                             .child(
@@ -635,11 +635,14 @@ pub fn open(
     }
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
-        gpui_kit::size(gpui_kit::px(820.0), gpui_kit::px(560.0)),
+        gpui_kit::size(gpui_kit::px(1080.0), gpui_kit::px(700.0)),
         cx,
     ));
     let opts = WindowOptions {
         window_bounds: Some(bounds),
+        // 三列布局（主机/进度/操作）在窄窗口下会把右侧挤出可视区，
+        // 给一个最小尺寸，避免用户拖窄后看不到「操作」列。
+        window_min_size: Some(gpui_kit::size(gpui_kit::px(960.0), gpui_kit::px(560.0))),
         ..gpui_component::TitleBar::window_options()
     };
     let base = data_dir.join("push-targets");
