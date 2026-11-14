@@ -1,0 +1,20 @@
+[package]
+name = "opsdesk-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk 控制台（GUI + CLI）"
+
+[[bin]]
+name = "opsdesk-client"
+path = "src/main.rs"
+
+[features]
+default = []
+ui = ["opsdesk-ui/ui"]
+
+[dependencies]
+opsdesk-ui = { path = "../../crates/opsdesk-ui" }
+log.workspace = true
+env_logger.workspace = true
+anyhow.workspace = true

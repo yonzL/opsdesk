@@ -1,0 +1,18 @@
+[package]
+name = "opsdesk-ui"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk 控制台界面"
+
+[features]
+default = []
+# 界面开关：不开这个 feature 时不编译 gpui-kit（冷编约 4 分钟）
+ui = ["dep:gpui-kit", "dep:gpui-component"]
+
+[dependencies]
+gpui-kit = { workspace = true, optional = true }
+gpui-component = { workspace = true, optional = true }
+log.workspace = true
+anyhow.workspace = true
+serde_json.workspace = true
