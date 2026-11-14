@@ -6,5 +6,6 @@ pub mod book_io;
 pub mod config;
 pub mod file_dialog;
 pub mod hash;
+pub mod local_copy;
 pub mod preflight;
 pub mod push_log;

@@ -26,6 +26,10 @@ pub struct BookWindow {
     config: crate::infra::config::AppConfig,
     config_path: std::path::PathBuf,
     _tick: Option<gpui_kit::Task<()>>,
+    /// 主题偏好（开子窗口时传下去）
+    pref: crate::app::ThemePreference,
+    /// 待打开推送窗口的目标（菜单/钩子设置，ticker 里真正开）
+    pending_push: Option<String>,
 }
 
 impl BookWindow {
@@ -49,6 +53,8 @@ impl BookWindow {
             search,
             _search_sub,
             tree: tree::BookTree::new(window, cx),
+            pref: crate::app::ThemePreference::System,
+            pending_push: None,
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
             _tick: None,
