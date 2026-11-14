@@ -9,6 +9,8 @@ use gpui_kit::{
     App, Context, IntoElement, MouseButton, Render, Window, WindowOptions, div, prelude::*,
 };
 
+pub mod edit;
+
 use crate::state::book::BookState;
 
 pub struct BookWindow {
@@ -68,11 +70,11 @@ impl BookWindow {
         div()
             .id(id)
             .w_full()
-            .min_w_0()
             .h(gpui_kit::px(30.0))
             .px_2()
             .flex()
             .items_center()
+            .justify_between()
             .gap_2()
             .bg(theme_bg)
             .on_mouse_down(
@@ -86,32 +88,31 @@ impl BookWindow {
                 }),
             )
             .child(
-                gpui_component::Icon::new(if open {
-                    gpui_kit::assets::IconName::ChevronDown
-                } else {
-                    gpui_kit::assets::IconName::ChevronRight
-                })
-                .w(gpui_kit::px(14.0))
-                .h(gpui_kit::px(14.0))
-                .flex_shrink_0()
-                .text_color(muted),
-            )
-            .child(
-                div()
+                gpui_component::h_flex()
                     .flex_1()
                     .min_w_0()
-                    .truncate()
-                    .text_sm()
-                    .font_weight(gpui_kit::FontWeight::BOLD)
-                    .text_color(fg)
-                    .child(name.to_string()),
-            )
-            .child(
-                div()
-                    .flex_shrink_0()
-                    .text_xs()
-                    .text_color(muted)
-                    .child(hosts.to_string()),
+                    .gap_2()
+                    .child(
+                        gpui_component::Icon::new(if open {
+                            gpui_kit::assets::IconName::ChevronDown
+                        } else {
+                            gpui_kit::assets::IconName::ChevronRight
+                        })
+                        .w(gpui_kit::px(14.0))
+                        .h(gpui_kit::px(14.0))
+                        .flex_shrink_0()
+                        .text_color(muted),
+                    )
+                    .child(
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .truncate()
+                            .text_sm()
+                            .font_weight(gpui_kit::FontWeight::BOLD)
+                            .text_color(fg)
+                            .child(format!("{name}  ({hosts})")),
+                    ),
             )
     }
 }
