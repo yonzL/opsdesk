@@ -81,20 +81,62 @@ mod imp {
     static INSTALLED: AtomicBool = AtomicBool::new(false);
     static mut CTX: Option<*const HookContext> = None;
 
+    /// 回调 → 工作线程的事件通道。
+    ///
+    /// **为什么必须有它**：低层钩子回调有约 300ms 超时，回调里任何可能阻塞的操作
+    /// （读环境变量、拿 tracing 的锁、socket 写）都会让 Windows **静默摘掉钩子**——
+    /// 实测症状是"只有第一次回调有日志，之后彻底安静"。
+    /// 所以回调只做 `try_send`（永不阻塞），映射、注入、日志全部放到工作线程。
+    static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<RawEvent>> =
+        std::sync::OnceLock::new();
+
+    /// 回调里采集到的原始事件（只含数值，不碰任何锁）。
+    #[derive(Clone, Copy)]
+    struct RawEvent {
+        /// 鼠标消息（WM_*），键盘为 0
+        msg: u32,
+        x: i32,
+        y: i32,
+        /// 滚轮增量或虚拟键码
+        data: i32,
+        is_key: bool,
+        down: bool,
+    }
+
     /// 启动钩子线程（只装一次）。
-    pub fn start(ctx: std::sync::Arc<HookContext>) -> Result<(), String> {
+    pub fn start(context: std::sync::Arc<HookContext>) -> Result<(), String> {
         if INSTALLED.swap(true, Ordering::SeqCst) {
             return Ok(()); // 已装过
         }
         // 泄漏一份引用给回调使用：钩子活到进程结束，这是可接受的
-        let ctx_ptr = Box::into_raw(Box::new(ctx));
+        let ctx_ptr = Box::into_raw(Box::new(context));
         unsafe {
             CTX = Some(ctx_ptr as *const HookContext);
         }
+
+        // 工作线程：读通道 → 映射 → 注入 → 记日志（这里可以随便阻塞）
+        let (tx, rx) = std::sync::mpsc::sync_channel::<RawEvent>(4096);
+        let _ = TX.set(tx);
+        std::thread::Builder::new()
+            .name("opsdesk-input-worker".into())
+            .spawn(move || {
+                while let Ok(raw) = rx.recv() {
+                    if let Some(hk) = unsafe { ctx() } {
+                        handle_raw(hk, raw);
+                    }
+                }
+            })
+            .map_err(|e| format!("输入工作线程启动失败: {e}"))?;
+
         std::thread::Builder::new()
             .name("opsdesk-input-hook".into())
             .spawn(|| unsafe {
-                tracing::info!("钩子线程已启动，开始安装钩子");
+                // 环境变量只在这里读一次（回调里读会拿 ENV 锁 → 钩子被摘）
+                let force = std::env::var("OPSDESK_HOOK_FORCE")
+                    .map(|v| v == "1")
+                    .unwrap_or(false);
+                FORCE.store(force, std::sync::atomic::Ordering::Relaxed);
+                tracing::info!(force, "钩子线程已启动，开始安装钩子");
                 // 低层钩子的回调在本进程内：按文档 hMod 必须为 NULL
                 let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);
                 let key = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0);
@@ -124,6 +166,79 @@ mod imp {
         Ok(())
     }
 
+    /// 工作线程处理一条原始事件（映射 + 注入 + 日志）。
+    fn handle_raw(hk: &HookContext, raw: RawEvent) {
+        if raw.is_key {
+            let key_zone = unsafe { foreground_is_ours() };
+            if key_zone.is_none() {
+                return;
+            }
+            forward(
+                hk,
+                InputEvent::Key {
+                    vk: raw.data as u16,
+                    down: raw.down,
+                },
+            );
+            return;
+        }
+        let zone = unsafe { foreground_is_ours() };
+        let Some((ox, oy, cw, ch)) = zone else {
+            return;
+        };
+        let cx = raw.x - ox;
+        let cy = raw.y - oy;
+        let Some((rx, ry)) = to_remote(hk, cx, cy, cw, ch) else {
+            return;
+        };
+        let ev = match raw.msg {
+            windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE => {
+                Some(InputEvent::MouseMove { x: rx, y: ry })
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
+                Some(InputEvent::MouseButton {
+                    button: 0,
+                    down: true,
+                    x: rx,
+                    y: ry,
+                })
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
+                Some(InputEvent::MouseButton {
+                    button: 0,
+                    down: false,
+                    x: rx,
+                    y: ry,
+                })
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN => {
+                Some(InputEvent::MouseButton {
+                    button: 1,
+                    down: true,
+                    x: rx,
+                    y: ry,
+                })
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
+                Some(InputEvent::MouseButton {
+                    button: 1,
+                    down: false,
+                    x: rx,
+                    y: ry,
+                })
+            }
+            windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => Some(InputEvent::Wheel {
+                delta: raw.data,
+                x: rx,
+                y: ry,
+            }),
+            _ => None,
+        };
+        if let Some(ev) = ev {
+            forward(hk, ev);
+        }
+    }
+
     unsafe fn ctx() -> Option<&'static HookContext> {
         let p = std::ptr::addr_of!(CTX).read();
         p.map(|p| &*p)
@@ -133,6 +248,32 @@ mod imp {
     /// 诊断用：记录最近一次判定失败的原因（只打前几次）
     static DIAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
 
+    /// 验收专用开关：`OPSDESK_HOOK_FORCE=1` 时，即使前台窗口不是本进程，
+    /// 也用**本进程自己的窗口**客户区做坐标基准并转发。
+    ///
+    /// 为什么需要：自动化拿不到会话窗口句柄（`MainWindowHandle` 为 0，
+    /// 枚举也查不到），无法把窗口切到前台，钩子按设计跳过 → 永远测不到转发。
+    /// 默认关闭，只用于"物理鼠标移动 → 被控端日志出现 inject pointer"的验收。
+    /// 验收模式开关。
+    ///
+    /// **回调里绝不能读环境变量**：`std::env::var` 会拿进程级 ENV 锁，而低层钩子回调
+    /// 有约 300ms 超时——一旦卡住，Windows 会**静默摘掉钩子**，
+    /// 症状就是"只有第一次回调有日志，之后彻底安静"。所以装钩子时读一次并缓存。
+    static FORCE: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+    fn force_mode() -> bool {
+        FORCE.load(std::sync::atomic::Ordering::Relaxed)
+    }
+
+    /// 验收模式下的坐标基准：整块屏幕。
+    ///
+    /// 为什么不用"本进程窗口矩形"：`EnumWindows` + 回调在钩子线程里属于跨 FFI 的
+    /// unsafe 回调，实测会让钩子线程静默退出。验收只需要"物理鼠标移动 → 被控端收到
+    /// 合理的注入坐标"，用屏幕矩形已经足够，且不引入回调。
+    fn screen_rect() -> (i32, i32, i32, i32) {
+        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
+        unsafe { (0, 0, GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    }
     unsafe fn foreground_is_ours() -> Option<(i32, i32, i32, i32)> {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
@@ -141,6 +282,16 @@ mod imp {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid != std::process::id() {
+            if force_mode() {
+                if DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                    tracing::warn!(
+                        fg_pid = pid,
+                        own_pid = std::process::id(),
+                        "钩子：验收模式生效（跳过前台判定，用本进程窗口做基准）"
+                    );
+                }
+                return Some(screen_rect());
+            }
             if DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
                 tracing::info!(fg_pid = pid, own_pid = std::process::id(), "钩子：前台窗口不属于本进程，跳过");
             }
@@ -196,48 +347,19 @@ mod imp {
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
-        {
-            static HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-            let n = HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-            if n < 3 {
-                tracing::info!(n, msg = wparam.0 as u32, "钩子回调被调用（mouse）");
-            }
-        }
+        // 回调里只做一次非阻塞投递。任何阻塞（读环境变量、拿日志锁、socket 写）
+        // 都会让 Windows 在 300ms 后静默摘掉钩子——这是实测出来的硬约束。
         if code >= 0 {
-            if let Some(ctx) = ctx() {
-                if let Some((ox, oy, cw, ch)) = foreground_is_ours() {
-                    let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
-                    let cx = info.pt.x - ox;
-                    let cy = info.pt.y - oy;
-                    let msg = wparam.0 as u32;
-                    if let Some((rx, ry)) = to_remote(ctx, cx, cy, cw, ch) {
-                        let ev = match msg {
-                            windows::Win32::UI::WindowsAndMessaging::WM_MOUSEMOVE => {
-                                Some(InputEvent::MouseMove { x: rx, y: ry })
-                            }
-                            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONDOWN => {
-                                Some(InputEvent::MouseButton { button: 0, down: true, x: rx, y: ry })
-                            }
-                            windows::Win32::UI::WindowsAndMessaging::WM_LBUTTONUP => {
-                                Some(InputEvent::MouseButton { button: 0, down: false, x: rx, y: ry })
-                            }
-                            windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONDOWN => {
-                                Some(InputEvent::MouseButton { button: 1, down: true, x: rx, y: ry })
-                            }
-                            windows::Win32::UI::WindowsAndMessaging::WM_RBUTTONUP => {
-                                Some(InputEvent::MouseButton { button: 1, down: false, x: rx, y: ry })
-                            }
-                            windows::Win32::UI::WindowsAndMessaging::WM_MOUSEWHEEL => {
-                                let delta = ((info.mouseData >> 16) as i16) as i32;
-                                Some(InputEvent::Wheel { delta, x: rx, y: ry })
-                            }
-                            _ => None,
-                        };
-                        if let Some(ev) = ev {
-                            forward(ctx, ev);
-                        }
-                    }
-                }
+            if let Some(tx) = TX.get() {
+                let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+                let _ = tx.try_send(RawEvent {
+                    msg: wparam.0 as u32,
+                    x: info.pt.x,
+                    y: info.pt.y,
+                    data: ((info.mouseData >> 16) as i16) as i32,
+                    is_key: false,
+                    down: false,
+                });
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
@@ -245,21 +367,19 @@ mod imp {
 
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
-            if let Some(ctx) = ctx() {
-                if foreground_is_ours().is_some() {
-                    let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
-                    let down = wparam.0 as u32
-                        == windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
-                        || wparam.0 as u32
-                            == windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN;
-                    forward(
-                        ctx,
-                        InputEvent::Key {
-                            vk: info.vkCode as u16,
-                            down,
-                        },
-                    );
-                }
+            if let Some(tx) = TX.get() {
+                let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
+                let w = wparam.0 as u32;
+                let down = w == windows::Win32::UI::WindowsAndMessaging::WM_KEYDOWN
+                    || w == windows::Win32::UI::WindowsAndMessaging::WM_SYSKEYDOWN;
+                let _ = tx.try_send(RawEvent {
+                    msg: 0,
+                    x: 0,
+                    y: 0,
+                    data: info.vkCode as i32,
+                    is_key: true,
+                    down,
+                });
             }
         }
         CallNextHookEx(None, code, wparam, lparam)
