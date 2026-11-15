@@ -90,6 +90,9 @@ mod imp {
     static TX: std::sync::OnceLock<std::sync::mpsc::SyncSender<RawEvent>> =
         std::sync::OnceLock::new();
 
+    /// 回调被调用次数（原子自增，无锁）：把"钩子是否触发"与"worker 是否收到"分开看。
+    static HOOK_HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     /// 回调里采集到的原始事件（只含数值，不碰任何锁）。
     #[derive(Clone, Copy)]
     struct RawEvent {
@@ -120,7 +123,18 @@ mod imp {
         std::thread::Builder::new()
             .name("opsdesk-input-worker".into())
             .spawn(move || {
+                let mut seen = 0u32;
                 while let Ok(raw) = rx.recv() {
+                    seen += 1;
+                    if seen <= 5 {
+                        tracing::info!(
+                            seen,
+                            is_key = raw.is_key,
+                            msg = raw.msg,
+                            hook_hits = HOOK_HITS.load(std::sync::atomic::Ordering::Relaxed),
+                            "worker：收到钩子事件"
+                        );
+                    }
                     if let Some(hk) = unsafe { ctx() } {
                         handle_raw(hk, raw);
                     }
