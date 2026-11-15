@@ -109,6 +109,12 @@ pub struct SessionWindow {
     hook_layout: std::sync::Arc<std::sync::Mutex<Option<crate::infra::input_hook::FrameLayout>>>,
     /// 低层钩子是否已启动
     hook_started: bool,
+    /// 输入专用连接：与取帧走**不同 socket**。
+    /// 共用一个 socket 时，UI 每 250ms 的阻塞取帧会和输入事件串帧。
+    input_conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
+    /// 目标地址与私钥（给输入连接用）
+    addr: String,
+    key_path: std::path::PathBuf,
     status: String,
 }
 
@@ -142,6 +148,9 @@ impl SessionWindow {
             sent_events: 0,
             hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
+            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            addr: target.clone(),
+            key_path: key_path.clone(),
             status: "正在连接…".into(),
         };
         let sel = me.monitor_selector();
@@ -292,8 +301,29 @@ impl SessionWindow {
             return;
         }
         self.hook_started = true;
+        // 输入走单独一条连接：和取帧共用 socket 会让请求/响应串帧。
+        // 服务端现在按连接并发处理，第二条连接不会被画面会话挡住。
+        let slot = self.input_conn.clone();
+        let addr = self.addr.clone();
+        let key_path = self.key_path.clone();
+        std::thread::Builder::new()
+            .name("opsdesk-input-conn".into())
+            .spawn(move || {
+                tracing::info!(%addr, "会话：正在建立输入连接");
+                match crate::infra::client::WireClient::connect(&addr, &key_path) {
+                    Ok(c) => {
+                        tracing::info!("会话：输入连接已建立（独立 socket）");
+                        if let Ok(mut g) = slot.lock() {
+                            *g = Some(c);
+                        }
+                    }
+                    Err(e) => tracing::error!(error = %e, "输入连接建立失败"),
+                }
+            })
+            .ok();
+
         let ctx = std::sync::Arc::new(crate::infra::input_hook::HookContext {
-            conn: self.conn.clone(),
+            conn: self.input_conn.clone(),
             layout: self.hook_layout.clone(),
         });
         match crate::infra::input_hook::start(ctx) {
@@ -777,6 +807,9 @@ mod tests {
             sent_events: 0,
             hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
+            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            addr: String::new(),
+            key_path: std::path::PathBuf::new(),
             status: String::new(),
         };
         assert_eq!(w.monitors, Monitors::All);
@@ -805,6 +838,9 @@ mod tests {
             sent_events: 0,
             hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
+            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+            addr: String::new(),
+            key_path: std::path::PathBuf::new(),
             status: String::new(),
         };
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");

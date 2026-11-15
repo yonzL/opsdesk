@@ -527,17 +527,32 @@ pub fn serve_loop(
     let addr = listener.local_addr()?;
     let cfg = Arc::new(cfg);
     let handle = std::thread::spawn(move || {
-        let mut reports = Vec::new();
+        // **每条连接一个线程**：会话同时会有"取帧"和"输入"两条连接，
+        // 串行 handle_connection 会让第二条永远等不到处理（实测症状：
+        // 输入连接建立不起来，钩子转发静默失效）。
+        let reports = std::sync::Arc::new(std::sync::Mutex::new(Vec::new()));
         let limit = max_connections.unwrap_or(usize::MAX);
+        let mut spawned = Vec::new();
         for _ in 0..limit {
             let Ok((stream, _peer)) = listener.accept() else {
                 break;
             };
-            if let Ok(r) = handle_connection(stream, &cfg) {
-                reports.push(r);
-            }
+            let cfg = cfg.clone();
+            let reports = reports.clone();
+            spawned.push(std::thread::spawn(move || {
+                if let Ok(r) = handle_connection(stream, &cfg) {
+                    if let Ok(mut g) = reports.lock() {
+                        g.push(r);
+                    }
+                }
+            }));
         }
-        reports
+        for t in spawned {
+            let _ = t.join();
+        }
+        std::sync::Arc::try_unwrap(reports)
+            .map(|m| m.into_inner().unwrap_or_default())
+            .unwrap_or_default()
     });
     Ok((addr.port(), handle))
 }
