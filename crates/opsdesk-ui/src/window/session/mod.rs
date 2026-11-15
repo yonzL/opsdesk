@@ -528,6 +528,21 @@ impl SessionWindow {
                         != (self.frame_rect_seen.0, self.frame_rect_seen.1)
                 })
                 .unwrap_or(false);
+            // 每 40 帧看一次钩子统计：定位"为什么不转发"（回调里不能写日志，只能这样看）
+            if self.frame_sync_tick % 40 == 0 {
+                let st = crate::infra::input_hook::take_stats();
+                if st.calls > 0 || st.sent > 0 {
+                    tracing::info!(
+                        calls = st.calls,
+                        sent = st.sent,
+                        no_remote = st.no_remote,
+                        no_frame = st.no_frame,
+                        fg_rejected = st.fg_rejected,
+                        geom_rejected = st.geom_rejected,
+                        "钩子统计（40 帧窗口）"
+                    );
+                }
+            }
             if origin_changed || self.frame_sync_tick % 40 == 0 {
                 if let (Some((ox, oy, _cw, _ch)), Some(rect)) =
                     (our_window_rect_on_screen(), rect_now)

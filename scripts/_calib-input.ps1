@@ -71,7 +71,9 @@ $rh = if ($resLine) { [int]$resLine.Matches[0].Groups[2].Value } else { 1600 }
 
 # ── 记录"当前日志行数"（不删日志：tracing 的文件句柄被删除后就不再写入了）。
 # 之后只看新增行，就一定是本次产生的。
-$logFile = Get-ChildItem $LogDir -Filter 'opsdesk-client*.log*' -ErrorAction SilentlyContinue |
+# 日志文件形如 opsdesk-client.log.2026-11-15（带日期后缀），取最新那个
+$logFile = Get-ChildItem $LogDir -ErrorAction SilentlyContinue |
+    Where-Object { $_.Name -like 'opsdesk-client.log*' } |
     Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $logFile) { Fail "找不到 opsdesk-client 日志文件" }
 $n0 = @(Get-Content $logFile.FullName -Encoding UTF8).Count
@@ -105,13 +107,22 @@ $expectY = [int][Math]::Round((($py - $offY) / $scale))
 "理论注入坐标: $expectX, $expectY （scale=$([Math]::Round($scale,4))）"
 
 # ── 实测：本次第一条 inject
-$all = @(Get-Content $logFile.FullName -Encoding UTF8)
-$newLines = if ($all.Count -gt $n0) { $all[$n0..($all.Count - 1)] } else { @() }
-$hit = $newLines | Where-Object { $_ -match 'x=(-?\d+) y=(-?\d+)' -and $_ -match 'inject pointer' } | Select-Object -First 1
-$line = if ($hit) { [regex]::Match($hit, 'inject pointer.*kind="move" x=(-?\d+) y=(-?\d+)') } else { $null }
-if (-not $line) { Fail "没有 inject 日志：钩子未转发（确认 OPSDESK_HOOK_FORCE=1）" }
-$actualX = [int]$line.Matches[0].Groups[1].Value
-$actualY = [int]$line.Matches[0].Groups[2].Value
+# 日志是 non_blocking 写入，有缓冲：轮询最多 10 秒等它落盘
+$line = $null
+for ($try = 0; $try -lt 10; $try++) {
+    $all = @(Get-Content $logFile.FullName -Encoding UTF8)
+    $newLines = if ($all.Count -gt $n0) { $all[$n0..($all.Count - 1)] } else { @() }
+    $hit = $newLines | Where-Object { $_ -match 'inject pointer' -and $_ -match 'x=(-?\d+) y=(-?\d+)' } | Select-Object -First 1
+    if ($hit) {
+        $line = [regex]::Match($hit, 'inject pointer.*kind="move" x=(-?\d+) y=(-?\d+)')
+        Write-Host "第 $($try + 1) 次轮询命中，本次新增行 $($newLines.Count)"
+        break
+    }
+    Start-Sleep -Milliseconds 1000
+}
+if (-not $line -or -not $line.Success) { Fail "没有 inject 日志：钩子未转发（确认 OPSDESK_HOOK_FORCE=1）" }
+$actualX = [int]$line.Groups[1].Value
+$actualY = [int]$line.Groups[2].Value
 $dx = [Math]::Abs($actualX - $expectX)
 $dy = [Math]::Abs($actualY - $expectY)
 "实测注入坐标: $actualX, $actualY"

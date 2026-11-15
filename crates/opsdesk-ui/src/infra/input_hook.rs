@@ -58,6 +58,39 @@ mod imp {
     }
 
     static STATE: OnceLock<State> = OnceLock::new();
+
+    /// map_point 的分类计数：回调里只自增，session 侧定期读取打印。
+    /// 这样既能定位"为什么不转发"，又不会在回调里写日志（会摘钩子）。
+    pub struct HookStats {
+        pub calls: u32,
+        pub no_state: u32,
+        pub no_remote: u32,
+        pub no_frame: u32,
+        pub fg_rejected: u32,
+        pub geom_rejected: u32,
+        pub sent: u32,
+    }
+
+    static C_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static C_NO_REMOTE: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static C_NO_FRAME: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static C_FG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static C_GEOM: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+    static C_SENT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
+    /// 读取并清零计数（session 定期调用）。
+    pub fn take_stats() -> HookStats {
+        let f = |a: &std::sync::atomic::AtomicU32| a.swap(0, Ordering::Relaxed);
+        HookStats {
+            calls: f(&C_CALLS),
+            no_state: 0,
+            no_remote: f(&C_NO_REMOTE),
+            no_frame: f(&C_NO_FRAME),
+            fg_rejected: f(&C_FG),
+            geom_rejected: f(&C_GEOM),
+            sent: f(&C_SENT),
+        }
+    }
     /// 验收开关：`OPSDESK_HOOK_FORCE=1` 时跳过前台判定。**启动时读一次，回调里只读原子量。**
     static FORCE: AtomicBool = AtomicBool::new(false);
 
@@ -91,12 +124,14 @@ mod imp {
 
     /// 屏幕坐标 → 远端坐标（前台窗口矩形等比映射，与 LDesk 同口径）。
     unsafe fn map_point(x: i32, y: i32) -> Option<(i32, i32)> {
+        C_CALLS.fetch_add(1, Ordering::Relaxed);
         let s = state()?;
         let (rw, rh) = (
             s.remote_w.load(Ordering::Relaxed),
             s.remote_h.load(Ordering::Relaxed),
         );
         if rw <= 0 || rh <= 0 {
+            C_NO_REMOTE.fetch_add(1, Ordering::Relaxed);
             return None;
         }
         // 基准：**自己的画面区矩形**（会话窗口每帧更新）
@@ -107,6 +142,7 @@ mod imp {
             s.frame_h.load(Ordering::Relaxed),
         );
         if fw <= 0 || fh <= 0 {
+            C_NO_FRAME.fetch_add(1, Ordering::Relaxed);
             return None; // 还没测到画面区
         }
         // 前台判定：不在本进程窗口上时不转发（避免把本机操作灌到远端）；
@@ -119,17 +155,24 @@ mod imp {
             let mut pid = 0u32;
             GetWindowThreadProcessId(hwnd, Some(&mut pid));
             if pid != s.pid {
+                C_FG.fetch_add(1, Ordering::Relaxed);
                 return None;
             }
         }
         // 屏幕坐标 → 画面区内坐标 → 与 gpui 事件共用同一套换算
-        super::super::geom::map_frame_point(
+        let mapped = super::super::geom::map_frame_point(
             (x - fx) as f32,
             (y - fy) as f32,
             fw as f32,
             fh as f32,
             (rw as u32, rh as u32),
-        )
+        );
+        if mapped.is_none() {
+            C_GEOM.fetch_add(1, Ordering::Relaxed);
+        } else {
+            C_SENT.fetch_add(1, Ordering::Relaxed);
+        }
+        mapped
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -253,6 +296,8 @@ mod imp {
 }
 
 pub use imp::{install, set_frame_rect, set_remote_size};
+#[cfg(windows)]
+pub use imp::{take_stats, HookStats};
 
 #[cfg(test)]
 mod tests {

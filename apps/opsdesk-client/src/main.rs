@@ -581,7 +581,10 @@ fn init_logging() -> tracing_appender::non_blocking::WorkerGuard {
     let dir = exe_dir().join("logs");
     let _ = std::fs::create_dir_all(&dir);
 
-    // 按天切分：tracing-appender 会在跨天时换文件，文件名带日期前缀
+    // 按天切分：tracing-appender 会在跨天时换文件，文件名带日期前缀。
+    // 已知限制：agent 与控制器是同一个 exe，两个进程写**同一个**日志文件时行会互相覆盖
+    // （tracing-appender 不跨进程安全）。带 PID 的文件名试验过，但会让写入变成 0 字节，
+    // 所以保持固定名；验收时只起一个写日志的进程即可（见 docs/34 坑清单第 14 条）。
     let appender = tracing_appender::rolling::daily(&dir, "opsdesk-client.log");
     let (writer, guard) = tracing_appender::non_blocking(appender);
 
