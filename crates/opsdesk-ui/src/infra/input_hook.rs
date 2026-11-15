@@ -26,6 +26,40 @@ pub struct FrameLayout {
     pub inset: f32,
 }
 
+/// 客户区坐标 → 远端像素（纯函数，便于单测）。
+///
+/// 规则与 `ObjectFit::Contain` 一致：先按可用区域等比缩放，再居中；
+/// 落在留白或 HUD 区域内的点返回 `None`（不转发，避免误点）。
+pub fn map_client_to_remote(
+    layout: &FrameLayout,
+    cx: i32,
+    cy: i32,
+    client_w: i32,
+    client_h: i32,
+) -> Option<(i32, i32)> {
+    let (rw, rh) = layout.remote;
+    if rw == 0 || rh == 0 {
+        return None;
+    }
+    let avail_w = client_w as f32 - layout.inset * 2.0;
+    let avail_h = client_h as f32 - layout.top - layout.inset;
+    if avail_w <= 4.0 || avail_h <= 4.0 {
+        return None;
+    }
+    let scale = (avail_w / rw as f32).min(avail_h / rh as f32);
+    let draw_w = rw as f32 * scale;
+    let draw_h = rh as f32 * scale;
+    let off_x = layout.inset + (avail_w - draw_w) / 2.0;
+    let off_y = layout.top + (avail_h - draw_h) / 2.0;
+    let lx = cx as f32 - off_x;
+    let ly = cy as f32 - off_y;
+    if lx < 0.0 || ly < 0.0 || lx > draw_w || ly > draw_h {
+        return None;
+    }
+    let rx = (lx / scale).clamp(0.0, rw as f32 - 1.0) as i32;
+    let ry = (ly / scale).clamp(0.0, rh as f32 - 1.0) as i32;
+    Some((rx, ry))
+}
 /// 共享上下文：钩子线程直接用它把事件发出去，避免再做一路 channel。
 pub struct HookContext {
     pub conn: Arc<Mutex<Option<WireClient>>>,
@@ -60,13 +94,22 @@ mod imp {
         std::thread::Builder::new()
             .name("opsdesk-input-hook".into())
             .spawn(|| unsafe {
+                tracing::info!("钩子线程已启动，开始安装钩子");
                 // 低层钩子的回调在本进程内：按文档 hMod 必须为 NULL
                 let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);
                 let key = SetWindowsHookExW(WH_KEYBOARD_LL, Some(keyboard_proc), None, 0);
                 match (&mouse, &key) {
-                    (Ok(_), Ok(_)) => tracing::info!("input hooks installed: mouse=true keyboard=true"),
-                    _ => {
-                        tracing::error!("input hooks 安装失败");
+                    (Ok(m), Ok(k)) => tracing::info!(
+                        mouse = ?m.0,
+                        keyboard = ?k.0,
+                        "input hooks installed: mouse=true keyboard=true"
+                    ),
+                    (Err(e), _) => {
+                        tracing::error!(error = %e, "鼠标钩子安装失败");
+                        return;
+                    }
+                    (_, Err(e)) => {
+                        tracing::error!(error = %e, "键盘钩子安装失败");
                         return;
                     }
                 }
@@ -87,6 +130,9 @@ mod imp {
     }
 
     /// 前台窗口是否属于本进程？不是就不转发（否则会污染本机操作）。
+    /// 诊断用：记录最近一次判定失败的原因（只打前几次）
+    static DIAG: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+
     unsafe fn foreground_is_ours() -> Option<(i32, i32, i32, i32)> {
         let hwnd = GetForegroundWindow();
         if hwnd.is_invalid() {
@@ -95,6 +141,9 @@ mod imp {
         let mut pid = 0u32;
         GetWindowThreadProcessId(hwnd, Some(&mut pid));
         if pid != std::process::id() {
+            if DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                tracing::info!(fg_pid = pid, own_pid = std::process::id(), "钩子：前台窗口不属于本进程，跳过");
+            }
             return None;
         }
         // 客户区尺寸与屏幕原点
@@ -117,29 +166,16 @@ mod imp {
     ///
     /// 布局参数由会话窗口在拿到第一帧后写入；没有就按经验值兜底。
     fn to_remote(ctx: &HookContext, cx: i32, cy: i32, cw: i32, ch: i32) -> Option<(i32, i32)> {
-        let layout = ctx.layout.lock().ok().and_then(|l| *l)?;
-        let (rw, rh) = layout.remote;
-        if rw == 0 || rh == 0 {
-            return None;
-        }
-        let avail_w = (cw as f32) - layout.inset * 2.0;
-        let avail_h = (ch as f32) - layout.top - layout.inset;
-        if avail_w <= 4.0 || avail_h <= 4.0 {
-            return None;
-        }
-        let scale = (avail_w / rw as f32).min(avail_h / rh as f32);
-        let draw_w = rw as f32 * scale;
-        let draw_h = rh as f32 * scale;
-        let off_x = layout.inset + (avail_w - draw_w) / 2.0;
-        let off_y = layout.top + (avail_h - draw_h) / 2.0;
-        let lx = cx as f32 - off_x;
-        let ly = cy as f32 - off_y;
-        if lx < 0.0 || ly < 0.0 || lx > draw_w || ly > draw_h {
-            return None; // 落在 letterbox 或 HUD 上
-        }
-        let rx = (lx / scale).clamp(0.0, rw as f32 - 1.0) as i32;
-        let ry = (ly / scale).clamp(0.0, rh as f32 - 1.0) as i32;
-        Some((rx, ry))
+        let layout = match ctx.layout.lock().ok().and_then(|l| *l) {
+            Some(l) => l,
+            None => {
+                if DIAG.fetch_add(1, std::sync::atomic::Ordering::Relaxed) < 3 {
+                    tracing::warn!("钩子：还没有画面布局（帧未到达），跳过映射");
+                }
+                return None;
+            }
+        };
+        super::map_client_to_remote(&layout, cx, cy, cw, ch)
     }
 
     fn forward(ctx: &HookContext, ev: InputEvent) {
@@ -160,6 +196,13 @@ mod imp {
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
+        {
+            static HITS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+            let n = HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+            if n < 3 {
+                tracing::info!(n, msg = wparam.0 as u32, "钩子回调被调用（mouse）");
+            }
+        }
         if code >= 0 {
             if let Some(ctx) = ctx() {
                 if let Some((ox, oy, cw, ch)) = foreground_is_ours() {
@@ -236,6 +279,47 @@ pub use imp::start;
 #[cfg(test)]
 mod tests {
     use super::*;
+    fn layout() -> FrameLayout {
+        FrameLayout {
+            remote: (2560, 1600),
+            top: 96.0,
+            inset: 12.0,
+        }
+    }
+
+    #[test]
+    fn center_of_client_maps_to_center_of_remote() {
+        let l = layout();
+        let (rx, ry) = map_client_to_remote(&l, 600, 124 + 735 / 2, 1200, 900).expect("应能映射");
+        assert!((rx - 1280).abs() <= 12, "水平应落在中点附近，实际 {rx}");
+        assert!((ry - 800).abs() <= 12, "垂直应落在中点附近，实际 {ry}");
+    }
+
+    #[test]
+    fn hud_area_is_rejected() {
+        assert_eq!(map_client_to_remote(&layout(), 600, 10, 1200, 900), None);
+    }
+
+    #[test]
+    fn letterbox_side_is_rejected() {
+        assert_eq!(map_client_to_remote(&layout(), 12, 400, 4000, 900), None);
+    }
+
+    #[test]
+    fn zero_remote_size_is_rejected() {
+        let bad = FrameLayout {
+            remote: (0, 0),
+            top: 96.0,
+            inset: 12.0,
+        };
+        assert_eq!(map_client_to_remote(&bad, 100, 100, 1200, 900), None);
+    }
+
+    #[test]
+    fn tiny_client_area_is_rejected() {
+        assert_eq!(map_client_to_remote(&layout(), 10, 10, 100, 100), None);
+    }
+
 
     #[test]
     fn layout_none_means_no_mapping() {
