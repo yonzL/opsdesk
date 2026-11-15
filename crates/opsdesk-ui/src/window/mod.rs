@@ -5,4 +5,5 @@ pub mod book;
 pub mod perm;
 pub mod push;
 pub mod session;
+pub mod settings;
 pub mod transfer;

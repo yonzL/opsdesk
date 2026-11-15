@@ -16,6 +16,7 @@ pub mod keys;
 pub mod local_copy;
 pub mod logfile;
 pub mod screen;
+pub mod theme;
 pub mod wire;
 pub mod perm_io;
 pub mod preflight;

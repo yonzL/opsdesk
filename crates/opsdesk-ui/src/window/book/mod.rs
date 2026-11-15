@@ -4,6 +4,7 @@
 //! 不做 I/O（落盘走 `state::book::BookState::save` → `infra::book_io`）。
 
 use gpui_component::ActiveTheme as _;
+use gpui_component::button::ButtonVariants as _;
 use gpui_component::menu::ContextMenuExt as _;
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
@@ -643,6 +644,12 @@ impl BookWindow {
         let parts: Vec<&str> = spec.split(':').collect();
         let idx = |i: usize| parts.get(i).and_then(|s| s.parse::<usize>().ok()).unwrap_or(0);
         match parts.first().copied().unwrap_or("") {
+            "settings" => {
+                let cfg_path =
+                    crate::infra::config::AppConfig::path_beside(self.state.path());
+                crate::window::settings::open(&mut *cx, cfg_path);
+                return;
+            }
             "host" => {
                 use menu::HostMenuItem as I;
                 let item = match parts.get(3).copied().unwrap_or("") {
@@ -1008,6 +1015,17 @@ impl Render for BookWindow {
                                     .collect();
                                 crate::window::perm::open(&mut *cx, reg, keys_path, used_names);
                             })),
+                    )
+                    .child(
+                        gpui_component::button::Button::new("settings")
+                            .label("设置")
+                            .ghost()
+                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                let cfg_path = crate::infra::config::AppConfig::path_beside(
+                                    this.state.path(),
+                                );
+                                crate::window::settings::open(&mut *cx, cfg_path);
+                            })),
                     ),
             )
             .child(list_area)
@@ -1026,6 +1044,8 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
 
             let cfg_path = crate::infra::config::AppConfig::path_beside(&book_path_cfg);
             let cfg = crate::infra::config::AppConfig::load(&cfg_path);
+            // 设置窗口通过全局 Prefs 读写偏好（官方 Settings 组件的要求）
+            crate::state::prefs::init(cx, &cfg, cfg_path.clone());
             let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
                 None,
                 gpui_kit::size(
