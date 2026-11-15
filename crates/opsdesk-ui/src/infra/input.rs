@@ -166,6 +166,23 @@ pub fn send_cad() -> Result<(), String> {
 }
 pub use imp::inject;
 
+/// 干跑开关：只记录、不真正注入。
+///
+/// 用途：本机回环验证精度时，注入会移动本机光标 → 钩子又把新位置捕获再注入（反馈环），
+/// 光标会自己漂走，根本量不出误差。打开干跑就没有反馈，日志里的坐标就是换算结果。
+/// 生产与被测端正常运行时**不要**开。
+static DRY_RUN: std::sync::atomic::AtomicBool = std::sync::atomic::AtomicBool::new(false);
+
+/// 设置干跑模式（启动时调一次）。
+pub fn set_dry_run(on: bool) {
+    DRY_RUN.store(on, std::sync::atomic::Ordering::Relaxed);
+}
+
+/// 当前是否干跑。
+pub fn dry_run() -> bool {
+    DRY_RUN.load(std::sync::atomic::Ordering::Relaxed)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

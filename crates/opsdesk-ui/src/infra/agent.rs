@@ -225,7 +225,9 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                         "inject key (fire)"
                     ),
                 }
-                if let Err(e) = crate::infra::input::inject(&ev) {
+                if crate::infra::input::dry_run() {
+                    // 干跑：只记录坐标，不动光标（回环测精度时用，避免反馈环）
+                } else if let Err(e) = crate::infra::input::inject(&ev) {
                     tracing::warn!(error = %e, "注入失败(fire)");
                 }
             }

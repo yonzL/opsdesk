@@ -111,6 +111,10 @@ pub struct SessionWindow {
     frame_sync_tick: u32,
     /// 上次同步的画面区屏幕矩形 (x, y, w, h)
     frame_rect_seen: (i32, i32, i32, i32),
+    /// 窗口 DPI 缩放（逻辑像素 → 物理像素）
+    scale_factor: f32,
+    /// 布局自检日志只打一次
+    logged_layout: bool,
     /// 输入专用连接：与取帧走**不同 socket**。
     /// 共用一个 socket 时，UI 每 250ms 的阻塞取帧会和输入事件串帧。
     input_conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
@@ -204,6 +208,8 @@ impl SessionWindow {
             hook_started: false,
             frame_sync_tick: 0,
             frame_rect_seen: (0, 0, 0, 0),
+            scale_factor: 1.0,
+            logged_layout: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: target.clone(),
             key_path: key_path.clone(),
@@ -597,7 +603,25 @@ impl SessionWindow {
 }
 
 impl Render for SessionWindow {
-    fn render(&mut self, _w: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+    fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        // gpui 的坐标是**逻辑像素**，低层钩子拿到的是**物理像素**，换算必须带这个比例
+        self.scale_factor = window.scale_factor();
+        // 布局自检（只打一次）：viewport 与 canvas 记录的矩形放一起，用于核对坐标系
+        if !self.logged_layout {
+            self.logged_layout = true;
+            let vp = window.viewport_size();
+            let b = self.image_bounds.get();
+            tracing::info!(
+                vw = vp.width.as_f32(),
+                vh = vp.height.as_f32(),
+                scale = self.scale_factor,
+                bounds_x = b.map(|r| r.origin.x.as_f32()),
+                bounds_y = b.map(|r| r.origin.y.as_f32()),
+                bounds_w = b.map(|r| r.size.width.as_f32()),
+                bounds_h = b.map(|r| r.size.height.as_f32()),
+                "会话：布局自检（viewport 逻辑像素 vs canvas bounds）"
+            );
+        }
         let faint = cx.theme().muted_foreground;
         let key_label = if self.key_name.is_empty() {
             "（默认密钥）".to_string()
@@ -967,6 +991,8 @@ mod tests {
             hook_started: false,
             frame_sync_tick: 0,
             frame_rect_seen: (0, 0, 0, 0),
+            scale_factor: 1.0,
+            logged_layout: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
             key_path: std::path::PathBuf::new(),
@@ -999,6 +1025,8 @@ mod tests {
             hook_started: false,
             frame_sync_tick: 0,
             frame_rect_seen: (0, 0, 0, 0),
+            scale_factor: 1.0,
+            logged_layout: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
             key_path: std::path::PathBuf::new(),

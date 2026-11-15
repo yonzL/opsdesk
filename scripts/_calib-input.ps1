@@ -1,19 +1,23 @@
-# 键鼠回传精度校准：把光标放到会话窗口画面区内的一个已知点，
-# 读被控端注入日志，与 map_client_to_remote 的理论值比对。
-# 用法: powershell -File scripts\_calib-input.ps1
+# 键鼠注入精度校准（自动断言版）
+#
+# 关键前提：本机回环测试时，**注入会移动本机光标，钩子又把新位置捕获再注入**（反馈环）。
+# 所以不能取"最后一条"注入，必须：
+#   1. 先清空日志；2. 放点；3. 只抖一次；4. 取本次的**第一条** inject。
+#
+# 用法（必须在 pwsh 里跑，PowerShell 5.1 会因 UTF-8 解析失败）:
+#   & .\scripts\_calib-input.ps1
 param(
-    [string]$LogDir = "D:\dev_ai\opsdesk\target\debug\logs"
+    [string]$LogDir = "D:\dev_ai\opsdesk\target\debug\logs",
+    [int]$Tolerance = 10
 )
 
 Add-Type @"
 using System; using System.Runtime.InteropServices;
-public class CalWin {
+public class CalV3 {
     public delegate bool EnumProc(IntPtr h, IntPtr p);
     [DllImport("user32.dll")] public static extern bool EnumWindows(EnumProc f, IntPtr p);
     [DllImport("user32.dll")] public static extern bool IsWindowVisible(IntPtr h);
     [DllImport("user32.dll")] public static extern bool GetWindowRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] public static extern bool GetClientRect(IntPtr h, out RECT r);
-    [DllImport("user32.dll")] public static extern bool ClientToScreen(IntPtr h, ref POINT p);
     [DllImport("user32.dll")] public static extern uint GetWindowThreadProcessId(IntPtr h, out uint pid);
     [DllImport("user32.dll")] public static extern bool SetProcessDPIAware();
     [DllImport("user32.dll")] public static extern bool SetCursorPos(int x, int y);
@@ -23,19 +27,21 @@ public class CalWin {
     [StructLayout(LayoutKind.Sequential)] public struct POINT { public int X, Y; }
 }
 "@
-[void][CalWin]::SetProcessDPIAware()
+[void][CalV3]::SetProcessDPIAware()
+function Fail($m) { Write-Host "❌ $m"; exit 1 }
 
-# 1) 找"有窗口"的那个 opsdesk-client 进程（agent 没有窗口）
+# ── 找会话窗口
 $pids = (Get-Process opsdesk-client -ErrorAction SilentlyContinue).Id
+if (-not $pids) { Fail "opsdesk-client 没在跑" }
 $script:best = $null
-$cb = [CalWin+EnumProc] {
+$cb = [CalV3+EnumProc] {
     param($h, $p)
     $owner = 0
-    [void][CalWin]::GetWindowThreadProcessId($h, [ref]$owner)
+    [void][CalV3]::GetWindowThreadProcessId($h, [ref]$owner)
     if ($pids -notcontains $owner) { return $true }
-    if (-not [CalWin]::IsWindowVisible($h)) { return $true }
-    $r = New-Object CalWin+RECT
-    [void][CalWin]::GetWindowRect($h, [ref]$r)
+    if (-not [CalV3]::IsWindowVisible($h)) { return $true }
+    $r = New-Object CalV3+RECT
+    [void][CalV3]::GetWindowRect($h, [ref]$r)
     $w = $r.R - $r.L; $hh = $r.B - $r.T
     if ($w -lt 700 -or $hh -lt 500) { return $true }
     if (-not $script:best -or ($w * $hh) -gt $script:best.Area) {
@@ -43,65 +49,74 @@ $cb = [CalWin+EnumProc] {
     }
     return $true
 }
-[void][CalWin]::EnumWindows($cb, [IntPtr]::Zero)
-if (-not $script:best) { "没找到会话窗口（先开会话窗口再跑本脚本）"; exit 1 }
+[void][CalV3]::EnumWindows($cb, [IntPtr]::Zero)
+if (-not $script:best) { Fail "没找到会话窗口" }
 
-$h = $script:best.H
-$cr = New-Object CalWin+RECT
-[void][CalWin]::GetClientRect($h, [ref]$cr)
-$origin = New-Object CalWin+POINT
-$origin.X = 0; $origin.Y = 0
-[void][CalWin]::ClientToScreen($h, [ref]$origin)
-$cw = $cr.R - $cr.L; $ch = $cr.B - $cr.T
-"会话窗口: 屏幕($($script:best.L),$($script:best.T)) 客户区 ${cw}x${ch} 原点($($origin.X),$($origin.Y))"
-
-# 2) 在画面区中部放点（避开顶部 HUD 96px 与四周 12px 留白）
-$lx = [int]($cw * 0.5)
-$ly = [int](96 + ($ch - 96 - 12) * 0.5)
-$sx = $origin.X + $lx
-$sy = $origin.Y + $ly
-"放置点: 客户区($lx,$ly) → 屏幕($sx,$sy)"
-
-[void][CalWin]::SetCursorPos($sx, $sy)
-Start-Sleep -Milliseconds 400
-for ($i = 0; $i -lt 3; $i++) {
-    [CalWin]::mouse_event(0x0001, 1, 1, 0, [IntPtr]::Zero)
-    Start-Sleep -Milliseconds 200
+# ── 画面区矩形 + 远端分辨率（在清日志之前读，否则会丢）
+function LastMatch($pattern) {
+    Get-ChildItem $LogDir -ErrorAction SilentlyContinue |
+        ForEach-Object { Get-Content $_.FullName -Encoding UTF8 } |
+        Select-String -Pattern $pattern | Select-Object -Last 1
 }
-Start-Sleep -Seconds 1
+$frameLine = LastMatch '画面区屏幕矩形.*x=(-?\d+) y=(-?\d+) w=(-?\d+) h=(-?\d+)'
+if (-not $frameLine) { Fail "日志里没有「画面区屏幕矩形」" }
+$fx = [int]$frameLine.Matches[0].Groups[1].Value
+$fy = [int]$frameLine.Matches[0].Groups[2].Value
+$fw = [int]$frameLine.Matches[0].Groups[3].Value
+$fh = [int]$frameLine.Matches[0].Groups[4].Value
+$resLine = LastMatch '分辨率 (\d+)x(\d+)'
+$rw = if ($resLine) { [int]$resLine.Matches[0].Groups[1].Value } else { 2560 }
+$rh = if ($resLine) { [int]$resLine.Matches[0].Groups[2].Value } else { 1600 }
+"画面区屏幕矩形: x=$fx y=$fy w=$fw h=$fh ；远端 ${rw}x${rh}"
 
-# 3) 理论值（与 infra/input_hook.rs 的 map_client_to_remote 同一公式）
-$layout = @{ rw = 0; rh = 0; top = 96.0; inset = 12.0 }
-# 远端分辨率从日志里的分辨率取；拿不到就按 2560x1600
-$resLine = Get-ChildItem $LogDir -ErrorAction SilentlyContinue |
-    ForEach-Object { Get-Content $_.FullName | Select-String -Pattern '分辨率 (\d+)x(\d+)' } |
-    Select-Object -Last 1
-if ($resLine -and $resLine.Line -match '(\d+)x(\d+)') {
-    $layout.rw = [int]$Matches[1]; $layout.rh = [int]$Matches[2]
-} else {
-    $layout.rw = 2560; $layout.rh = 1600
-}
-$availW = $cw - 2 * $layout.inset
-$availH = $ch - $layout.top - $layout.inset
-$scale = [Math]::Min($availW / $layout.rw, $availH / $layout.rh)
-$drawW = $layout.rw * $scale
-$drawH = $layout.rh * $scale
-$offX = $layout.inset + ($availW - $drawW) / 2
-$offY = $layout.top + ($availH - $drawH) / 2
-$expectX = [int][Math]::Round((($lx - $offX) / $scale))
-$expectY = [int][Math]::Round((($ly - $offY) / $scale))
-"理论注入坐标: $expectX, $expectY （远端 $($layout.rw)x$($layout.rh)，缩放 $([Math]::Round($scale,4))）"
+# ── 记录"当前日志行数"（不删日志：tracing 的文件句柄被删除后就不再写入了）。
+# 之后只看新增行，就一定是本次产生的。
+$logFile = Get-ChildItem $LogDir -Filter 'opsdesk-client*.log*' -ErrorAction SilentlyContinue |
+    Sort-Object LastWriteTime | Select-Object -Last 1
+if (-not $logFile) { Fail "找不到 opsdesk-client 日志文件" }
+$n0 = @(Get-Content $logFile.FullName -Encoding UTF8).Count
+Start-Sleep -Milliseconds 100
 
-# 4) 实测：最后一条 inject 日志
-$last = Get-ChildItem $LogDir -ErrorAction SilentlyContinue |
-    ForEach-Object { Get-Content $_.FullName | Select-String -Pattern 'inject pointer kind="move" x=(-?\d+) y=(-?\d+)' } |
-    Select-Object -Last 1
-if (-not $last) { "没有 inject 日志：钩子未转发（检查 OPSDESK_HOOK_FORCE=1 与会话是否在前台）"; exit 2 }
-$actualX = [int]$last.Matches[0].Groups[1].Value
-$actualY = [int]$last.Matches[0].Groups[2].Value
+# ── 放点 + 只抖一次（避免反馈环把光标带走）
+$sx = $fx + [int]($fw / 2)
+$sy = $fy + [int]($fh / 2)
+[void][CalV3]::SetCursorPos($sx, $sy)
+Start-Sleep -Milliseconds 300
+$pt = New-Object CalV3+POINT
+[void][CalV3]::GetCursorPos([ref]$pt)
+"放置点（读回）: $($pt.X), $($pt.Y)"
+[CalV3]::mouse_event(0x0001, 1, 0, 0, [IntPtr]::Zero)
+Start-Sleep -Milliseconds 250
+$pt2 = New-Object CalV3+POINT
+[void][CalV3]::GetCursorPos([ref]$pt2)
+# 抖动后的真实输入点（本次要换算的就是它）
+$inX = $pt2.X; $inY = $pt2.Y
+"抖动后输入点: $inX, $inY"
+Start-Sleep -Milliseconds 1200
+
+# ── 理论值（与 infra/geom.rs::map_frame_point 同公式）
+$px = [double]($inX - $fx)
+$py = [double]($inY - $fy)
+$scale = [Math]::Min($fw / $rw, $fh / $rh)
+$drawW = $rw * $scale; $drawH = $rh * $scale
+$offX = ($fw - $drawW) / 2; $offY = ($fh - $drawH) / 2
+$expectX = [int][Math]::Round((($px - $offX) / $scale))
+$expectY = [int][Math]::Round((($py - $offY) / $scale))
+"理论注入坐标: $expectX, $expectY （scale=$([Math]::Round($scale,4))）"
+
+# ── 实测：本次第一条 inject
+$all = @(Get-Content $logFile.FullName -Encoding UTF8)
+$newLines = if ($all.Count -gt $n0) { $all[$n0..($all.Count - 1)] } else { @() }
+$hit = $newLines | Where-Object { $_ -match 'x=(-?\d+) y=(-?\d+)' -and $_ -match 'inject pointer' } | Select-Object -First 1
+$line = if ($hit) { [regex]::Match($hit, 'inject pointer.*kind="move" x=(-?\d+) y=(-?\d+)') } else { $null }
+if (-not $line) { Fail "没有 inject 日志：钩子未转发（确认 OPSDESK_HOOK_FORCE=1）" }
+$actualX = [int]$line.Matches[0].Groups[1].Value
+$actualY = [int]$line.Matches[0].Groups[2].Value
+$dx = [Math]::Abs($actualX - $expectX)
+$dy = [Math]::Abs($actualY - $expectY)
 "实测注入坐标: $actualX, $actualY"
-"误差: dx=$($actualX - $expectX) dy=$($actualY - $expectY)"
-
-$cur = New-Object CalWin+POINT
-[void][CalWin]::GetCursorPos([ref]$cur)
-"注入后光标实际落点: $($cur.X), $($cur.Y)（应与实测注入坐标一致）"
+"误差: dx=$dx dy=$dy （容差 $Tolerance）"
+if ($dx -gt $Tolerance) { Fail "水平误差 $dx px 超过容差" }
+if ($dy -gt $Tolerance) { Fail "垂直误差 $dy px 超过容差" }
+Write-Host "✅ 精度达标：dx=$dx px, dy=$dy px（容差 $Tolerance）"
+exit 0
