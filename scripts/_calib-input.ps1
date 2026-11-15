@@ -82,10 +82,19 @@ Start-Sleep -Milliseconds 100
 # ── 放点 + 只抖一次（避免反馈环把光标带走）
 $sx = $fx + [int]($fw / 2)
 $sy = $fy + [int]($fh / 2)
-[void][CalV3]::SetCursorPos($sx, $sy)
-Start-Sleep -Milliseconds 300
-$pt = New-Object CalV3+POINT
-[void][CalV3]::GetCursorPos([ref]$pt)
+# 放点并**校验到位**：SetCursorPos 偶发被别的窗口/焦点变化吃掉，不到位就重试
+$placed = $false
+for ($try = 0; $try -lt 8; $try++) {
+    [void][CalV3]::SetCursorPos($sx, $sy)
+    Start-Sleep -Milliseconds 250
+    $pt = New-Object CalV3+POINT
+    [void][CalV3]::GetCursorPos([ref]$pt)
+    if ([Math]::Abs($pt.X - $sx) -le 2 -and [Math]::Abs($pt.Y - $sy) -le 2) {
+        $placed = $true
+        break
+    }
+}
+if (-not $placed) { Fail "光标放不到位（期望 $sx,$sy，实际 $($pt.X),$($pt.Y)）：可能有别的窗口抢焦点" }
 "放置点（读回）: $($pt.X), $($pt.Y)"
 [CalV3]::mouse_event(0x0001, 1, 0, 0, [IntPtr]::Zero)
 Start-Sleep -Milliseconds 250
