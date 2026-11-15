@@ -1,0 +1,68 @@
+# 远程输入：LDesk 的成熟做法 vs 我们在 opsdesk 里的自研路线
+
+> 来历：2026-11-15 用户指出「远程桌面 landesk/LDesk 都是成熟的」。
+> 本文是**源码核对结果**，用来决定 opsdesk 的远程会话到底该怎么接。
+> 结论在最后一节，前面的证据都可回溯到 `D:\dev_ai\landesk` 的具体文件。
+
+## 一、LDesk 怎么做（源码证据）
+
+| 环节 | LDesk 做法 | 证据 |
+|---|---|---|
+| 协议 | protobuf `MouseEvent { mask, x, y, modifiers }`，x/y 是**远端绝对像素** | `libs/base/protos/message.proto` |
+| 键盘 | `KeyEvent { down, press, oneof control_key / chr / ... }`，chr 是**扫描码**（win） | 同上 |
+| 客户端采集 | **UI 层事件**（Flutter 的 `mousemove/mousedown/mouseup`, `PointerScrollEvent`） | `flutter/lib/models/input_model.dart` |
+| 坐标换算 | `CanvasCoords { x, y, scale, scrollX, scrollY, size }`：远端点 = (本地点 − 偏移) / scale | `flutter/lib/models/input_model.dart` |
+| 被控端注入 | `src/server/input_service.rs` + `portable_service.rs`（SendInput） | 同目录 |
+| 画面采集 | DXGI/桌面复制（非 GDI BitBlt） | `src/server/` 采集相关 |
+
+**要点：LDesk 客户端完全没有低层钩子**。它靠 UI 事件 + 一个显式的画布坐标系对象做换算。
+
+## 二、我们（opsdesk）怎么做的
+
+| 环节 | opsdesk 现状 |
+|---|---|
+| 协议 | JSON 帧：`Request::InputFire { ev: InputEvent }`，坐标=远端绝对像素（与 LDesk 同口径） |
+| 客户端采集 | **`WH_MOUSE_LL` / `WH_KEYBOARD_LL` 低层钩子**（独立线程 + try_send + worker 线程） |
+| 坐标换算 | `map_client_to_remote(layout, cx, cy, cw, ch)`：等比缩放 Contain + 居中扣 letterbox |
+| 被控端注入 | `infra/input.rs`：`SendInput` + 0..65535 归一化 |
+| 画面采集 | GDI `BitBlt` + JPEG q70 |
+
+## 三、两条路线的实际代价对比
+
+| 维度 | LDesk 路线（UI 事件） | 我们的路线（低层钩子） |
+|---|---|---|
+| 代码量 | 一个坐标系对象 + 事件转发 | 钩子线程 + 通道 + worker + 前台判定 + DPI 处理 |
+| 稳定性风险 | 低（事件由 UI 框架投递） | **高**：回调里任何阻塞都会被系统 300ms 摘钩子（已实测 3 次） |
+| 坐标精度 | 由 `scale`/偏移决定，天然与画面一致 | 需要额外拿窗口/画面区矩形，否则整屏基准会偏 |
+| 调试成本 | 打一条日志即可 | 需要区分"钩子没触发 / 投递失败 / worker 卡住 / 映射 None"四层 |
+
+**结论：我们的路线更绕，且已经被证明脆弱。**
+
+## 四、opsdesk 自研路线的现状（截至第 53 轮）
+
+已验证可用：
+- 协议与注入：`--input-probe --x 640 --y 400 --click` → 被控端日志坐标精确、光标落点准确；
+- 钩子链路：物理鼠标 → 回调 → worker → 独立连接 → 被控端注入，**连续事件已多次观测到**（每轮 5–7 条）；
+- 坐标映射公式：5 条单测（中心对齐、HUD 拒绝、letterbox 拒绝、零尺寸、窗口过小）。
+
+仍未达成：
+- **±10px 精度校准**：需要"画面区真实矩形"，我们现在只有屏幕矩形或网格估算；
+- **稳定性**：偶发"这一轮只转发第一条/一条都没转发"，说明钩子生命周期还没完全可控。
+
+## 五、建议（需要一次拍板）
+
+**推荐 A：按 LDesk 路线重做客户端采集。**
+
+- 保留我们已有的协议（`InputFire` 坐标口径与 LDesk 一致）和注入侧（已验证准确）；
+- 只把"采集 + 换算"换成 UI 事件 + 一个 `FrameLayout{remote, draw_rect, scale, offset}`；
+- 关键点：**必须用绘制时记录的画面区矩形**（`canvas` 的 bounds 或 `on_prepaint`），
+  不能用窗口尺寸估算——这正是我们前几轮精度卡住的原因；
+- 收益：删掉整条钩子链（钩子线程、通道、前台判定、DPI 处理），代码量减半，稳定性提升。
+
+**备选 B：opsdesk 不做远程会话，直接对接 LDesk。**
+
+- opsdesk 只保留"批量分发 + 通讯录 + 审计"，远程会话调用 LDesk 客户端打开指定主机；
+- 需要 LDesk 提供"按 IP/ID 打开会话"的接口，否则要在中间加一层转发。
+
+**不推荐：继续磨低层钩子。** 三轮实测已经把它的脆弱性暴露得很清楚，
+而 LDesk 证明 UI 事件足以支撑生产级远程桌面。
