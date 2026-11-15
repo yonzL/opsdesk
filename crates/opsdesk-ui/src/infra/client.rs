@@ -233,6 +233,14 @@ impl WireClient {
         Ok((w, h, payload))
     }
 
+    /// 注入一条键鼠事件但**不等回应**（高频输入用）。
+    pub fn send_input_fire(&mut self, ev: &crate::infra::wire::InputEvent) -> Result<(), String> {
+        wire::write_frame(
+            &mut self.stream,
+            &Request::InputFire { ev: ev.clone() },
+        )
+        .map_err(|e| e.to_string())
+    }
     /// 注入一条键鼠事件。监视角色会被服务端 `Denied`（返回 Err）。
     pub fn send_input(&mut self, ev: &crate::infra::wire::InputEvent) -> Result<(), String> {
         wire::write_frame(&mut self.stream, &Request::Input { ev: ev.clone() })

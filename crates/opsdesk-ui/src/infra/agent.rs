@@ -177,6 +177,7 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
         if matches!(
             req,
             Request::Input { .. }
+                | Request::InputFire { .. }
                 | Request::SetClipboard { .. }
                 | Request::SendCad
                 | Request::Delete { .. }
@@ -195,6 +196,39 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
 
         match req {
             Request::Ping => wire::write_frame(&mut writer, &Response::Pong)?,
+            Request::InputFire { ev } => {
+                // 不写回应：客户端不等，服务端也不该制造无主帧
+                match &ev {
+                    wire::InputEvent::MouseMove { x, y } => {
+                        tracing::info!(kind = "move", x, y, "inject pointer (fire)")
+                    }
+                    wire::InputEvent::MouseButton {
+                        button,
+                        down,
+                        x,
+                        y,
+                    } => tracing::info!(
+                        kind = "button",
+                        button = *button as i32,
+                        action = if *down { 1 } else { 0 },
+                        x,
+                        y,
+                        "inject pointer (fire)"
+                    ),
+                    wire::InputEvent::Wheel { delta, x, y } => {
+                        tracing::info!(kind = "wheel", delta, x, y, "inject pointer (fire)")
+                    }
+                    wire::InputEvent::Key { vk, down } => tracing::info!(
+                        kind = "key",
+                        vk,
+                        action = if *down { 1 } else { 0 },
+                        "inject key (fire)"
+                    ),
+                }
+                if let Err(e) = crate::infra::input::inject(&ev) {
+                    tracing::warn!(error = %e, "注入失败(fire)");
+                }
+            }
             Request::Input { ev } => match {
                 // 注入前先记一条：这是"输入链路真的通了"的唯一可核对证据
                 match &ev {

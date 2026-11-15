@@ -76,6 +76,9 @@ pub enum Request {
     Frame { monitor: u8 },
     /// 注入键鼠事件（仅控制角色；监视角色会被服务端拒绝）
     Input { ev: InputEvent },
+    /// 注入键鼠事件但**不等回应**（高频事件不该同步确认；
+    /// 服务端处理完直接继续读下一条，客户端写完立即返回）
+    InputFire { ev: InputEvent },
     /// 设置被控端剪贴板文本（仅控制角色）
     SetClipboard { text: String },
     /// 读取被控端剪贴板（两种角色都可，属"看"）
