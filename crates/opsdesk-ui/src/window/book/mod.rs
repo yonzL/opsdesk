@@ -647,7 +647,11 @@ impl BookWindow {
             "settings" => {
                 let cfg_path =
                     crate::infra::config::AppConfig::path_beside(self.state.path());
-                crate::window::settings::open(&mut *cx, cfg_path);
+                let keys_path = cfg_path.with_file_name("keys.json");
+                let key_names = crate::infra::perm_io::PermFile::load(&keys_path)
+                    .map(|f| f.to_registry().key_names())
+                    .unwrap_or_default();
+                crate::window::settings::open(&mut *cx, cfg_path, key_names);
                 return;
             }
             "host" => {
@@ -1024,7 +1028,13 @@ impl Render for BookWindow {
                                 let cfg_path = crate::infra::config::AppConfig::path_beside(
                                     this.state.path(),
                                 );
-                                crate::window::settings::open(&mut *cx, cfg_path);
+                                let keys_path =
+                                    crate::infra::config::AppConfig::path_beside(this.state.path())
+                                        .with_file_name("keys.json");
+                                let key_names = crate::infra::perm_io::PermFile::load(&keys_path)
+                                    .map(|f| f.to_registry().key_names())
+                                    .unwrap_or_default();
+                                crate::window::settings::open(&mut *cx, cfg_path, key_names);
                             })),
                     ),
             )

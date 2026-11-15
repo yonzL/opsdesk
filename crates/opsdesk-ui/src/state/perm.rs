@@ -78,6 +78,11 @@ impl KeyRegistry {
         &self.keys
     }
 
+    /// 所有密钥名称（供设置窗口列出可选项）。
+    pub fn key_names(&self) -> Vec<String> {
+        self.keys.iter().map(|k| k.name.clone()).collect()
+    }
+
     pub fn key_count(&self) -> usize {
         self.keys.len()
     }
