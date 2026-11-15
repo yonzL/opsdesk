@@ -105,8 +105,6 @@ pub struct SessionWindow {
     stream_tick: Option<gpui_kit::Task<()>>,
     /// 已发送的输入事件数（只用于前几次记日志，验证界面接线是否生效）
     sent_events: u32,
-    /// 画面区布局（钩子线程用它把客户区坐标映射到远端像素）
-    hook_layout: std::sync::Arc<std::sync::Mutex<Option<crate::infra::input_hook::FrameLayout>>>,
     /// 低层钩子是否已启动
     hook_started: bool,
     /// 输入专用连接：与取帧走**不同 socket**。
@@ -146,7 +144,6 @@ impl SessionWindow {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
-            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: target.clone(),
@@ -322,14 +319,43 @@ impl SessionWindow {
             })
             .ok();
 
-        let ctx = std::sync::Arc::new(crate::infra::input_hook::HookContext {
-            conn: self.input_conn.clone(),
-            layout: self.hook_layout.clone(),
-        });
-        match crate::infra::input_hook::start(ctx) {
-            Ok(()) => tracing::info!("会话：低层钩子已启动"),
-            Err(e) => tracing::error!(error = %e, "低层钩子启动失败"),
+        // 装低层钩子（照搬 LDesk 的结构：OnceLock + 无界 channel + 回调内换算），
+        // 再用一个 drain 线程把 HookEvent 转成我们的 InputFire 发走。
+        let (tx, rx) = std::sync::mpsc::channel();
+        match crate::infra::input_hook::install(tx) {
+            Ok(()) => tracing::info!("会话：输入钩子已安装"),
+            Err(e) => tracing::warn!(error = %e, "输入钩子安装失败"),
         }
+        let slot = self.input_conn.clone();
+        std::thread::Builder::new()
+            .name("opsdesk-input-drain".into())
+            .spawn(move || {
+                while let Ok(ev) = rx.recv() {
+                    let input = match ev {
+                        crate::infra::input_hook::HookEvent::Move { x, y } => {
+                            crate::infra::wire::InputEvent::MouseMove { x, y }
+                        }
+                        crate::infra::input_hook::HookEvent::Button { x, y, button, down } => {
+                            crate::infra::wire::InputEvent::MouseButton {
+                                // LDesk 用 1=左 2=右；我们的协议是 0=左 1=右
+                                button: button.saturating_sub(1) as u8,
+                                down,
+                                x,
+                                y,
+                            }
+                        }
+                        crate::infra::input_hook::HookEvent::Key { vk, down } => {
+                            crate::infra::wire::InputEvent::Key { vk: vk as u16, down }
+                        }
+                    };
+                    if let Ok(mut g) = slot.lock() {
+                        if let Some(c) = g.as_mut() {
+                            let _ = c.send_input_fire(&input);
+                        }
+                    }
+                }
+            })
+            .ok();
     }
     /// 把窗口内坐标映射成远端像素（等价于 LDesk 的 `CanvasCoords` 换算）。
     ///
@@ -423,14 +449,8 @@ impl SessionWindow {
             let _ = std::fs::rename(&path, &stamped);
             self.frame_path = Some(stamped);
             self.frame_size = Some((w, h));
-            if let Ok(mut slot) = self.hook_layout.lock() {
-                *slot = Some(crate::infra::input_hook::FrameLayout {
-                    remote: (w, h),
-                    // 标题栏 + 工具条 + HUD 约 96px；四周留白 12px
-                    top: 96.0,
-                    inset: 12.0,
-                });
-            }
+            // 告诉钩子"远端画面多大"，它据此把屏幕坐标换算成远端像素
+            crate::infra::input_hook::set_remote_size(w, h);
             self.fps = Some(1.0 / dt);
             self.mbps = Some((jpg.len() as f64 / (1024.0 * 1024.0)) / dt);
         }
@@ -936,7 +956,6 @@ mod tests {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
-            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
@@ -967,7 +986,6 @@ mod tests {
             mbps: None,
             stream_tick: None,
             sent_events: 0,
-            hook_layout: std::sync::Arc::new(std::sync::Mutex::new(None)),
             hook_started: false,
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
