@@ -74,6 +74,7 @@ fn run() -> Result<()> {
         Some("--agent-put") => agent_put_cli(&args),
         Some("--frame-probe") => frame_probe_cli(&args),
         Some("--put-probe") => put_probe_cli(&args),
+        Some("--input-probe") => input_probe_cli(&args),
         Some("--keygen") => keygen_cli(&args),
         Some(other) => {
             print_help();
@@ -283,6 +284,51 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// 直接通过协议发一条鼠标事件，用于验收"输入链路"（agent 侧会打印 inject pointer）。
+///
+/// `--input-probe --addr ip:port --key priv.key --x 100 --y 200 [--click]`
+fn input_probe_cli(args: &[String]) -> Result<()> {
+    use opsdesk_ui::infra::wire::InputEvent;
+
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let addr = get("--addr").unwrap_or_else(|| "127.0.0.1:21118".into());
+    let key = get("--key").ok_or_else(|| anyhow::anyhow!("缺少 --key"))?;
+    let x: i32 = get("--x").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let y: i32 = get("--y").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let click = args.iter().any(|a| a == "--click");
+
+    let mut c = opsdesk_ui::infra::client::WireClient::connect(&addr, std::path::Path::new(&key))
+        .map_err(|e| anyhow::anyhow!("连接失败: {e}"))?;
+    let mut sent = 0;
+    c.send_input(&InputEvent::MouseMove { x, y })
+        .map_err(|e| anyhow::anyhow!("移动失败: {e}"))?;
+    sent += 1;
+    if click {
+        c.send_input(&InputEvent::MouseButton {
+            button: 0,
+            down: true,
+            x,
+            y,
+        })
+        .map_err(|e| anyhow::anyhow!("按下失败: {e}"))?;
+        c.send_input(&InputEvent::MouseButton {
+            button: 0,
+            down: false,
+            x,
+            y,
+        })
+        .map_err(|e| anyhow::anyhow!("抬起失败: {e}"))?;
+        sent += 2;
+    }
+    c.close();
+    say(format!("{{\"sent\":{sent},\"x\":{x},\"y\":{y}}}"));
+    Ok(())
+}
 /// 走真协议上传一个文件，打印续传起点与结果（验证断点续传）。
 ///
 /// `--put-probe --addr ip:port --key priv.key --file X`

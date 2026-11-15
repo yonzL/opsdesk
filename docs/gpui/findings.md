@@ -72,3 +72,18 @@
 - 判断布局问题一律以"用户实拍 / 屏幕可见"为准，或者让程序自己导出渲染结果；
 - 涉及窗口尺寸的两个坑：`GetWindowRect` 返回**物理像素**，gpui 布局用**逻辑像素**；
   本机 `AppliedDPI=144`（150% 缩放），逻辑宽度 ≈ 1707/1.5 ≈ 1138。
+## 三、本轮新增的三条（opsdesk 收尾阶段实测）
+
+| # | 症状 | 根因（已实测） | 结论 / 正确写法 |
+|---|---|---|---|
+| 6 | 截图里布局像"没生效"，同一张图 hash 反复不变 | `PrintWindow` 对 gpui 的 D3D 表面会返回**上一帧或部分区域**；窗口内容其实已更新 | **不要用截图 hash 判断改动是否生效**。先用日志（`tracing`）或状态字段自证，再截图当"人看的证据" |
+| 7 | 画面区挂 `on_mouse_move`/`on_mouse_down` 后，鼠标在窗口里动**一条 handler 日志都没有** | gpui 的命中测试在这类元素上不触发（父 div、`img` 自身、根元素都试过）；用 `SetCursorPos` 或 `mouse_event` 都不行 | 键鼠回传改走 **`WH_MOUSE_LL`/`WH_KEYBOARD_LL` 低层钩子**（独立线程 + 消息循环，且 `hMod = NULL`）。只在前台窗口属于本进程时转发 |
+| 8 | 官方 `SettingItem::new(title, SettingField::dropdown/input/switch)` 只显示分组与条目文案，**右侧控件一个都不画**（三种 `SettingField` 都一样） | 在本机 125% 缩放环境下该路径不产出可见控件；与控件类型无关 | 改用 **`SettingItem::render(...)` 自己组合官方 `Button`/`Switch`**。仍是官方 Settings 三段式外壳，选中态用 `primary`/`ghost` 表达 |
+
+### 附：两个测量陷阱（不是 gpui 问题，但会被误判成 bug）
+
+- **`GetCursorPos` 在未声明 DPI 感知的进程里返回虚拟化坐标**：注入到物理 (640,400) 后，PowerShell 读到 (427,267)。
+  差值是 `640 × 1707/2560`。验证前先 `SetProcessDPIAware()`，或直接看被控端自己的日志。
+- **`SetForegroundWindow(IntPtr.Zero)` 静默失败**：`Get-Process ... MainWindowHandle` 对 gpui 窗口常为 0，
+  于是钩子判定"前台不是本进程"而不转发——这是**正确行为**，不是钩子没装上。判断钩子是否工作要看
+  `input hooks installed: mouse=true keyboard=true` 与 `钩子回调被调用（mouse）` 这两条日志。

@@ -195,7 +195,41 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
 
         match req {
             Request::Ping => wire::write_frame(&mut writer, &Response::Pong)?,
-            Request::Input { ev } => match crate::infra::input::inject(&ev) {
+            Request::Input { ev } => match {
+                // 注入前先记一条：这是"输入链路真的通了"的唯一可核对证据
+                match &ev {
+                    wire::InputEvent::MouseMove { x, y } => {
+                        tracing::info!(kind = "move", x, y, "inject pointer")
+                    }
+                    wire::InputEvent::MouseButton {
+                        button,
+                        down,
+                        x,
+                        y,
+                    } => tracing::info!(
+                        kind = "button",
+                        button = *button as i32,
+                        action = if *down { 1 } else { 0 },
+                        x,
+                        y,
+                        "inject pointer"
+                    ),
+                    wire::InputEvent::Wheel { delta, x, y } => tracing::info!(
+                        kind = "wheel",
+                        delta,
+                        x,
+                        y,
+                        "inject pointer"
+                    ),
+                    wire::InputEvent::Key { vk, down } => tracing::info!(
+                        kind = "key",
+                        vk,
+                        action = if *down { 1 } else { 0 },
+                        "inject key"
+                    ),
+                }
+                crate::infra::input::inject(&ev)
+            } {
                 Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
                 Err(e) => wire::write_frame(
                     &mut writer,
