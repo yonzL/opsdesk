@@ -10,6 +10,7 @@ pub mod client;
 pub mod config;
 pub mod file_dialog;
 pub mod hash;
+pub mod geom;
 pub mod input;
 pub mod input_hook;
 pub mod keys;

@@ -107,6 +107,10 @@ pub struct SessionWindow {
     sent_events: u32,
     /// 低层钩子是否已启动
     hook_started: bool,
+    /// 画面区屏幕矩形的同步节奏（见 `refresh_frame` 里的说明）
+    frame_sync_tick: u32,
+    /// 上次同步的画面区屏幕矩形 (x, y, w, h)
+    frame_rect_seen: (i32, i32, i32, i32),
     /// 输入专用连接：与取帧走**不同 socket**。
     /// 共用一个 socket 时，UI 每 250ms 的阻塞取帧会和输入事件串帧。
     input_conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
@@ -116,6 +120,59 @@ pub struct SessionWindow {
     status: String,
 }
 
+/// 本进程最大的可见顶层窗口的屏幕矩形（窗口移动/缩放后要重算）。
+///
+/// 为什么需要：钩子要给"屏幕坐标 → 画面区坐标"定位，而画面区在窗口内的位置
+/// 只有 canvas 知道（窗口内坐标），窗口在屏幕上的原点得由 Win32 提供。
+/// 注意：这里在**普通线程**调用，不在低层钩子回调里（回调里做 EnumWindows 会让钩子线程退出）。
+#[cfg(windows)]
+fn our_window_rect_on_screen() -> Option<(i32, i32, i32, i32)> {
+    use windows::Win32::Foundation::{HWND, LPARAM, RECT, TRUE};
+    use windows::Win32::UI::WindowsAndMessaging::{
+        EnumWindows, GetClientRect, GetWindowThreadProcessId, IsWindowVisible,
+    };
+
+    unsafe extern "system" fn pick(h: HWND, data: LPARAM) -> windows::core::BOOL {
+        unsafe {
+            let out = &mut *(data.0 as *mut Option<(HWND, i32)>);
+            if !IsWindowVisible(h).as_bool() {
+                return TRUE;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(h, Some(&mut pid));
+            if pid != std::process::id() {
+                return TRUE;
+            }
+            let mut r = RECT::default();
+            if GetClientRect(h, &mut r).is_err() {
+                return TRUE;
+            }
+            let area = (r.right - r.left) * (r.bottom - r.top);
+            if area > 100 * 100 && out.map(|(_, a)| area > a).unwrap_or(true) {
+                *out = Some((h, area));
+            }
+        }
+        TRUE
+    }
+
+    let mut best: Option<(HWND, i32)> = None;
+    unsafe {
+        let _ = EnumWindows(Some(pick), LPARAM(&mut best as *mut _ as isize));
+    }
+    let (hwnd, _) = best?;
+    let mut r = RECT::default();
+    let mut origin = windows::Win32::Foundation::POINT { x: 0, y: 0 };
+    unsafe {
+        GetClientRect(hwnd, &mut r).ok()?;
+        let _ = windows::Win32::Graphics::Gdi::ClientToScreen(hwnd, &mut origin);
+    }
+    Some((origin.x, origin.y, r.right - r.left, r.bottom - r.top))
+}
+
+#[cfg(not(windows))]
+fn our_window_rect_on_screen() -> Option<(i32, i32, i32, i32)> {
+    None
+}
 impl SessionWindow {
     pub fn new(
         target: String,
@@ -145,6 +202,8 @@ impl SessionWindow {
             stream_tick: None,
             sent_events: 0,
             hook_started: false,
+            frame_sync_tick: 0,
+            frame_rect_seen: (0, 0, 0, 0),
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: target.clone(),
             key_path: key_path.clone(),
@@ -451,6 +510,30 @@ impl SessionWindow {
             self.frame_size = Some((w, h));
             // 告诉钩子"远端画面多大"，它据此把屏幕坐标换算成远端像素
             crate::infra::input_hook::set_remote_size(w, h);
+            // 再把"画面区的屏幕矩形"喂给它：基准永远是我们自己的窗口，不用前台窗口。
+            // ⚠️ 不能每帧调 our_window_rect_on_screen（里面 EnumWindows，昂贵且会在渲染线程
+            // 嵌套进 Win32；实测每帧调用会让窗口几秒内退出）。
+            // 策略：画面区矩形变了就立刻同步；否则每 40 帧（约 10 秒）补一次，跟上窗口移动。
+            self.frame_sync_tick = self.frame_sync_tick.wrapping_add(1);
+            let rect_now = self.image_bounds.get();
+            let origin_changed = rect_now
+                .map(|r| {
+                    (r.origin.x.as_f32() as i32, r.origin.y.as_f32() as i32)
+                        != (self.frame_rect_seen.0, self.frame_rect_seen.1)
+                })
+                .unwrap_or(false);
+            if origin_changed || self.frame_sync_tick % 40 == 0 {
+                if let (Some((ox, oy, _cw, _ch)), Some(rect)) =
+                    (our_window_rect_on_screen(), rect_now)
+                {
+                    let fx = ox + rect.origin.x.as_f32() as i32;
+                    let fy = oy + rect.origin.y.as_f32() as i32;
+                    let fw = rect.size.width.as_f32() as i32;
+                    let fh = rect.size.height.as_f32() as i32;
+                    crate::infra::input_hook::set_frame_rect(fx, fy, fw, fh);
+                    self.frame_rect_seen = (fx, fy, fw, fh);
+                }
+            }
             self.fps = Some(1.0 / dt);
             self.mbps = Some((jpg.len() as f64 / (1024.0 * 1024.0)) / dt);
         }
@@ -682,6 +765,7 @@ impl Render for SessionWindow {
                 // 键鼠事件挂在这个容器上（`id` 是 gpui 交互元素的前提）
                 div()
                     .id("session-frame")
+                    .relative()
                     .flex_1()
                     .min_w_0()
                     .m_3()
@@ -725,98 +809,22 @@ impl Render for SessionWindow {
                             .into_any_element(),
                     })
                     .child({
-                        // 绘制时记录自身矩形（等价于 LDesk 的 CanvasCoords），
-                        // 并在 paint 阶段注册**窗口级**鼠标监听：元素命中测试不可靠，
-                        // 但 `Window::on_mouse_event` 是窗口级的，不依赖命中。
+                        // 只记录画面区矩形（给坐标换算用）。
+                        // 不再在 prepaint 里注册 window.on_mouse_event：
+                        // 那个 API 要求 paint 阶段，debug 构建会 debug_assert_paint 直接崩，
+                        // 实测表现为"会话窗口打开后进程退出"。输入统一走低层钩子（与 LDesk 一致）。
                         let slot = self.image_bounds.clone();
-                        let conn = self.input_conn.clone();
-                        let remote = self.frame_size;
-                        let can_ctrl = self.can_control();
+                        // 必须显式铺满容器：canvas 元素自身没有尺寸时 bounds 就是 0x0，
+                        // 喂给钩子的画面区矩形会是 w=0 h=0，坐标全被拒（实测踩过）。
+                        // absolute 相对上面的 relative 容器 → bounds 正好是画面区的窗口内矩形。
                         gpui_kit::canvas(
-                            move |bounds, window, _cx| {
-                                slot.set(Some(bounds));
-                                if !can_ctrl {
-                                    return; // 监视会话不转发输入
-                                }
-                                let Some(remote) = remote else {
-                                    return;
-                                };
-                                let conn_m = conn.clone();
-                                let slot_m = slot.clone();
-                                window.on_mouse_event(
-                                    move |ev: &gpui_kit::MouseMoveEvent,
-                                          _phase,
-                                          _w,
-                                          _cx| {
-                                        let Some(r) = slot_m.get() else { return };
-                                        let Some((x, y)) =
-                                            SessionWindow::map_to_remote(ev.position, r, remote)
-                                        else {
-                                            return;
-                                        };
-                                        if let Ok(mut g) = conn_m.lock() {
-                                            if let Some(c) = g.as_mut() {
-                                                let _ = c.send_input_fire(
-                                                    &crate::infra::wire::InputEvent::MouseMove {
-                                                        x,
-                                                        y,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                                let conn_d = conn.clone();
-                                let slot_d = slot.clone();
-                                window.on_mouse_event(
-                                    move |ev: &gpui_kit::MouseDownEvent, _phase, _w, _cx| {
-                                        let Some(r) = slot_d.get() else { return };
-                                        let Some((x, y)) =
-                                            SessionWindow::map_to_remote(ev.position, r, remote)
-                                        else {
-                                            return;
-                                        };
-                                        if let Ok(mut g) = conn_d.lock() {
-                                            if let Some(c) = g.as_mut() {
-                                                let _ = c.send_input_fire(
-                                                    &crate::infra::wire::InputEvent::MouseButton {
-                                                        button: 0,
-                                                        down: true,
-                                                        x,
-                                                        y,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                                let conn_u = conn.clone();
-                                let slot_u = slot.clone();
-                                window.on_mouse_event(
-                                    move |ev: &gpui_kit::MouseUpEvent, _phase, _w, _cx| {
-                                        let Some(r) = slot_u.get() else { return };
-                                        let Some((x, y)) =
-                                            SessionWindow::map_to_remote(ev.position, r, remote)
-                                        else {
-                                            return;
-                                        };
-                                        if let Ok(mut g) = conn_u.lock() {
-                                            if let Some(c) = g.as_mut() {
-                                                let _ = c.send_input_fire(
-                                                    &crate::infra::wire::InputEvent::MouseButton {
-                                                        button: 0,
-                                                        down: false,
-                                                        x,
-                                                        y,
-                                                    },
-                                                );
-                                            }
-                                        }
-                                    },
-                                );
-                            },
+                            move |bounds, _w, _cx| slot.set(Some(bounds)),
                             |_i, _b, _w, _cx| {},
                         )
+                        .absolute()
+                        .top_0()
+                        .left_0()
+                        .size_full()
                     })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
@@ -957,6 +965,8 @@ mod tests {
             stream_tick: None,
             sent_events: 0,
             hook_started: false,
+            frame_sync_tick: 0,
+            frame_rect_seen: (0, 0, 0, 0),
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
             key_path: std::path::PathBuf::new(),
@@ -987,6 +997,8 @@ mod tests {
             stream_tick: None,
             sent_events: 0,
             hook_started: false,
+            frame_sync_tick: 0,
+            frame_rect_seen: (0, 0, 0, 0),
             input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: String::new(),
             key_path: std::path::PathBuf::new(),

@@ -44,7 +44,16 @@ mod imp {
         /// 远端画面尺寸（会话拿到帧后写入），0 = 还不知道
         remote_w: AtomicI32,
         remote_h: AtomicI32,
-        /// 本进程 pid：只有前台窗口属于本进程时才转发
+        /// **自己会话窗口里"画面区"的屏幕矩形**（x, y, w, h）。
+        ///
+        /// 为什么不用 `GetForegroundWindow`：自动化/切窗口时前台不是我们的窗口，
+        /// 那样算出来的坐标毫无意义（我们曾在第 51 轮因此得到假绿的"精度已通"）。
+        /// 基准永远是自己的画面区，`w == 0` 表示还没测到。
+        frame_x: AtomicI32,
+        frame_y: AtomicI32,
+        frame_w: AtomicI32,
+        frame_h: AtomicI32,
+        /// 本进程 pid：控制模式/前台判定用
         pid: u32,
     }
 
@@ -64,6 +73,22 @@ mod imp {
         }
     }
 
+    /// 更新"自己会话窗口的画面区屏幕矩形"（窗口移动/缩放后要再调）。
+    pub fn set_frame_rect(x: i32, y: i32, w: i32, h: i32) {
+        // 打前 3 次：确认"画面区屏幕矩形"真的喂进来了（不做这个检查，
+        // 坐标恒被 map_point 拒绝时看起来像"钩子没工作"）
+        static LOGGED: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        if LOGGED.fetch_add(1, Ordering::Relaxed) < 3 {
+            tracing::info!(x, y, w, h, "钩子：画面区屏幕矩形已更新");
+        }
+        if let Some(s) = state() {
+            s.frame_x.store(x, Ordering::Relaxed);
+            s.frame_y.store(y, Ordering::Relaxed);
+            s.frame_w.store(w, Ordering::Relaxed);
+            s.frame_h.store(h, Ordering::Relaxed);
+        }
+    }
+
     /// 屏幕坐标 → 远端坐标（前台窗口矩形等比映射，与 LDesk 同口径）。
     unsafe fn map_point(x: i32, y: i32) -> Option<(i32, i32)> {
         let s = state()?;
@@ -74,24 +99,37 @@ mod imp {
         if rw <= 0 || rh <= 0 {
             return None;
         }
-        let hwnd: HWND = GetForegroundWindow();
-        if hwnd.is_invalid() {
-            return None;
+        // 基准：**自己的画面区矩形**（会话窗口每帧更新）
+        let (fx, fy, fw, fh) = (
+            s.frame_x.load(Ordering::Relaxed),
+            s.frame_y.load(Ordering::Relaxed),
+            s.frame_w.load(Ordering::Relaxed),
+            s.frame_h.load(Ordering::Relaxed),
+        );
+        if fw <= 0 || fh <= 0 {
+            return None; // 还没测到画面区
         }
-        let mut pid = 0u32;
-        GetWindowThreadProcessId(hwnd, Some(&mut pid));
-        if pid != s.pid && !FORCE.load(Ordering::Relaxed) {
-            return None; // 前台不是我们：不转发，避免污染本机操作
+        // 前台判定：不在本进程窗口上时不转发（避免把本机操作灌到远端）；
+        // OPSDESK_HOOK_FORCE=1 只跳过这条判定，**不改变基准**。
+        if !FORCE.load(Ordering::Relaxed) {
+            let hwnd: HWND = GetForegroundWindow();
+            if hwnd.is_invalid() {
+                return None;
+            }
+            let mut pid = 0u32;
+            GetWindowThreadProcessId(hwnd, Some(&mut pid));
+            if pid != s.pid {
+                return None;
+            }
         }
-        let mut rect = RECT::default();
-        if GetWindowRect(hwnd, &mut rect).is_err() {
-            return None;
-        }
-        let w = (rect.right - rect.left).max(1);
-        let h = (rect.bottom - rect.top).max(1);
-        let rx = ((x - rect.left) as f32 / w as f32 * rw as f32) as i32;
-        let ry = ((y - rect.top) as f32 / h as f32 * rh as f32) as i32;
-        Some((rx.clamp(0, rw - 1), ry.clamp(0, rh - 1)))
+        // 屏幕坐标 → 画面区内坐标 → 与 gpui 事件共用同一套换算
+        super::super::geom::map_frame_point(
+            (x - fx) as f32,
+            (y - fy) as f32,
+            fw as f32,
+            fh as f32,
+            (rw as u32, rh as u32),
+        )
     }
 
     unsafe extern "system" fn mouse_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
@@ -160,6 +198,10 @@ mod imp {
                 tx,
                 remote_w: AtomicI32::new(0),
                 remote_h: AtomicI32::new(0),
+                frame_x: AtomicI32::new(0),
+                frame_y: AtomicI32::new(0),
+                frame_w: AtomicI32::new(0),
+                frame_h: AtomicI32::new(0),
                 pid: std::process::id(),
             })
             .map_err(|_| "input hook 已经装过了".to_string())?;
@@ -210,7 +252,7 @@ mod imp {
     }
 }
 
-pub use imp::{install, set_remote_size};
+pub use imp::{install, set_frame_rect, set_remote_size};
 
 #[cfg(test)]
 mod tests {

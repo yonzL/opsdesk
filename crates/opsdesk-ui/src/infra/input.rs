@@ -12,23 +12,39 @@ mod imp {
         INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
         KEYEVENTF_KEYUP, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN, MOUSEEVENTF_LEFTUP,
         MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE, MOUSEEVENTF_RIGHTDOWN,
-        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_WHEEL, MOUSEINPUT, MOUSE_EVENT_FLAGS, SendInput,
+        MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL, MOUSEINPUT,
+        MOUSE_EVENT_FLAGS, SendInput,
         VIRTUAL_KEY,
     };
 
-    /// 屏幕尺寸（用于把像素坐标换成 0–65535 归一化坐标）。
-    fn screen_size() -> (i32, i32) {
-        use windows::Win32::UI::WindowsAndMessaging::{GetSystemMetrics, SM_CXSCREEN, SM_CYSCREEN};
-        unsafe { (GetSystemMetrics(SM_CXSCREEN), GetSystemMetrics(SM_CYSCREEN)) }
+    /// **虚拟屏**的矩形（多显示器时是所有屏的包围盒，原点可能为负）。
+    ///
+    /// 用 `SM_CXSCREEN/CYSCREEN` 只能拿到主屏，多屏下注入口径必然偏——
+    /// 必须配 `MOUSEEVENTF_VIRTUALDESK` 用虚拟屏坐标。
+    fn virtual_screen() -> (i32, i32, i32, i32) {
+        use windows::Win32::UI::WindowsAndMessaging::{
+            GetSystemMetrics, SM_CXVIRTUALSCREEN, SM_CYVIRTUALSCREEN, SM_XVIRTUALSCREEN,
+            SM_YVIRTUALSCREEN,
+        };
+        unsafe {
+            (
+                GetSystemMetrics(SM_XVIRTUALSCREEN),
+                GetSystemMetrics(SM_YVIRTUALSCREEN),
+                GetSystemMetrics(SM_CXVIRTUALSCREEN),
+                GetSystemMetrics(SM_CYVIRTUALSCREEN),
+            )
+        }
     }
 
+    /// 绝对坐标 → 0..=65535 归一化（按虚拟屏）。
     fn abs_xy(x: i32, y: i32) -> (i32, i32) {
-        let (w, h) = screen_size();
-        let w = w.max(1);
-        let h = h.max(1);
-        // 归一化到 0..=65535；-1 避免正好落在边界外
-        let nx = ((x.clamp(0, w - 1) as i64 * 65535) / (w as i64 - 1).max(1)) as i32;
-        let ny = ((y.clamp(0, h - 1) as i64 * 65535) / (h as i64 - 1).max(1)) as i32;
+        let (vx, vy, vw, vh) = virtual_screen();
+        let vw = vw.max(1);
+        let vh = vh.max(1);
+        let lx = (x - vx).clamp(0, vw - 1);
+        let ly = (y - vy).clamp(0, vh - 1);
+        let nx = ((lx as i64 * 65535) / (vw as i64 - 1).max(1)) as i32;
+        let ny = ((ly as i64 * 65535) / (vh as i64 - 1).max(1)) as i32;
         (nx, ny)
     }
 
@@ -71,7 +87,12 @@ mod imp {
         let input = match ev {
             InputEvent::MouseMove { x, y } => {
                 let (nx, ny) = abs_xy(*x, *y);
-                mouse(MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE, nx, ny, 0)
+                mouse(
+                    MOUSEEVENTF_MOVE | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_VIRTUALDESK,
+                    nx,
+                    ny,
+                    0,
+                )
             }
             InputEvent::MouseButton { button, down, x, y } => {
                 let (nx, ny) = abs_xy(*x, *y);
@@ -83,12 +104,20 @@ mod imp {
                     (2, true) => MOUSEEVENTF_MIDDLEDOWN,
                     _ => MOUSEEVENTF_MIDDLEUP,
                 };
-                mouse(flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE, nx, ny, 0)
+                mouse(
+                    flag | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE | MOUSEEVENTF_VIRTUALDESK,
+                    nx,
+                    ny,
+                    0,
+                )
             }
             InputEvent::Wheel { delta, x, y } => {
                 let (nx, ny) = abs_xy(*x, *y);
                 mouse(
-                    MOUSEEVENTF_WHEEL | MOUSEEVENTF_ABSOLUTE | MOUSEEVENTF_MOVE,
+                    MOUSEEVENTF_WHEEL
+                        | MOUSEEVENTF_ABSOLUTE
+                        | MOUSEEVENTF_MOVE
+                        | MOUSEEVENTF_VIRTUALDESK,
                     nx,
                     ny,
                     *delta as u32,
