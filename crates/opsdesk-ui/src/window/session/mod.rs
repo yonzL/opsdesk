@@ -539,7 +539,13 @@ impl SessionWindow {
                         no_frame = st.no_frame,
                         fg_rejected = st.fg_rejected,
                         geom_rejected = st.geom_rejected,
-                        "钩子统计（40 帧窗口）"
+                        pt_x = st.last_pt_x,
+                        pt_y = st.last_pt_y,
+                        frame_x = st.last_frame_x,
+                        frame_w = st.last_frame_w,
+                        rx = st.last_rx,
+                        ry = st.last_ry,
+                        "钩子统计（40 帧窗口，末次映射的输入/基准/输出）"
                     );
                 }
             }

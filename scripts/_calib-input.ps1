@@ -76,8 +76,7 @@ $logFile = Get-ChildItem $LogDir -ErrorAction SilentlyContinue |
     Where-Object { $_.Name -like 'opsdesk-client.log*' } |
     Sort-Object LastWriteTime | Select-Object -Last 1
 if (-not $logFile) { Fail "找不到 opsdesk-client 日志文件" }
-$n0 = @(Get-Content $logFile.FullName -Encoding UTF8).Count
-Start-Sleep -Milliseconds 100
+# （行数起点在光标挪好之后才记，见下）
 
 # ── 放点 + 只抖一次（避免反馈环把光标带走）
 $sx = $fx + [int]($fw / 2)
@@ -104,6 +103,10 @@ if ($pt.X -lt $fx -or $pt.X -gt ($fx + $fw) -or $pt.Y -lt $fy -or $pt.Y -gt ($fy
     Fail "光标仍不在画面区内（$($pt.X),$($pt.Y)；画面区 x=$fx y=$fy w=$fw h=$fh）"
 }
 "输入点（已挪到画面区）: $($pt.X), $($pt.Y)"
+# 现在才记行数起点：挪动光标本身会产生大量注入，不能算进本次测量
+Start-Sleep -Milliseconds 300
+$n0 = @(Get-Content $logFile.FullName -Encoding UTF8).Count
+"日志行数起点: $n0"
 # 一次极小抖动触发钩子（位移 1px，对换算影响可忽略且可加回来）
 [CalV3]::mouse_event(0x0001, 1, 0, 0, [IntPtr]::Zero)
 Start-Sleep -Milliseconds 250

@@ -55,6 +55,13 @@ mod imp {
         frame_h: AtomicI32,
         /// 本进程 pid：控制模式/前台判定用
         pid: u32,
+        /// 最近一次成功映射的输入/中间量（回调里只写原子量，session 定期读出打印）
+        last_pt_x: AtomicI32,
+        last_pt_y: AtomicI32,
+        last_frame_x: AtomicI32,
+        last_frame_w: AtomicI32,
+        last_rx: AtomicI32,
+        last_ry: AtomicI32,
     }
 
     static STATE: OnceLock<State> = OnceLock::new();
@@ -69,6 +76,13 @@ mod imp {
         pub fg_rejected: u32,
         pub geom_rejected: u32,
         pub sent: u32,
+        /// 最近一次映射：输入 (pt_x, pt_y) 与基准 (frame_x, frame_w) 与输出 (rx, ry)
+        pub last_pt_x: i32,
+        pub last_pt_y: i32,
+        pub last_frame_x: i32,
+        pub last_frame_w: i32,
+        pub last_rx: i32,
+        pub last_ry: i32,
     }
 
     static C_CALLS: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
@@ -89,6 +103,12 @@ mod imp {
             fg_rejected: f(&C_FG),
             geom_rejected: f(&C_GEOM),
             sent: f(&C_SENT),
+            last_pt_x: STATE.get().map(|s| s.last_pt_x.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
+            last_pt_y: STATE.get().map(|s| s.last_pt_y.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
+            last_frame_x: STATE.get().map(|s| s.last_frame_x.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
+            last_frame_w: STATE.get().map(|s| s.last_frame_w.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
+            last_rx: STATE.get().map(|s| s.last_rx.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
+            last_ry: STATE.get().map(|s| s.last_ry.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
         }
     }
     /// 验收开关：`OPSDESK_HOOK_FORCE=1` 时跳过前台判定。**启动时读一次，回调里只读原子量。**
@@ -167,10 +187,20 @@ mod imp {
             fh as f32,
             (rw as u32, rh as u32),
         );
-        if mapped.is_none() {
-            C_GEOM.fetch_add(1, Ordering::Relaxed);
-        } else {
-            C_SENT.fetch_add(1, Ordering::Relaxed);
+        match mapped {
+            None => {
+                C_GEOM.fetch_add(1, Ordering::Relaxed);
+            }
+            Some((rx, ry)) => {
+                C_SENT.fetch_add(1, Ordering::Relaxed);
+                // 记录这次映射的全套数字，session 侧打印出来核对（回调里不能写日志）
+                s.last_pt_x.store(x, Ordering::Relaxed);
+                s.last_pt_y.store(y, Ordering::Relaxed);
+                s.last_frame_x.store(fx, Ordering::Relaxed);
+                s.last_frame_w.store(fw, Ordering::Relaxed);
+                s.last_rx.store(rx, Ordering::Relaxed);
+                s.last_ry.store(ry, Ordering::Relaxed);
+            }
         }
         mapped
     }
@@ -246,6 +276,12 @@ mod imp {
                 frame_w: AtomicI32::new(0),
                 frame_h: AtomicI32::new(0),
                 pid: std::process::id(),
+                last_pt_x: AtomicI32::new(i32::MIN),
+                last_pt_y: AtomicI32::new(i32::MIN),
+                last_frame_x: AtomicI32::new(i32::MIN),
+                last_frame_w: AtomicI32::new(i32::MIN),
+                last_rx: AtomicI32::new(i32::MIN),
+                last_ry: AtomicI32::new(i32::MIN),
             })
             .map_err(|_| "input hook 已经装过了".to_string())?;
 
