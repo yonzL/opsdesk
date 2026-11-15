@@ -82,27 +82,33 @@ Start-Sleep -Milliseconds 100
 # ── 放点 + 只抖一次（避免反馈环把光标带走）
 $sx = $fx + [int]($fw / 2)
 $sy = $fy + [int]($fh / 2)
-# 放点并**校验到位**：SetCursorPos 偶发被别的窗口/焦点变化吃掉，不到位就重试
-$placed = $false
-for ($try = 0; $try -lt 8; $try++) {
-    [void][CalV3]::SetCursorPos($sx, $sy)
-    Start-Sleep -Milliseconds 250
-    $pt = New-Object CalV3+POINT
+# 用 **mouse_event 相对移动**把光标挪到画面区中心。
+# 为什么不用 SetCursorPos：本机是无头/远程桌面，SetCursorPos 直接无效（光标卡在 0,0），
+# 而 mouse_event 的相对移动仍然生效（实测能触发钩子）。
+$pt = New-Object CalV3+POINT
+[void][CalV3]::GetCursorPos([ref]$pt)
+"起始光标: $($pt.X), $($pt.Y)（目标 $sx,$sy）"
+for ($try = 0; $try -lt 60; $try++) {
     [void][CalV3]::GetCursorPos([ref]$pt)
-    if ([Math]::Abs($pt.X - $sx) -le 2 -and [Math]::Abs($pt.Y - $sy) -le 2) {
-        $placed = $true
-        break
-    }
+    $dx = $sx - $pt.X
+    $dy = $sy - $pt.Y
+    if ([Math]::Abs($dx) -le 3 -and [Math]::Abs($dy) -le 3) { break }
+    # 每步不超过 80px，避免大跳
+    $mx = [Math]::Max(-80, [Math]::Min(80, $dx))
+    $my = [Math]::Max(-80, [Math]::Min(80, $dy))
+    [CalV3]::mouse_event(0x0001, $mx, $my, 0, [IntPtr]::Zero)
+    Start-Sleep -Milliseconds 60
 }
-if (-not $placed) { Fail "光标放不到位（期望 $sx,$sy，实际 $($pt.X),$($pt.Y)）：可能有别的窗口抢焦点" }
-"放置点（读回）: $($pt.X), $($pt.Y)"
+[void][CalV3]::GetCursorPos([ref]$pt)
+if ($pt.X -lt $fx -or $pt.X -gt ($fx + $fw) -or $pt.Y -lt $fy -or $pt.Y -gt ($fy + $fh)) {
+    Fail "光标仍不在画面区内（$($pt.X),$($pt.Y)；画面区 x=$fx y=$fy w=$fw h=$fh）"
+}
+"输入点（已挪到画面区）: $($pt.X), $($pt.Y)"
+# 一次极小抖动触发钩子（位移 1px，对换算影响可忽略且可加回来）
 [CalV3]::mouse_event(0x0001, 1, 0, 0, [IntPtr]::Zero)
 Start-Sleep -Milliseconds 250
-$pt2 = New-Object CalV3+POINT
-[void][CalV3]::GetCursorPos([ref]$pt2)
-# 抖动后的真实输入点（本次要换算的就是它）
-$inX = $pt2.X; $inY = $pt2.Y
-"抖动后输入点: $inX, $inY"
+$inX = $pt.X + 1; $inY = $pt.Y
+"实际输入点（含 1px 抖动）: $inX, $inY"
 Start-Sleep -Milliseconds 1200
 
 # ── 理论值（与 infra/geom.rs::map_frame_point 同公式）
