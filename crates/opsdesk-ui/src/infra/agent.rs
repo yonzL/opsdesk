@@ -27,6 +27,25 @@ pub struct BoundKeys {
     pub monitor: Option<String>,
 }
 
+impl BoundKeys {
+    /// 校验绑定关系：两把公钥**不能相同**，且至少要绑一把。
+    ///
+    /// 为什么必须拦：同一把公钥既是控制又是监视时，"服务端按公钥判角色"这条规则失效
+    /// ——用户以为给自己配了只读，实际拿到的是控制权限（TightVNC 里两个密码设一样
+    /// 就是这个问题：先命中主密码，直接得到完全控制）。
+    pub fn validate(&self) -> Result<(), String> {
+        let c = self.control.as_deref().filter(|s| !s.trim().is_empty());
+        let m = self.monitor.as_deref().filter(|s| !s.trim().is_empty());
+        match (c, m) {
+            (None, None) => Err("没有绑定任何公钥：控制与监视至少要绑一把".into()),
+            (Some(c), Some(m)) if c == m => Err(format!(
+                "控制公钥与监视公钥不能相同（都是 {c}）：\
+                 同一把钥匙无法区分控制与监视，会导致只读身份意外获得控制权限"
+            )),
+            _ => Ok(()),
+        }
+    }
+}
 /// 认证后的角色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerRole {
@@ -385,6 +404,10 @@ pub fn serve_loop(
     cfg: AgentConfig,
     max_connections: Option<usize>,
 ) -> std::io::Result<(u16, std::thread::JoinHandle<Vec<SessionReport>>)> {
+    // 启动即校验：配置非法就别开监听（宁可起不来，也不要带着错配置跑）
+    cfg.keys.validate().map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, e)
+    })?;
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let addr = listener.local_addr()?;
     let cfg = Arc::new(cfg);
@@ -408,6 +431,9 @@ pub fn serve_on(
     port: u16,
     cfg: AgentConfig,
 ) -> std::io::Result<(u16, std::thread::JoinHandle<Option<SessionReport>>)> {
+    cfg.keys.validate().map_err(|e| {
+        std::io::Error::new(std::io::ErrorKind::InvalidInput, e)
+    })?;
     let listener = TcpListener::bind(("127.0.0.1", port))?;
     let port = listener.local_addr()?.port();
     let cfg = Arc::new(cfg);
@@ -553,6 +579,54 @@ mod tests {
         drop(reader);
         drop(s);
         (welcome, resps)
+    }
+
+    #[test]
+    fn same_key_for_both_roles_is_rejected() {
+        let keys = BoundKeys {
+            control: Some("SHA256:same".into()),
+            monitor: Some("SHA256:same".into()),
+        };
+        let err = keys.validate().expect_err("同一把钥匙必须被拒");
+        assert!(err.contains("不能相同"), "{err}");
+        assert!(err.contains("只读身份意外获得控制权限"), "原因要说清楚：{err}");
+    }
+
+    #[test]
+    fn empty_padding_is_treated_as_unbound() {
+        let keys = BoundKeys {
+            control: Some("  ".into()),
+            monitor: Some("  ".into()),
+        };
+        assert!(keys.validate().expect_err("都没绑").contains("至少要绑一把"));
+    }
+
+    #[test]
+    fn distinct_keys_pass_validation() {
+        let keys = BoundKeys {
+            control: Some("SHA256:a".into()),
+            monitor: Some("SHA256:b".into()),
+        };
+        assert!(keys.validate().is_ok());
+        // 只绑一把也允许
+        let only_control = BoundKeys {
+            control: Some("SHA256:a".into()),
+            monitor: None,
+        };
+        assert!(only_control.validate().is_ok());
+    }
+
+    #[test]
+    fn serve_loop_refuses_invalid_config() {
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some("SHA256:dup".into()),
+                monitor: Some("SHA256:dup".into()),
+            },
+            inbox: std::env::temp_dir(),
+        };
+        let err = super::serve_loop(0, cfg, Some(1)).expect_err("应拒绝启动");
+        assert!(err.to_string().contains("不能相同"), "{err}");
     }
 
     #[test]

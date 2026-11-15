@@ -259,6 +259,8 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
         .and_then(|p| p.parse().ok())
         .unwrap_or(0);
     let max_conn: Option<usize> = get("--max").and_then(|v| v.parse().ok());
+    // 配置校验失败时给出直白原因并退出（不要带着错配置监听）
+    cfg.keys.validate().map_err(|e| anyhow::anyhow!(e))?;
     let (port, handle) = opsdesk_ui::infra::agent::serve_loop(want_port, cfg, max_conn)
         .map_err(|e| anyhow::anyhow!("监听失败: {e}"))?;
     say(format!("{{\"listening\":{port}}}"));
