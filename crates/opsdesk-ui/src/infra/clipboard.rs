@@ -91,9 +91,15 @@ pub use imp::{get_text, set_text};
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::sync::Mutex;
+
+    /// 剪贴板是**全局唯一的系统资源**，两个测试并行会互相覆盖/清空。
+    /// 用一把锁串起来，否则 write_then_read_roundtrip 会偶发失败（实测出现过一次）。
+    static CLIP_LOCK: Mutex<()> = Mutex::new(());
 
     #[test]
     fn write_then_read_roundtrip() {
+        let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 无桌面会话（服务上下文）时可能打不开剪贴板：允许失败，但不能 panic
         let probe = "opsdesk-clipboard-probe";
         match set_text(probe) {
@@ -107,6 +113,7 @@ mod tests {
 
     #[test]
     fn empty_write_is_allowed() {
+        let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         match set_text("") {
             Ok(()) => {
                 let _ = get_text();
