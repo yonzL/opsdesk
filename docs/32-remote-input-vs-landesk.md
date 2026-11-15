@@ -66,3 +66,65 @@
 
 **不推荐：继续磨低层钩子。** 三轮实测已经把它的脆弱性暴露得很清楚，
 而 LDesk 证明 UI 事件足以支撑生产级远程桌面。
+
+---
+
+## ⚠️ 更正（2026-11-15 晚，用户指出后重新核对）
+
+**本文第一节"LDesk 用 Flutter UI 事件"是错的。** 用户指出：「LDesk 是 LanDesk 的 Flutter 换 gpui 实现」。
+重新核对 `D:\dev_ai\LDesk`（真正的 gpui 版，`crates/ldesk-ui`）：
+
+### LDesk（gpui 版）的真实做法：**也是低层钩子**
+
+`crates/ldesk-ui/src/input_hook.rs` 模块注释原话：
+
+> 为什么不用 gpui 的 `on_mouse_down`：实测（M3 第 8、9 轮）在这套窗口上**连根元素的
+> 鼠标事件都不触发**，与其和窗口库的命中测试纠缠，不如走全局低层钩子，
+> 只在"前台窗口属于本进程"时转发。
+
+所以：
+- 我们选低层钩子**不是绕远路**，与 LDesk 一致；
+- "gpui 元素事件不触发"是**两边独立复现过的结论**，不是我们用法问题；
+- 本文第一、三节基于 Flutter 的对比**作废**（`landesk/` 里 `flutter/`、`src/ui/*.tis` 是上游遗留，
+  不是 LDesk 的实现）。
+
+### LDesk 的具体写法（可直接照搬，`crates/ldesk-ui/src/input_hook.rs`）
+
+```rust
+struct State { tx: Sender<HookEvent>, remote_w: AtomicI32, remote_h: AtomicI32, pid: u32 }
+static STATE: OnceLock<State> = OnceLock::new();        // 回调里只读 OnceLock
+
+unsafe extern "system" fn mouse_proc(code, wparam, lparam) -> LRESULT {
+    if code >= 0 {
+        if let Some(s) = state() {                       // 只读静态
+            let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
+            match msg {
+                WM_MOUSEMOVE => if let Some((rx, ry)) = map_point(x, y) {
+                    let _ = s.tx.send(HookEvent::Move { x: rx, y: ry });   // unbounded，不阻塞
+                },
+                ... 左右键 ...
+            }
+        }
+    }
+    CallNextHookEx(None, code, wparam, lparam)
+}
+```
+
+关键差异（我们 vs LDesk）：
+
+| 点 | LDesk | 我们 | 影响 |
+|---|---|---|---|
+| 通道 | `std::sync::mpsc::channel()`（**无界**） | `sync_channel(4096)` + `try_send` | 无界 send 永不失败，我们满队列会丢 |
+| 换算位置 | **回调内**直接 `GetWindowRect` + 等比缩放 | worker 线程里查共享 layout | 少一次跨线程依赖 |
+| 远端尺寸 | `AtomicI32`（`set_remote_size` 解码后写入） | `Mutex<Option<FrameLayout>>` | 原子量不会锁 |
+| 消费 | session 里 `thread::spawn` + `hook_rx.recv()` | 独立 worker 线程 | 等价 |
+| 坐标口径 | `(x-rect.left)/w * rw`（**整窗等比，v1 不看 letterbox**） | Contain + letterbox | LDesk 承认 v1 精度够用 |
+
+### 结论（修正后）
+
+**照搬 LDesk 的 `input_hook.rs` 结构**，而不是另起一套：
+`OnceLock<State>` + 无界 `mpsc` + 回调内 `GetWindowRect` 等比换算 + session 侧一个 drain 线程。
+我们多出来的 `sync_channel`/`try_send`/worker/`FrameLayout` 互斥锁都可以去掉。
+
+精度上先按 LDesk 的做法（整窗等比，注释里写明"v1 精度够用"），
+要更准再把 `GetWindowRect` 换成 `GetClientRect` + 扣 HUD 高度。

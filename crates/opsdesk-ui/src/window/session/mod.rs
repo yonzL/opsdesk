@@ -219,7 +219,7 @@ impl SessionWindow {
                             v.frame_size = Some(size);
                         }
                         v.start_streaming(cx);
-                        v.start_input_hook();
+                        v.ensure_input_conn();
                         v.status = if control {
                             "已连接（服务端判定：控制）— 画面协议待接入".to_string()
                         } else {
@@ -296,7 +296,7 @@ impl SessionWindow {
     }
     /// 启动低层钩子（只装一次）。gpui 的鼠标事件在画面区不触发，
     /// 所以走 WH_MOUSE_LL / WH_KEYBOARD_LL —— 见 infra/input_hook.rs 顶部说明。
-    fn start_input_hook(&mut self) {
+    fn ensure_input_conn(&mut self) {
         if self.hook_started {
             return;
         }
@@ -330,6 +330,43 @@ impl SessionWindow {
             Ok(()) => tracing::info!("会话：低层钩子已启动"),
             Err(e) => tracing::error!(error = %e, "低层钩子启动失败"),
         }
+    }
+    /// 把窗口内坐标映射成远端像素（等价于 LDesk 的 `CanvasCoords` 换算）。
+    ///
+    /// 依据：画面按 `ObjectFit::Contain` 绘制在画面区矩形里，
+    /// 所以先等比缩放、再在矩形内居中，扣掉 letterbox。
+    /// `rect` = 画面区在窗口内的矩形（由 canvas 在绘制时记录），
+    /// `remote` = 远端分辨率。
+    fn map_to_remote(
+        pos: gpui_kit::Point<gpui_kit::Pixels>,
+        rect: gpui_kit::Bounds<gpui_kit::Pixels>,
+        remote: (u32, u32),
+    ) -> Option<(i32, i32)> {
+        let (rw, rh) = remote;
+        if rw == 0 || rh == 0 {
+            return None;
+        }
+        let pw = rect.size.width.as_f32();
+        let ph = rect.size.height.as_f32();
+        if pw <= 4.0 || ph <= 4.0 {
+            return None;
+        }
+        let scale = (pw / rw as f32).min(ph / rh as f32);
+        if scale <= 0.0 {
+            return None;
+        }
+        let draw_w = rw as f32 * scale;
+        let draw_h = rh as f32 * scale;
+        let off_x = rect.origin.x.as_f32() + (pw - draw_w) / 2.0;
+        let off_y = rect.origin.y.as_f32() + (ph - draw_h) / 2.0;
+        let lx = pos.x.as_f32() - off_x;
+        let ly = pos.y.as_f32() - off_y;
+        if lx < 0.0 || ly < 0.0 || lx > draw_w || ly > draw_h {
+            return None; // letterbox 或画面区外
+        }
+        let rx = (lx / scale).clamp(0.0, rw as f32 - 1.0) as i32;
+        let ry = (ly / scale).clamp(0.0, rh as f32 - 1.0) as i32;
+        Some((rx, ry))
     }
     /// 协议里的显示器选择：0 = 所有屏拼接，1 = 单屏（第一台）。
     fn monitor_selector(&self) -> u8 {
@@ -666,6 +703,100 @@ impl Render for SessionWindow {
                                 "等待被控端画面"
                             })
                             .into_any_element(),
+                    })
+                    .child({
+                        // 绘制时记录自身矩形（等价于 LDesk 的 CanvasCoords），
+                        // 并在 paint 阶段注册**窗口级**鼠标监听：元素命中测试不可靠，
+                        // 但 `Window::on_mouse_event` 是窗口级的，不依赖命中。
+                        let slot = self.image_bounds.clone();
+                        let conn = self.input_conn.clone();
+                        let remote = self.frame_size;
+                        let can_ctrl = self.can_control();
+                        gpui_kit::canvas(
+                            move |bounds, window, _cx| {
+                                slot.set(Some(bounds));
+                                if !can_ctrl {
+                                    return; // 监视会话不转发输入
+                                }
+                                let Some(remote) = remote else {
+                                    return;
+                                };
+                                let conn_m = conn.clone();
+                                let slot_m = slot.clone();
+                                window.on_mouse_event(
+                                    move |ev: &gpui_kit::MouseMoveEvent,
+                                          _phase,
+                                          _w,
+                                          _cx| {
+                                        let Some(r) = slot_m.get() else { return };
+                                        let Some((x, y)) =
+                                            SessionWindow::map_to_remote(ev.position, r, remote)
+                                        else {
+                                            return;
+                                        };
+                                        if let Ok(mut g) = conn_m.lock() {
+                                            if let Some(c) = g.as_mut() {
+                                                let _ = c.send_input_fire(
+                                                    &crate::infra::wire::InputEvent::MouseMove {
+                                                        x,
+                                                        y,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                                let conn_d = conn.clone();
+                                let slot_d = slot.clone();
+                                window.on_mouse_event(
+                                    move |ev: &gpui_kit::MouseDownEvent, _phase, _w, _cx| {
+                                        let Some(r) = slot_d.get() else { return };
+                                        let Some((x, y)) =
+                                            SessionWindow::map_to_remote(ev.position, r, remote)
+                                        else {
+                                            return;
+                                        };
+                                        if let Ok(mut g) = conn_d.lock() {
+                                            if let Some(c) = g.as_mut() {
+                                                let _ = c.send_input_fire(
+                                                    &crate::infra::wire::InputEvent::MouseButton {
+                                                        button: 0,
+                                                        down: true,
+                                                        x,
+                                                        y,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                                let conn_u = conn.clone();
+                                let slot_u = slot.clone();
+                                window.on_mouse_event(
+                                    move |ev: &gpui_kit::MouseUpEvent, _phase, _w, _cx| {
+                                        let Some(r) = slot_u.get() else { return };
+                                        let Some((x, y)) =
+                                            SessionWindow::map_to_remote(ev.position, r, remote)
+                                        else {
+                                            return;
+                                        };
+                                        if let Ok(mut g) = conn_u.lock() {
+                                            if let Some(c) = g.as_mut() {
+                                                let _ = c.send_input_fire(
+                                                    &crate::infra::wire::InputEvent::MouseButton {
+                                                        button: 0,
+                                                        down: false,
+                                                        x,
+                                                        y,
+                                                    },
+                                                );
+                                            }
+                                        }
+                                    },
+                                );
+                            },
+                            |_i, _b, _w, _cx| {},
+                        )
                     })
                     .on_mouse_down(
                         gpui_kit::MouseButton::Left,
