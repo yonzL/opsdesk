@@ -1,3 +1,6 @@
+> 📌 **本文是过程记录，权威入口是 [34-final-handoff.md](34-final-handoff.md)。**
+> 结论已并入 34；本文保留推理过程与当时的证据。
+
 # LDesk 调研汇总与 opsdesk 改造计划
 
 > 来历：2026-11-15 用户要求「组织点 subagent 去调研 LDesk」。

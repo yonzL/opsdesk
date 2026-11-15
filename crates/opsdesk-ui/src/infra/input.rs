@@ -36,16 +36,27 @@ mod imp {
         }
     }
 
-    /// 绝对坐标 → 0..=65535 归一化（按虚拟屏）。
-    fn abs_xy(x: i32, y: i32) -> (i32, i32) {
-        let (vx, vy, vw, vh) = virtual_screen();
+    /// 绝对坐标 → 0..=65535 归一化（按虚拟屏）。抽成纯函数以便单测。
+    pub fn norm_virtual(
+        x: i32,
+        y: i32,
+        vx: i32,
+        vy: i32,
+        vw: i32,
+        vh: i32,
+    ) -> (i32, i32) {
         let vw = vw.max(1);
         let vh = vh.max(1);
         let lx = (x - vx).clamp(0, vw - 1);
         let ly = (y - vy).clamp(0, vh - 1);
         let nx = ((lx as i64 * 65535) / (vw as i64 - 1).max(1)) as i32;
         let ny = ((ly as i64 * 65535) / (vh as i64 - 1).max(1)) as i32;
-        (nx, ny)
+        (nx.clamp(0, 65535) as i32, ny.clamp(0, 65535) as i32)
+    }
+
+    fn abs_xy(x: i32, y: i32) -> (i32, i32) {
+        let (vx, vy, vw, vh) = virtual_screen();
+        norm_virtual(x, y, vx, vy, vw, vh)
     }
 
     fn mouse(flags: MOUSE_EVENT_FLAGS, dx: i32, dy: i32, data: u32) -> INPUT {
@@ -165,6 +176,8 @@ pub fn send_cad() -> Result<(), String> {
     Err("Ctrl+Alt+Del 只在 Windows 上实现".into())
 }
 pub use imp::inject;
+#[cfg(windows)]
+pub use imp::norm_virtual;
 
 /// 干跑开关：只记录、不真正注入。
 ///
@@ -186,6 +199,24 @@ pub fn dry_run() -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[cfg(windows)]
+    #[test]
+    fn virtual_screen_normalization_covers_multi_monitor() {
+        use super::norm_virtual;
+        // 虚拟屏 3200x1080，原点 (-1280, 0)：副屏在主屏左侧
+        // 左边界 → 0；右边界 → 65535；主屏原点 x=0 → 约 1280/3199*65535
+        assert_eq!(norm_virtual(-1280, 0, -1280, 0, 3200, 1080).0, 0);
+        assert_eq!(norm_virtual(1919, 0, -1280, 0, 3200, 1080).0, 65535);
+        let mid = norm_virtual(0, 0, -1280, 0, 3200, 1080).0;
+        assert!(
+            (mid as f64 - 1280.0 / 3200.0 * 65535.0).abs() < 64.0,
+            "主屏原点应落在约 40% 处，实际 {mid}"
+        );
+        // 越界钳制：不 panic、不超范围
+        let (a, b) = norm_virtual(-99999, 99999, -1280, 0, 3200, 1080);
+        assert_eq!((a, b), (0, 65535));
+    }
 
     #[test]
     fn injection_does_not_panic_for_any_event() {

@@ -1,3 +1,6 @@
+> 📌 **本文是过程记录，权威入口是 [34-final-handoff.md](34-final-handoff.md)。**
+> 结论已并入 34；本文保留推理过程与当时的证据。
+
 # 远程输入：LDesk 的成熟做法 vs 我们在 opsdesk 里的自研路线
 
 > 来历：2026-11-15 用户指出「远程桌面 landesk/LDesk 都是成熟的」。

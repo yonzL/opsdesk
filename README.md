@@ -15,13 +15,13 @@
 
 ## 文档（按阅读顺序）
 
-> **接手请先读 [`docs/31-handoff.md`](docs/31-handoff.md)** —— 它是最新权威交接文档：
+> **接手请先读 [`docs/34-final-handoff.md`](docs/34-final-handoff.md)** —— 它是最新权威交接文档：
 > 当前能力表（每条带复验命令）、明确未完成的 4 项、8 个必须知道的坑、CLI 速查、文档新鲜度。
 > 下表是历史设计文档，结论冲突以 31 为准。
 
 | # | 文档 | 内容 |
 |---|---|---|
-| 0 | [`docs/31-handoff.md`](docs/31-handoff.md) | **交接总览（权威，持续更新）** |
+| 0 | [`docs/34-final-handoff.md`](docs/34-final-handoff.md) | **最终交接（唯一权威入口）** |
 | 1 | [`docs/25-decisions.md`](docs/25-decisions.md) | **需求定稿**：所有已确认决策（U/S/T/K/L/D/G 各组）+ 明确不做清单 |
 | 2 | [`docs/23-requirement-analysis.md`](docs/23-requirement-analysis.md) | 真需求 vs 伪需求、13 条 gap、实施顺序 |
 | 3 | [`docs/24-key-permission-model.md`](docs/24-key-permission-model.md) | 密钥与权限：Veyon 源码调研结论 + 我们的 caps 模型 |
