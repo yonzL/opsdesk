@@ -144,7 +144,8 @@ impl SessionWindow {
             hook_started: false,
             status: "正在连接…".into(),
         };
-        me.start_probe(target, key_path, window, cx);
+        let sel = me.monitor_selector();
+        me.start_probe(target, key_path, sel, window, cx);
         me
     }
 
@@ -153,6 +154,7 @@ impl SessionWindow {
         &mut self,
         target: String,
         key_path: std::path::PathBuf,
+        monitor_sel: u8,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
@@ -171,7 +173,7 @@ impl SessionWindow {
                             let mut bytes = 0usize;
                             let mut last: Option<(u32, u32, Vec<u8>)> = None;
                             for _ in 0..3 {
-                                if let Ok((w, h, bgra)) = c.frame() {
+                                if let Ok((w, h, bgra)) = c.frame(monitor_sel) {
                                     frames += 1;
                                     bytes += bgra.len();
                                     last = Some((w, h, bgra));
@@ -299,6 +301,14 @@ impl SessionWindow {
             Err(e) => tracing::error!(error = %e, "低层钩子启动失败"),
         }
     }
+    /// 协议里的显示器选择：0 = 所有屏拼接，1 = 单屏（第一台）。
+    fn monitor_selector(&self) -> u8 {
+        match self.monitors {
+            Monitors::All => 0,
+            Monitors::Single => 1,
+        }
+    }
+
     /// 连续推流：每 250ms 取一帧（约 4 fps），HUD 顺便更新帧率与码率。
     ///
     /// 说明：取帧是**阻塞**调用（内部是同步 socket）。250ms 一轮、单帧几十毫秒，
@@ -334,7 +344,7 @@ impl SessionWindow {
             return;
         };
         let t0 = std::time::Instant::now();
-        let Ok((w, h, jpg)) = client.frame() else {
+        let Ok((w, h, jpg)) = client.frame(self.monitor_selector()) else {
             return;
         };
         let dt = t0.elapsed().as_secs_f64().max(0.001);
@@ -595,11 +605,29 @@ impl Render for SessionWindow {
                     .items_center()
                     .justify_center()
                     .child(match self.frame_path.clone() {
-                        Some(path) => gpui_kit::img(path)
-                            .object_fit(gpui_kit::ObjectFit::Contain)
-                            .w_full()
-                            .h_full()
-                            .into_any_element(),
+                        Some(path) => match self.scale {
+                            // 实际大小：按远端原始像素铺开，超出部分由容器裁切
+                            Scale::Actual => {
+                                let (rw, rh) = self.frame_size.unwrap_or((1024, 768));
+                                div()
+                                    .flex_none()
+                                    .w(gpui_kit::px(rw as f32))
+                                    .h(gpui_kit::px(rh as f32))
+                                    .child(
+                                        gpui_kit::img(path)
+                                            .object_fit(gpui_kit::ObjectFit::Fill)
+                                            .w_full()
+                                            .h_full(),
+                                    )
+                                    .into_any_element()
+                            }
+                            // 适应窗口：等比缩放到容器内
+                            Scale::Fit => gpui_kit::img(path)
+                                .object_fit(gpui_kit::ObjectFit::Contain)
+                                .w_full()
+                                .h_full()
+                                .into_any_element(),
+                        },
                         None => div()
                             .text_color(faint)
                             .child(if self.connected {

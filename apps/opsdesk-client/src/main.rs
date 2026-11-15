@@ -72,6 +72,7 @@ fn run() -> Result<()> {
         Some("--perm-check") => perm_check_cli(&args),
         Some("--agent-serve") => agent_serve_cli(&args),
         Some("--agent-put") => agent_put_cli(&args),
+        Some("--frame-probe") => frame_probe_cli(&args),
         Some("--keygen") => keygen_cli(&args),
         Some(other) => {
             print_help();
@@ -278,6 +279,31 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
         }
         _ => say("{\"role\":null}"),
     }
+    Ok(())
+}
+
+/// 取一帧并打印尺寸与字节数（验证"所有屏/单屏"是否真的生效）。
+///
+/// `--frame-probe --addr ip:port --key priv.key --monitor 0`
+fn frame_probe_cli(args: &[String]) -> Result<()> {
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let addr = get("--addr").unwrap_or_else(|| "127.0.0.1:21118".into());
+    let key = get("--key").ok_or_else(|| anyhow::anyhow!("缺少 --key"))?;
+    let monitor: u8 = get("--monitor").and_then(|v| v.parse().ok()).unwrap_or(0);
+
+    let mut c = opsdesk_ui::infra::client::WireClient::connect(&addr, std::path::Path::new(&key))
+        .map_err(|e| anyhow::anyhow!("连接失败: {e}"))?;
+    let (w, h, jpg) = c.frame(monitor).map_err(|e| anyhow::anyhow!("取帧失败: {e}"))?;
+    c.close();
+    say(format!(
+        "{{\"monitor\":{monitor},\"width\":{w},\"height\":{h},\"jpeg_bytes\":{}}}",
+        jpg.len()
+    ));
     Ok(())
 }
 

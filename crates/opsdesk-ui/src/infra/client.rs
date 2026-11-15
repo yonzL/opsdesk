@@ -178,9 +178,17 @@ impl WireClient {
     }
 
     /// 取一帧画面（服务端抓屏 + JPEG 编码）。返回 (宽, 高, JPEG 字节)。
-    pub fn frame(&mut self) -> Result<(u32, u32, Vec<u8>), String> {
-        wire::write_frame(&mut self.stream, &Request::Frame).map_err(|e| e.to_string())?;
-        wire::read_frame_pixels(&mut self.reader).map_err(|e| format!("读帧失败: {e}"))
+    ///
+    /// `monitor`: 0 = 所有屏拼接，n>=1 = 第 n 台显示器。
+    pub fn frame(&mut self, monitor: u8) -> Result<(u32, u32, Vec<u8>), String> {
+        wire::write_frame(&mut self.stream, &Request::Frame { monitor })
+            .map_err(|e| e.to_string())?;
+        let (w, h, payload) =
+            wire::read_frame_pixels(&mut self.reader).map_err(|e| format!("读帧失败: {e}"))?;
+        if w == 0 && h == 0 {
+            return Err(String::from_utf8_lossy(&payload).to_string());
+        }
+        Ok((w, h, payload))
     }
 
     /// 注入一条键鼠事件。监视角色会被服务端 `Denied`（返回 Err）。
@@ -370,7 +378,7 @@ mod tests {
         let (port, handle) = serve_once(cfg).unwrap();
         let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).expect("握手过");
         assert!(!c.control());
-        match c.frame() {
+        match c.frame(0) {
             Ok((w, h, jpg)) => {
                 assert!(w > 0 && h > 0);
                 assert_eq!(&jpg[0..2], &[0xFF, 0xD8], "应是 JPEG 数据");

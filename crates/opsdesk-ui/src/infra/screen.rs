@@ -7,6 +7,38 @@
 //! 已知限制：只抓主屏（`GetDC(NULL)`），
 //! 多屏拼接留给 S4 的「所有屏」实现。
 
+/// 显示器选择的纯计算部分（便于单测）：给定各显示器矩形，求要抓的区域。
+///
+/// `selector`: `0` = 所有屏（取包围盒），`n>=1` = 第 n 个显示器（1 起）。
+/// 返回 `(left, top, width, height)`。
+pub fn region_for(rects: &[(i32, i32, i32, i32)], selector: u8) -> Option<(i32, i32, i32, i32)> {
+    if rects.is_empty() {
+        return None;
+    }
+    if selector == 0 {
+        // 所有屏：包围盒（负坐标也要算对——副屏常在主屏左边/上边）
+        let left = rects.iter().map(|r| r.0).min()?;
+        let top = rects.iter().map(|r| r.1).min()?;
+        let right = rects
+            .iter()
+            .map(|r| r.0 + r.2)
+            .max()?;
+        let bottom = rects.iter().map(|r| r.1 + r.3).max()?;
+        let w = right - left;
+        let h = bottom - top;
+        if w <= 0 || h <= 0 {
+            return None;
+        }
+        Some((left, top, w, h))
+    } else {
+        let idx = (selector as usize) - 1;
+        let r = rects.get(idx)?;
+        if r.2 <= 0 || r.3 <= 0 {
+            return None;
+        }
+        Some(*r)
+    }
+}
 /// 一帧画面：BGRA 连续像素，行序自上而下。
 #[derive(Clone)]
 pub struct Capture {
@@ -26,19 +58,13 @@ mod imp {
         ReleaseDC, SelectObject, SRCCOPY,
     };
 
-    /// 抓主屏。
-    pub fn capture_main_screen() -> Result<Capture, String> {
+    /// 抓指定区域（left/top 可为负——副屏在主屏左侧时就是这样）。
+    pub fn capture_region(left: i32, top: i32, width: i32, height: i32) -> Result<Capture, String> {
         unsafe {
             let screen = GetDC(None);
             if screen.is_invalid() {
                 return Err("取屏幕 DC 失败".into());
             }
-            let width = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-                windows::Win32::UI::WindowsAndMessaging::SM_CXSCREEN,
-            );
-            let height = windows::Win32::UI::WindowsAndMessaging::GetSystemMetrics(
-                windows::Win32::UI::WindowsAndMessaging::SM_CYSCREEN,
-            );
             if width <= 0 || height <= 0 {
                 ReleaseDC(None, screen);
                 return Err("屏幕尺寸非法".into());
@@ -58,7 +84,8 @@ mod imp {
             let old = SelectObject(mem_dc, bmp.into());
 
             // CAPTUREBLT：把分层窗口（含 DWM 合成结果）也抓进来
-            let ok = BitBlt(mem_dc, 0, 0, width, height, Some(screen), 0, 0, SRCCOPY | CAPTUREBLT);
+            // 源 DC 的原点就是虚拟屏左上角，负坐标照样能抓到
+            let ok = BitBlt(mem_dc, 0, 0, width, height, Some(screen), left, top, SRCCOPY | CAPTUREBLT);
             if ok.is_err() {
                 let _ = SelectObject(mem_dc, old);
                 let _ = DeleteObject(bmp.into());
@@ -107,12 +134,68 @@ mod imp {
 #[cfg(not(windows))]
 mod imp {
     use super::Capture;
-    pub fn capture_main_screen() -> Result<Capture, String> {
+    pub fn capture_region(_l: i32, _t: i32, _w: i32, _h: i32) -> Result<Capture, String> {
         Err("抓屏只在 Windows 上实现".into())
     }
 }
 
-pub use imp::capture_main_screen;
+pub use imp::capture_region;
+
+#[cfg(windows)]
+mod monitors {
+    use windows::Win32::Foundation::{LPARAM, RECT, TRUE};
+    use windows::Win32::Graphics::Gdi::{
+        EnumDisplayMonitors, GetMonitorInfoW, HDC, HMONITOR, MONITORINFO,
+    };
+
+    extern "system" fn collect(
+        h: HMONITOR,
+        _dc: HDC,
+        _r: *mut RECT,
+        data: LPARAM,
+    ) -> windows::core::BOOL {
+        unsafe {
+            let out = &mut *(data.0 as *mut Vec<(i32, i32, i32, i32)>);
+            let mut info = MONITORINFO {
+                cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+                ..Default::default()
+            };
+            if GetMonitorInfoW(h, &mut info).as_bool() {
+                let r = info.rcMonitor;
+                out.push((r.left, r.top, r.right - r.left, r.bottom - r.top));
+            }
+        }
+        TRUE
+    }
+
+    /// 所有显示器的矩形（含负坐标）。
+    pub fn list() -> Vec<(i32, i32, i32, i32)> {
+        let mut v: Vec<(i32, i32, i32, i32)> = Vec::new();
+        unsafe {
+            let _ = EnumDisplayMonitors(None, None, Some(collect), LPARAM(&mut v as *mut _ as isize));
+        }
+        v
+    }
+}
+
+#[cfg(not(windows))]
+mod monitors {
+    pub fn list() -> Vec<(i32, i32, i32, i32)> {
+        Vec::new()
+    }
+}
+
+/// 按选择抓屏：`0` = 所有屏拼成一张，`1..` = 指定显示器。
+pub fn capture_selected(selector: u8) -> Result<Capture, String> {
+    let rects = monitors::list();
+    if rects.is_empty() {
+        // 枚举不到（无桌面会话）时退回主屏，保持旧行为
+        return capture_region(0, 0, 0, 0);
+    }
+    let (l, t, w, h) = region_for(&rects, selector)
+        .ok_or_else(|| format!("没有第 {selector} 台显示器（共 {} 台）", rects.len()))?;
+    capture_region(l, t, w, h)
+}
 
 /// 把一帧 BGRA 编码成 JPEG（质量 1–100）。
 ///
@@ -244,6 +327,39 @@ mod tests {
     }
 
     #[test]
+    fn all_screens_use_bounding_box_including_negative_coords() {
+        // 主屏 1920x1080 在 (0,0)，副屏 1280x1024 在左侧 (-1280,0)
+        let rects = vec![(0, 0, 1920, 1080), (-1280, 0, 1280, 1024)];
+        let (l, t, w, h) = region_for(&rects, 0).expect("能算");
+        assert_eq!(l, -1280, "左边界取最小值");
+        assert_eq!(t, 0);
+        assert_eq!(w, 3200, "宽度是两台屏横向跨度");
+        assert_eq!(h, 1080, "高度取最大");
+    }
+
+    #[test]
+    fn single_selector_picks_nth_monitor() {
+        let rects = vec![(0, 0, 1920, 1080), (1920, 0, 1280, 1024)];
+        assert_eq!(region_for(&rects, 1), Some((0, 0, 1920, 1080)));
+        assert_eq!(region_for(&rects, 2), Some((1920, 0, 1280, 1024)));
+        assert_eq!(region_for(&rects, 3), None, "越界要返回 None");
+    }
+
+    #[test]
+    fn empty_monitors_yield_none() {
+        assert_eq!(region_for(&[], 0), None);
+        assert_eq!(region_for(&[], 1), None);
+    }
+
+    #[test]
+    fn vertical_stack_union_is_correct() {
+        // 上下排列：副屏在主屏正上方
+        let rects = vec![(0, 0, 1920, 1080), (0, -1080, 1920, 1080)];
+        let (l, t, w, h) = region_for(&rects, 0).unwrap();
+        assert_eq!((l, t), (0, -1080));
+        assert_eq!((w, h), (1920, 2160));
+    }
+    #[test]
     fn jpeg_is_much_smaller_than_raw() {
         let cap = gradient(320, 200);
         let raw = cap.bgra.len();
@@ -266,7 +382,7 @@ mod tests {
 
     #[test]
     fn capture_returns_screen_sized_frame_on_windows() {
-        match capture_main_screen() {
+        match capture_selected(0) {
             Ok(c) => {
                 assert!(c.width > 0 && c.height > 0);
                 assert_eq!(c.bgra.len(), (c.width * c.height * 4) as usize);

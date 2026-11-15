@@ -72,8 +72,8 @@ pub enum Request {
     List { dir: String },
     /// 探测服务是否在线（探活）
     Ping,
-    /// 请求一帧画面（S4）
-    Frame,
+    /// 请求一帧画面（S4）。`monitor`: 0 = 所有屏拼接，n>=1 = 第 n 台显示器
+    Frame { monitor: u8 },
     /// 注入键鼠事件（仅控制角色；监视角色会被服务端拒绝）
     Input { ev: InputEvent },
     /// 设置被控端剪贴板文本（仅控制角色）
@@ -149,6 +149,12 @@ pub fn read_frame_pixels<R: Read>(r: &mut R) -> std::io::Result<(u32, u32, Vec<u
     let width = u32::from_be_bytes(head[0..4].try_into().unwrap());
     let height = u32::from_be_bytes(head[4..8].try_into().unwrap());
     let len = u32::from_be_bytes(head[8..12].try_into().unwrap());
+    // 宽=0 是约定的"错误帧"：负载是 UTF-8 错误文本（抓屏失败时用）
+    if width == 0 && height == 0 && len > 0 && len <= MAX_FRAME {
+        let mut msg = vec![0u8; len as usize];
+        r.read_exact(&mut msg)?;
+        return Ok((0, 0, msg));
+    }
     // 只做上界与基本校验：JPEG 是变长的，不能再按 w*h*4 比对
     if len == 0 || len > MAX_FRAME || width == 0 || height == 0 {
         return Err(std::io::Error::new(
@@ -222,6 +228,16 @@ mod tests {
         let (w, h, back) = read_frame_pixels(&mut rd).unwrap();
         assert_eq!((w, h), (4, 3));
         assert_eq!(back, pixels);
+    }
+
+    #[test]
+    fn error_frame_carries_message() {
+        let mut buf = Vec::new();
+        write_frame_pixels(&mut buf, 0, 0, "没有第 3 台显示器".as_bytes()).unwrap();
+        let mut rd = buf.as_slice();
+        let (w, h, msg) = read_frame_pixels(&mut rd).unwrap();
+        assert_eq!((w, h), (0, 0), "宽高都是 0 表示错误帧");
+        assert_eq!(String::from_utf8_lossy(&msg), "没有第 3 台显示器");
     }
 
     #[test]

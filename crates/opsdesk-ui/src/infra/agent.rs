@@ -223,7 +223,7 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                 // 存到被控端自己的 inbox，回路径给客户端
                 let name = format!("screenshot-{}.jpg", crate::infra::logfile::today());
                 let path = cfg.inbox.join(&name);
-                match crate::infra::screen::capture_main_screen().and_then(|c| {
+                match crate::infra::screen::capture_selected(0).and_then(|c| {
                     crate::infra::screen::encode_jpeg(&c, 85)
                 }) {
                     Ok(jpg) => {
@@ -243,18 +243,19 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                     )?,
                 }
             }
-            Request::Frame => {
+            Request::Frame { monitor } => {
                 // 两种角色都能看（监视角色本来就是"只看+截图"）
                 // 抓屏后立刻压成 JPEG（原始 BGRA 太大，见 screen.rs 注释）
-                match crate::infra::screen::capture_main_screen().and_then(|c| {
+                match crate::infra::screen::capture_selected(monitor).and_then(|c| {
                     crate::infra::screen::encode_jpeg(&c, 70).map(|jpg| (c.width, c.height, jpg))
                 }) {
                     Ok((w, h, jpg)) => wire::write_frame_pixels(&mut writer, w, h, &jpg)?,
-                    Err(e) => wire::write_frame(
+                    // 错误也走裸帧协议（宽=0），否则客户端会把 JSON 当像素读，出现乱码尺寸
+                    Err(e) => wire::write_frame_pixels(
                         &mut writer,
-                        &Response::Error {
-                            reason: format!("抓屏失败: {e}"),
-                        },
+                        0,
+                        0,
+                        format!("抓屏失败: {e}").as_bytes(),
                     )?,
                 }
             }
