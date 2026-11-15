@@ -364,6 +364,7 @@ mod imp {
         // 回调里只做一次非阻塞投递。任何阻塞（读环境变量、拿日志锁、socket 写）
         // 都会让 Windows 在 300ms 后静默摘掉钩子——这是实测出来的硬约束。
         if code >= 0 {
+            HOOK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(tx) = TX.get() {
                 let info = &*(lparam.0 as *const MSLLHOOKSTRUCT);
                 let _ = tx.try_send(RawEvent {
@@ -381,6 +382,7 @@ mod imp {
 
     unsafe extern "system" fn keyboard_proc(code: i32, wparam: WPARAM, lparam: LPARAM) -> LRESULT {
         if code >= 0 {
+            HOOK_HITS.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
             if let Some(tx) = TX.get() {
                 let info = &*(lparam.0 as *const KBDLLHOOKSTRUCT);
                 let w = wparam.0 as u32;
