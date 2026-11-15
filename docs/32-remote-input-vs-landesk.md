@@ -128,3 +128,62 @@ unsafe extern "system" fn mouse_proc(code, wparam, lparam) -> LRESULT {
 
 精度上先按 LDesk 的做法（整窗等比，注释里写明"v1 精度够用"），
 要更准再把 `GetWindowRect` 换成 `GetClientRect` + 扣 HUD 高度。
+
+---
+
+## ⚠️ 更正二（深入调研后，推翻"照搬即可"的结论）
+
+`docs/research/landesk-input.md`（771 行、逐条带行号）给出四条硬结论：
+
+### 1. **LDesk 的鼠标链路当前是断的，不能当"可用参考"**
+
+`set_remote_size()`（`LDesk/crates/ldesk-ui/src/input_hook.rs:46`）**全仓无调用点**
+→ `map_point()` 因 `remote_w<=0` 恒返回 `None` → **鼠标事件全部被静默丢弃**。
+键盘不受影响（不走 map_point），所以"键盘能用、鼠标不能用"是它的现状。
+
+### 2. **它的选择理由本身就不成立（它自己事后承认了）**
+
+模块注释写"gpui 鼠标事件不触发"，但 `docs/12-m3-progress.md:1355` 事后承认：
+> 「gpui 鼠标其实是通的，之前点不动是**坐标算错**」
+
+所以"gpui 事件不可靠"这个前提**站不住**。我们照抄这条理由是不严谨的。
+
+### 3. **两套坐标口径并存，同一点击会落到不同像素**
+
+| 路径 | 口径 | 位置 |
+|---|---|---|
+| 钩子 | `GetWindowRect`（**含边框标题栏**）整窗等比，不扣 HUD、不看 letterbox | `input_hook.rs:70-78` |
+| gpui 元素事件 | `rect + letterbox + HUD` 完整换算，但**全仓无调用点（死代码）** | `session_window.rs:71-96` |
+
+我们照搬后继承了同样的分裂：`infra/input_hook.rs` 整窗等比 vs `session/mod.rs::map_to_remote` 带 letterbox。
+
+### 4. **我们的"验收数据"是假绿（这条最要紧）**
+
+`OPSDESK_HOOK_FORCE=1` 只跳过 pid 判定，但**仍然拿 `GetForegroundWindow()` 的矩形**做基准。
+自动化时前台是别的程序（DSH），于是：
+- 坐标是用**别人窗口的矩形**算出来的，数字看着合理，实际毫无意义；
+- 第 51 轮记录的 `inject pointer x=2438 y=1089` 就是这么来的，**不能作为"精度已通"的证据**。
+
+### 5. 注入侧的独立缺陷（与钩子无关）
+
+`infra/input.rs` 用 `SM_CXSCREEN` 归一化且**没有 `MOUSEEVENTF_VIRTUALDESK`**
+→ 多显示器下注入口径必然偏（LDesk 用 `SM_CXVIRTUALSCREEN` + `VIRTUALDESK`）。
+
+## 修正后的正确做法（下一轮按此做）
+
+1. **不要依赖 `GetForegroundWindow`**：会话窗口打开后，把**自己窗口的屏幕矩形**写进 hook 的
+   `State`（`AtomicI32` × 4），回调只用它。这样前台是谁都不影响，验收数据才可信。
+2. **只保留一套坐标口径**：以 `map_to_remote`（rect + letterbox + HUD）为准，
+   钩子侧把屏幕坐标减掉窗口原点后，交给同一个函数换算。
+3. **注入侧补 `MOUSEEVENTF_VIRTUALDESK` + 虚拟屏尺寸**，多屏才不会偏。
+4. `OPSDESK_HOOK_FORCE` 的语义改成"不做前台判定"，而不是"换基准"——基准永远是我们自己的窗口。
+
+## 附：LDesk 其他可借鉴/不可借鉴的点（详见 research 报告）
+
+- ❌ 不支持的：SAS（`SendSAS` 全仓 0 命中）、中文/IME（不填 unicode）、滚轮/中键（未采集）、
+  `WM_SYSKEYDOWN`（未处理 → Alt 组合异常）、多显示器（`display_info` 硬编码 1920x1080）
+- ✅ 值得抄的：`SendInput` 失败后的 `legacy_inject` 兜底 + 全维诊断日志
+  （desktop/winsta/IL/fg/光标前后，`inject/win.rs:162-181`）、
+  桌面切换访问掩码必须 `0x1|0x80|0x100` 否则 `ACCESS_DENIED(5)`
+- ⚠️ 它的服务端有界 `sync_channel(64)` + 满即丢 → 移动洪泛会挤掉点击；
+  客户端无节流/合并/批量

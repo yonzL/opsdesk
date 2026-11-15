@@ -634,8 +634,9 @@ impl ldesk_transport::InputSink for WinInputSink {
 | 滚轮/中键 | 两者都未采集（`input_hook.rs:24-29,87-101`） | opsdesk 协议**已有** `Wheel { delta, x, y }`（`infra/wire.rs:57`），但 hook 不产生 → 未接线 | ⚠️ opsdesk 有协议位、无采集 |
 | 按键编号 | `1=左 2=右`（`input_hook.rs:95`） | hook 侧 `button-1` 转成 `0=左 1=右`（锚点 `button.saturating_sub(1)`，`session/mod.rs:340-341`） | ✅ 适配正确，但两套编号并存易错，建议在协议注释里钉死 |
 | 注入侧归一化 | `SM_CXVIRTUALSCREEN` + `MOUSEEVENTF_VIRTUALDESK`（`inject/win.rs:84-93,237-247`） | `SM_CXSCREEN`（主屏）且**没有 `MOUSEEVENTF_VIRTUALDESK`**，除数用 `w-1`（`infra/input.rs:20-33`） | ❗ **多屏必偏**：第二屏起坐标会被压回主屏范围 |
-| 注入失败处理 | `sent==0` → `legacy_inject` → 仍失败才报错；全维诊断日志（`inject/win.rs:162-181`） | `SendInput` 调用（`infra/input.rs:15`），未见 `sent==0` 分支/legacy 兜底/桌面切换（需在 opsdesk 侧继续核对） | ⚠️ 待补齐（建议按 3.12/3.13 照搬） |
-| 队列 | 有界 `sync_channel(64)` + `try_send`（`inject/win.rs:33-48`；`main.rs:300`） | 待核对 opsdesk 注入线程实现（`infra/input.rs` 仅 174 行，无排队层迹象） | ⚠️ 建议照搬有界+丢弃语义 |
+| 注入失败处理 | `sent==0` → `legacy_inject`（`mouse_event`/`keybd_event`）→ 仍失败才报错；每次注入打全维诊断日志（`inject/win.rs:162-181`） | **有** `sent==0` 判断并返回 `Err("SendInput 返回 0（桌面会话不可用？）")`（锚点 `pub fn inject`，`infra/input.rs:99-102`）；但**无 legacy 兜底、无桌面切换、无诊断日志**（`infra/input.rs:70-104` 全文） | ⚠️ 半覆盖：错误能上去，排障信息与兜底缺失（按 3.12/3.13 补） |
+| 队列 | 有界 `sync_channel(64)` + `try_send`（`inject/win.rs:33-48`；`main.rs:300`） | **无排队层**：`inject(ev)` 是同步函数，直接在调用线程 `SendInput`（`infra/input.rs:70-104`，全文 174 行无 channel/线程） | ⚠️ 建议照搬有界队列 + 专用注入线程（否则调用方被 `SendInput` 阻塞） |
+| Ctrl+Alt+Del(SAS) | **未找到**任何 SAS 支持（`SendSAS` 全仓 0 命中），只能靠 vk 序列近似 | 有 `pub fn send_cad()`：用 `inject` 发 Ctrl+Alt+Delete 的 vk 序列，注释明确写"普通桌面进程无法直接注入 SAS，真实实现要 `SendSAS`，需 winsta0\\\\Winlogon 上下文"（`infra/input.rs:115-132`） | ⭐ opsdesk 已有近似实现 + 正确 TODO；LDesk 连近似都没有 |
 | 权限闸门 | `accepts_input()` 定义但注入分发处未调用（`ldesk-host/src/lib.rs:100-103`；`transport/lib.rs:796-807`） | opsdesk 客户端侧 `can_control()` 先拦（锚点 `fn can_control`，`session/mod.rs:469` 调用、`511-514` 定义），服务端另有权限层（不在本次范围） | ⭐ opsdesk 前端拦截更早 |
 | 验收开关 | 无钩子强制开关；靠 CLI `--click/--pointer/--run` 旁路（`transport/lib.rs:1593-1654`；`apps/ldesk-client/src/main.rs:333`） | `OPSDESK_HOOK_FORCE=1`（`infra/input_hook.rs:52-53,154-157`） | ⭐ opsdesk 有该能力，但需按上表的 FORCE 缺陷修 rect 来源 |
 
@@ -718,6 +719,18 @@ impl ldesk_transport::InputSink for WinInputSink {
   照抄 `sent==0 → legacy_inject` 与全维日志（第 162-181 行，诊断函数 327-437）；
   有界队列 `sync_channel(64)` + `try_send`（第 33-48 行）；
   桌面切换保留"先直连、失败才切"，访问掩码 `0x1|0x80|0x100`（第 279-281 行）。
+- 注：opsdesk 已有 `sent==0` 检查并返回错误（`infra/input.rs:99-102`），所以这一条是**加厚**而不是从零补。
+
+### P1-4 Ctrl+Alt+Del：把近似方案标清楚，别让它冒充 SAS
+
+- LDesk **完全没有** SAS（`SendSAS` 全仓 0 命中）；opsdesk 有 `send_cad()` 用 vk 序列近似，注释已经写明
+  "普通桌面进程无法直接注入 SAS，真实实现要 `SendSAS`，需 `winsta0\Winlogon` 上下文"（`infra/input.rs:115-132`）。
+- 动作：
+  1. 保留近似实现，但**在 UI 上明确标注**"近似注入"（现在 `session/mod.rs` 的按钮文案是"待协议接入"，与实现对不上——要么接上 `send_cad`，要么把实现标为实验性）；
+  2. 真 SAS 路线：被控端服务（LocalSystem）打开 `Winlogon` 桌面 → `SendSAS(false)`；这要求
+     `Software\Microsoft\Windows\CurrentVersion\Policies\System\SoftwareSASGeneration` 允许，
+     属于被控端部署期配置，客户端侧永远只需要发一个"SAS 请求"标记；
+  3. 协议侧建议单独定义 `InputEvent::Sas`，而不是用 vk 序列冒充（否则被控端无法区分"用户按了 Ctrl+Alt+Del"与"SAS 请求"）。
 
 ### P2-1 降低端到端延迟的可观测性
 
@@ -754,5 +767,5 @@ impl ldesk_transport::InputSink for WinInputSink {
 | 客户端滚轮采集中键采集 | 无（`input_hook.rs` 内 `WHEEL/MBUTTON` 0 命中） |
 | 修饰键采样（`GetKeyState`） | 无；`modifiers` 恒 0（`transport/lib.rs:1770`） |
 | `MapVirtualKey`/扫描码转换 | 全仓 0 命中 |
-| `set_remote_size` 调用点 | 全仓 0（定义于 `input_hook.rs:46`）→ 见 §一.3 |
+| `set_remote_size` 调用点（**仅 LDesk**） | LDesk 全仓 0 次（定义于 `input_hook.rs:46`）→ 见 §一.3；opsdesk 已有 1 次（`session/mod.rs:453`） |
 | `to_remote` 调用点 | 全仓 0（定义于 `session_window.rs:71`）→ 见 §二 2.7 |

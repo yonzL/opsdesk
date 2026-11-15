@@ -14,7 +14,7 @@
 2. **工具条按钮不是 `Button` 也不是 gpui `Action`**：是 `div().px_2().py_1().on_mouse_down(Left, …)` 手搓的，共 3 个（发送文件 / 发送目录 / 断开），无 hover、无 tooltip、无 id（`session_window.rs:99-138`、`:213-215`）。之所以还额外挂 `Ctrl+Alt+F10/F11` 全局热键，是因为**这套窗口收不到 gpui 鼠标事件**（`session_window.rs:153`、`hotkey.rs:3-5`、`input_hook.rs:3-5`）。
 3. **HUD 是一行格式化字符串**，不是 `h_flex` + 固定宽度列：`format!("{} | 采集 {} 编解码 {} 帧率 {:.1}fps 码率 {:.2}Mbps RTT {:.1}ms {}", …)`（`session_window.rs:176-179`），另加第二行文件进度（`:196-203`）。好处是省事，坏处是指标一变整行文字左右抖动，扫读体验差。要抄就该抄 LDesk **推送窗口**的固定列宽写法（`push_window.rs:85-92`、`:367-425`）。
 4. **多窗口 = 多进程**：双击主机就 `Command::new(exe).arg("--ui").arg(addr).spawn()` 起一个新进程（`book_window.rs:938-949` + `main.rs:94-104`），关窗直接 `cx.quit()` 退进程（`session_window.rs:130-133`）。因此**单例与窗口上限在 LDesk 的代码里「未找到」**；只在需求文档里写过「每台单例、最多 4 个」（`docs/26-session-ui-baseline.md:11`），从未落地。
-5. **真正值得照搬的是三样东西**：①「每帧新建 `Arc<RenderImage>` + 16ms 只取最新帧」的画面管线（`:437-462`，含 atlas 泄漏与 BGRA 红蓝坑）；②`Button` 承载 tooltip 这套"能点才有 tooltip"的写法（`book_chrome.rs:29-31`、`book_tree.rs:668-677`、`book_menu.rs:184-194`）；③一批写死在注释里的 gpui 踩坑（见第五节）。窗口尺寸/位置记忆、主题跟随、实际大小缩放这三项 LDesk **未找到**，opsdesk 反而已经做得更好。
+5. **真正值得照搬的是三样东西**：①「每帧新建 `Arc<RenderImage>` + 16ms 只取最新帧」的画面管线（`:437-462`，含 atlas 泄漏与 BGRA 红蓝坑）；②`Button` 承载 tooltip 这套"能点才有 tooltip"的写法（`book_chrome.rs:29-31`、`book_tree.rs:668-677`、`book_menu.rs:184-194`）；③一批写死在注释里的 gpui 踩坑（见附录 A）。窗口尺寸/位置记忆、主题跟随、实际大小缩放这三项 LDesk **未找到**，opsdesk 反而已经做得更好。
 
 ---
 
@@ -29,7 +29,7 @@
 | 4 | 多窗口/单例/上限 | 每个会话 = 独立进程（`--ui addr`）；单例、上限、聚焦已有窗口 **未找到**（全仓 grep `单例`/`上限` 仅命中无关注释） | 起进程 `book_window.rs:938-949`；CLI 分派 `main.rs:94-104`；`run_ex` 起窗 `session_window.rs:237-242`、`:421-424`；需求侧只有文档 `docs/26-session-ui-baseline.md:11` |
 | 5 | 主题跟随 | 会话窗口**完全没接主题**：颜色全硬编码；`gpui_component::init`/`Theme::change` 只在通讯录与推送窗口里调；`ThemeMode` 全仓仅 2 处且都是硬编码 `Dark`。「跟随系统 / 浅色深色切换」**未找到** | 硬编码 `session_window.rs:112-113`、`:192-193`、`:200-201`、`:212`、`:221`；`book_window.rs:1342-1344`；`push_window.rs:584-585`；结论依据 `docs/gpui/findings.md:30`、`:41-45` |
 | 6 | 缩放（适应窗口/实际大小） | 只有 `ObjectFit::Contain` 一种；「实际大小」**未找到**。坐标换算手写在 `to_remote()`：`scale = min(avail_w/iw, avail_h/ih)` 后居中，且把 HUD 高度**写死 `px(28.0)`**；`input_hook::map_point` 又是另一套（整窗等比、忽略 letterbox 与 HUD） | `object_fit` `session_window.rs:224`；`to_remote` `:70-96`（HUD 28px 在 `:76`、`:87`）；第二套映射 `input_hook.rs:53-79`（注释 `:75`） |
-| 7 | 注释里写死的坑 | 见第五节，共 14 条（frame/atlas、BGRA、鼠标事件收不到、只取最新帧、推送超时、浮层坐标、comdlg32、窄窗溢出、TitleBar 底色、TreeItem/uniform_list、ListItem 没 tooltip、菜单必须是 Action、菜单进内容流、Tooltip 无 Root） | 逐条列在第五节 |
+| 7 | 注释里写死的坑 | 见附录 A，共 14 条（frame/atlas、BGRA、鼠标事件收不到、只取最新帧、推送超时、浮层坐标、comdlg32、窄窗溢出、TitleBar 底色、TreeItem/uniform_list、ListItem 没 tooltip、菜单必须是 Action、菜单进内容流、Tooltip 无 Root） | 逐条列在附录 A |
 | 8 | 窗口尺寸/位置记忆 | **未找到**：没有任何 bounds 落盘/恢复；四个窗口每次启动都 `Bounds::centered(固定 size)` | 通讯录 520×820 `book_window.rs:1349-1353`；推送 880×560 `push_window.rs:589-593`；编辑/新增对话框 420×280 `book_window.rs:471-475`、`:617-621`；会话窗口 `WindowOptions::default()` `session_window.rs:424`；grep `window_state/save_bounds/last_bounds/restore` 零命中 |
 
 ---
@@ -448,7 +448,86 @@ pub fn title_bar(
 
 ---
 
-## 五、被写在注释里的 gpui / gpui-kit 坑（逐条摘录）
+## 五、与 opsdesk 现状的差异
+
+opsdesk 参照文件：`crates/opsdesk-ui/src/window/session/mod.rs`（1002 行）、`window/settings/mod.rs`（282 行）。
+
+> ⚠️ 行号时效：`window/session/mod.rs` 在本报告写作期间**正被并行修改**（`2026-11-15 12:55` 仍在校验），其行号会漂移；本节已按该时间点校正一次。若行号对不上，以行内引用的**符号名/字符串**（如 `MAX_SESSIONS`、`#session-frame`、`window_min_size`）为准重搜。`settings/mod.rs`、`book/mod.rs`、`infra/config.rs` 在本轮内未变。
+
+| 维度 | LDesk（参考实现） | opsdesk（现状） | 判定 |
+|---|---|---|---|
+| 窗口壳 | **无 TitleBar**，`WindowOptions::default()`（`session_window.rs:424`）；连窗口标题文案都没有 | `TitleBar::new().bg(title_bar).child("远程会话 · {target}")` + `TitleBar::window_options()`（`session/mod.rs:674-677`、`:887`） | opsdesk 更完整；但 `.bg()` 的写法撞了 LDesk 的坑（见建议 R1） |
+| 工具条控件 | 自绘 `div` + `on_mouse_down`，**无 tooltip / 无 hover / 无 id / 非 Button**（`session_window.rs:99-138`） | 官方 `Button` + `.label()` + `.ghost()` + `.tooltip()` + `.when(can_ctrl, …)`，6 个按钮（`session/mod.rs:527-600`） | **opsdesk 明显更好**，不要回退 |
+| 工具条内容 | 3 个：发送文件 / 发送目录 / 断开（`session_window.rs:213-215`） | 6 个：单屏→所有屏、适应窗口→实际大小、文本剪贴板、Ctrl+Alt+Del、截图、断开（`session/mod.rs:535-599`） | opsdesk 已覆盖 LDesk；相对 LDesk `docs/26-session-ui-baseline.md:74-75` 的 9 控件 + 电源菜单，两边都还缺「画质预设 / 帧率上限 / 全屏 / HUD 开关 / 电源▾」 |
+| HUD | 一条拼好的字符串 + 第二行文件行，每秒刷新一次（`session_window.rs:176-203`、`:163-171`） | `h_flex().gap_3()` + 8 段 `div().text_xs()`，**无刷新节流**、指标来自探测而非推流（`session/mod.rs:603-666`） | LDesk 的刷新节流值得抄；opsdesk 的分段布局值得保留 → 两者合并 |
+| 画面管线 | `Arc<RenderImage>` 每帧整体替换 + 16ms 只取最新（`session_window.rs:140-148`、`:437-462`） | 每 250ms 抓一帧 **落盘 BMP**，再 `img(path)` 渲染（`session/mod.rs:410-437`、`:695-717`） | LDesk 优（无磁盘 IO、无延迟累积）；opsdesk 是临时方案 |
+| 缩放 | 只有 `Contain`（`session_window.rs:224`）；「实际大小」**未找到** | `Scale::Fit`（`Contain`）/ `Scale::Actual`（外层钉 `px(rw)×px(rh)` + `Fill`）双档（`session/mod.rs:53-73`、`:695-717`） | opsdesk 功能更全；但画面区容器**没有 `overflow_hidden()`**（`session/mod.rs:683-693`），实际大小超出时会溢出 → 补一个 |
+| 坐标映射 | **两套且不一致**：`to_remote` 扣 28px HUD + letterbox（`session_window.rs:70-96`）／`input_hook::map_point` 整窗等比不看 letterbox（`input_hook.rs:53-79`） | **一套**：`map_to_remote(pos, rect, remote)`，`rect` 由 `canvas` 在 paint 时记录，扣 letterbox + clamp（`session/mod.rs:366-396`、`:735-737`） | opsdesk 更正确；**保持单一映射源** |
+| 输入采集 | Win32 `WH_MOUSE_LL/WH_KEYBOARD_LL` 全局钩子 + 独立消息循环线程（`input_hook.rs:127-163`） | `window.on_mouse_event(MouseMove/MouseDown/MouseUp)`（窗口级，不依赖命中测试）+ `on_mouse_down/up/move` 兜底（`session/mod.rs:727-839`） | opsdesk 更干净；LDesk 注释里"必须全局钩子"的结论**不适用于 opsdesk** |
+| 单例 / 上限 | **未找到**（每次 spawn 新进程，`book_window.rs:938-949`） | 进程内 `static SESSIONS: Mutex<Vec<(String, AnyWindowHandle)>>` + `MAX_SESSIONS = 4`；同目标 `window.activate_window()` 聚焦；满了返回中文错误（`session/mod.rs:24-27`、`:856-908`） | opsdesk 已实现文档要求（LDesk `docs/26-session-ui-baseline.md:11`），LDesk 反而没做 |
+| 主题 | 会话窗口硬编码 `rgb(0x…)`；`ThemeMode` 全仓 2 处且都写死 `Dark`（`book_window.rs:1344`、`push_window.rs:585`） | 三态 `system/light/dark`：`prefs.theme` + `settings::apply_theme` + `infra::theme::system_prefers_dark()`（`settings/mod.rs:236-260`、`prefs.rs:19-20`） | opsdesk 更完整。**但存在两套并行实现**：`app.rs:20-21` 的 TODO 注释与 `app.rs:96-98` 的测试仍断言「System → Light」，与 `main.rs::windows_apps_use_light`／`settings::apply_theme` 冲突 |
+| 设置窗口 | 无独立设置页（通讯录顶栏「设置」按钮只是 `notepad.exe` 打开 book 文件，`book_window.rs:1157-1161`） | 官方 `Settings` + `SettingPage/SettingGroup/SettingItem::render` + `Button::primary/ghost` 选中态（`settings/mod.rs:107-215`） | opsdesk 自成一套，LDesk 无从参照 |
+| 窗口尺寸/位置记忆 | **未找到**，全固定居中尺寸（`book_window.rs:1349-1353`、`push_window.rs:589-593`、`session_window.rs:424`） | 主窗口**尺寸**已记忆（`config.window_w/h` + `start_size_ticker` 每 2s 对比落盘，`book/mod.rs:76-175`；`config.rs:15-18`、`:82`）；**位置不记忆**；会话窗口完全不记忆（`session/mod.rs:880-889` 固定 1100×740） | opsdesk 略优，但两项都缺：位置、会话窗口尺寸 |
+| 窗口最小尺寸 | 无（`session_window.rs:424` 默认选项） | 有：`window_min_size` 820×560（`session/mod.rs:887`） | opsdesk 更稳 |
+
+---
+
+## 六、给 opsdesk 的改造建议
+
+> 原则：**抄 LDesk 已验证的坑规避与管线，不抄它欠账的部分**（无 TitleBar、自绘按钮、硬编码色、无单例）。
+
+### R1（P0）TitleBar 不要用容器 `.bg()` 盖底色
+opsdesk 现在三处都这么写：`session/mod.rs:674-675`、`settings/mod.rs:196-198`、`app.rs:38-40`。
+LDesk 的实测结论（`book_chrome.rs:14`）：`TitleBar` 自己画 `linear_gradient(title_bar ⇄ background)`（`gpui-component-0.9.1/src/title_bar.rs:22-37`，用点 `:345-348`），**一加 `.bg()` 渐变就没了**。
+改法：去掉 `.bg(...)`，只给子元素上 `text_color(cx.theme().foreground)`（`book_chrome.rs:83-90`）。
+
+### R2（P0）HUD 从"一条字符串"升级为"固定宽度列 + 节流刷新"
+- 抄 LDesk 的刷新节流：`if self.last_tick.elapsed() >= Duration::from_secs(1) { …fps = frames/秒… cx.notify(); }`（`session_window.rs:163-171`）。
+- 抄 LDesk 推送窗口的列宽纪律：`label()` 用 `.w_24().flex_shrink_0()`（`push_window.rs:85-92`），数值列 `.w_12()/.w_16().flex_shrink_0()`（`:396-412`）。
+- opsdesk 现状 8 段纯 `div().text_xs()`（`session/mod.rs:609-665`），数值一变（`1.8 fps` → `12.3 fps`）整行右侧会平移；给每段固定宽度即可消除抖动。
+- 建议 HUD 结构：`目标/密钥/意图`（左，可截断 `.min_w_0().truncate()`）+ `分辨率/帧率/码率/RTT`（固定列 4 段）+ 连接状态（右，`theme().success/danger`）。
+
+### R3（P0）"按钮承载不了就用 action 触发 tooltip"的落地写法
+三条路，按元素类型选：
+1. **是按钮** → `Button::new(id).label(..).tooltip("…")`（`book_chrome.rs:146-157`）；需要显示快捷键时用 `tooltip_with_action(text, &ACTION, Some("context"))`（`button.rs:429-444`）。opsdesk 现有 `.tooltip(...)` 已合规（`session/mod.rs:554-575`），只需补 Action 版本。
+2. **不是按钮但需要 tooltip**（HUD 段、树行、状态点）→ 内容包进 `Button`（`book_tree.rs:668-700` 的已验证写法；`Button` 根节点自带 `flex_shrink_0`，`button.rs:671`，不会压扁布局）。
+3. **菜单/命令面板项** → 必须是 gpui `Action`：`#[derive(Clone, Debug, PartialEq, Eq, Action)] #[action(namespace = …, no_json)]`（`book_menu.rs:184-194`），在祖先元素 `.on_action(cx.listener(..))` 接收（`book_window.rs:1131-1133`），派发用 `cx.defer(move |cx| cx.dispatch_action(&action))`（`book_window.rs:1094`）。
+   ⚠️ 注意 `ManagedTooltipExt`（`tooltip.rs:246`）是 `pub(crate)`，外部 crate **拿不到** `managed_tooltip`，所以"任意元素挂 tooltip"只有上面第 2 条路可走。
+
+### R4（P1）画面管线换成 RenderImage，删掉 BMP 落盘
+按 `session_window.rs:140-148` + `:437-462` 原样实现，并严守 `:315-318` 的 BGRA 语义（不要 swap(0,2)）。收益：去掉每帧磁盘写、去掉"取帧和输入事件抢一个 socket"的问题（opsdesk 现在已用双 socket 绕开，`session/mod.rs:110-111`，换成 RenderImage 后可以进一步简化）。
+
+### R5（P1）「实际大小」补 `overflow_hidden()`，并保持单一坐标映射
+- opsdesk 的 `Actual` 分支外层钉死 `px(rw)×px(rh)`（`session/mod.rs:697-709`），语义等价 1:1，没问题；但画面区容器 `#session-frame`（`:683-693`）只写了 `rounded_md/border_1/flex`，**没有 `overflow_hidden()`**，远端分辨率大于窗口时会溢出到边框外。补一行 `overflow_hidden` 即可。
+- 缩放切换后必须同步刷新 `image_bounds`／`map_to_remote` 用的 `rect`（opsdesk 由 `canvas` 每帧回写，`:735-737`，已正确）；**不要**像 LDesk 那样再写一套"扣 HUD 28px"的换算（`session_window.rs:76`、`input_hook.rs:75`）。
+
+### R6（P1）主题：合并两套「跟随系统」实现，并让会话窗口只吃 theme token
+- 现状冲突：`app.rs:20-21` 仍是 TODO 注释、`app.rs:96-98` 测试断言 `System → Light`；而真实逻辑在 `apps/opsdesk-client/src/main.rs::windows_apps_use_light()` 与 `settings/mod.rs:245-260`。
+- 建议：`ThemePreference::mode()` 改为调用 `infra::theme::system_prefers_dark()`（与 `settings::apply_theme` 同一函数），删掉 `app.rs` 里过时的 TODO 与那条断言测试。
+- 会话窗口内**只允许**出现 `cx.theme()`；LDesk 的反例是 `session_window.rs:112/192/212/221` 的 `rgb(0x…)`——LDesk 自己的文档已经判定这会让切主题立刻露馅（`docs/gpui/findings.md:45`）。
+
+### R7（P1）单例表补"窗口被用户关掉"的即时清理
+opsdesk 的清理时机是**下次 `open()` 时 retain**（`session/mod.rs:866-869`、`:911-918`），即用户手动 × 掉 3 个窗口后，不开新窗口就仍算"满 4 个"→ 第 5 次打开才会报错。建议在窗口关闭时清理，或把判定改成"先 retain 再判上限"（现在是先 retain 再比 `>= MAX_SESSIONS`，逻辑已对，只是计数在 UI 上不可见）。LDesk 这边**无可参照**（多进程模型，没有会话表）。
+
+### R8（P2）窗口尺寸/位置记忆：在 opsdesk 现有 ticker 上扩展
+LDesk **完全没有**（见证据表第 8 条），所以照 opsdesk 自己的 `start_size_ticker` 扩（`book/mod.rs:76-175`）：
+1. 会话窗口也起一个"2s 对比 `window.bounds()` → 变了就落盘"的 ticker（照 `book/mod.rs:159-167` 的 `differs` 写法，`config.rs:82`）；
+2. 落盘内容从"只有 size"扩成"size + origin"，`AppConfig` 加 `window_x/window_y`（带 `#[serde(default)]`，兼容旧文件，`config.rs:112-124` 已有兼容测试范式）；
+3. 恢复时用 `WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(...)))` 而不是 `Bounds::centered`（LDesk 一律 `centered`，`book_window.rs:1349`）。
+
+### R9（P2）工具条补齐到文档基线，但保持"只摆能用的"
+LDesk 的原则值得照抄：`session_window.rs:25`「只保留已经能用的：没有功能的按钮不摆出来」。opsdesk 目前 6 个按钮里有 3 个点了只改 `status` 文案（"待协议接入"，`session/mod.rs:561-562`、`:577-578`、`:588`）——按同一原则，建议要么接上协议，要么加 `.disabled(true)` + tooltip 说明"待接入"，避免"点了没反应"。
+
+### R10（P2）四个"LDesk 未找到"的项，opsdesk 自己定标准
+LDesk 无参考价值，但这四项是用户明确要的（LDesk `docs/26-session-ui-baseline.md:11`、`:24`）：
+1. **监视模式标题栏文案**：LDesk 会话窗口连标题都没有 → 未找到；opsdesk 可在 `TitleBar`（`session/mod.rs:674-677`）上按 `intent == Monitor` 追加"监视模式 · 只读"；
+2. **每台单例 / ≤4**：已实现（`session/mod.rs:24-27`、`:856-908`）；
+3. **适应窗口 / 实际大小**：已实现（`session/mod.rs:53-73`），补 R5；
+4. **窗口尺寸位置记忆**：见 R8。
+
+---
+
+## 附录 A：被写在注释里的 gpui / gpui-kit 坑（逐条摘录）
 
 > 以下 14 条全是 LDesk 自己踩过并写进注释/文档的，原文引用。
 
@@ -495,86 +574,7 @@ pub fn title_bar(
 
 ---
 
-## 六、与 opsdesk 现状的差异
-
-opsdesk 参照文件：`crates/opsdesk-ui/src/window/session/mod.rs`（1002 行）、`window/settings/mod.rs`（282 行）。
-
-> ⚠️ 行号时效：`window/session/mod.rs` 在本报告写作期间**正被并行修改**（`2026-11-15 12:55` 仍在校验），其行号会漂移；本节已按该时间点校正一次。若行号对不上，以行内引用的**符号名/字符串**（如 `MAX_SESSIONS`、`#session-frame`、`window_min_size`）为准重搜。`settings/mod.rs`、`book/mod.rs`、`infra/config.rs` 在本轮内未变。
-
-| 维度 | LDesk（参考实现） | opsdesk（现状） | 判定 |
-|---|---|---|---|
-| 窗口壳 | **无 TitleBar**，`WindowOptions::default()`（`session_window.rs:424`）；连窗口标题文案都没有 | `TitleBar::new().bg(title_bar).child("远程会话 · {target}")` + `TitleBar::window_options()`（`session/mod.rs:674-677`、`:887`） | opsdesk 更完整；但 `.bg()` 的写法撞了 LDesk 的坑（见建议 R1） |
-| 工具条控件 | 自绘 `div` + `on_mouse_down`，**无 tooltip / 无 hover / 无 id / 非 Button**（`session_window.rs:99-138`） | 官方 `Button` + `.label()` + `.ghost()` + `.tooltip()` + `.when(can_ctrl, …)`，6 个按钮（`session/mod.rs:527-600`） | **opsdesk 明显更好**，不要回退 |
-| 工具条内容 | 3 个：发送文件 / 发送目录 / 断开（`session_window.rs:213-215`） | 6 个：单屏→所有屏、适应窗口→实际大小、文本剪贴板、Ctrl+Alt+Del、截图、断开（`session/mod.rs:535-599`） | opsdesk 已覆盖 LDesk；相对 LDesk `docs/26-session-ui-baseline.md:74-75` 的 9 控件 + 电源菜单，两边都还缺「画质预设 / 帧率上限 / 全屏 / HUD 开关 / 电源▾」 |
-| HUD | 一条拼好的字符串 + 第二行文件行，每秒刷新一次（`session_window.rs:176-203`、`:163-171`） | `h_flex().gap_3()` + 8 段 `div().text_xs()`，**无刷新节流**、指标来自探测而非推流（`session/mod.rs:603-666`） | LDesk 的刷新节流值得抄；opsdesk 的分段布局值得保留 → 两者合并 |
-| 画面管线 | `Arc<RenderImage>` 每帧整体替换 + 16ms 只取最新（`session_window.rs:140-148`、`:437-462`） | 每 250ms 抓一帧 **落盘 BMP**，再 `img(path)` 渲染（`session/mod.rs:410-437`、`:695-717`） | LDesk 优（无磁盘 IO、无延迟累积）；opsdesk 是临时方案 |
-| 缩放 | 只有 `Contain`（`session_window.rs:224`）；「实际大小」**未找到** | `Scale::Fit`（`Contain`）/ `Scale::Actual`（外层钉 `px(rw)×px(rh)` + `Fill`）双档（`session/mod.rs:53-73`、`:695-717`） | opsdesk 功能更全；但画面区容器**没有 `overflow_hidden()`**（`session/mod.rs:683-693`），实际大小超出时会溢出 → 补一个 |
-| 坐标映射 | **两套且不一致**：`to_remote` 扣 28px HUD + letterbox（`session_window.rs:70-96`）／`input_hook::map_point` 整窗等比不看 letterbox（`input_hook.rs:53-79`） | **一套**：`map_to_remote(pos, rect, remote)`，`rect` 由 `canvas` 在 paint 时记录，扣 letterbox + clamp（`session/mod.rs:366-396`、`:735-737`） | opsdesk 更正确；**保持单一映射源** |
-| 输入采集 | Win32 `WH_MOUSE_LL/WH_KEYBOARD_LL` 全局钩子 + 独立消息循环线程（`input_hook.rs:127-163`） | `window.on_mouse_event(MouseMove/MouseDown/MouseUp)`（窗口级，不依赖命中测试）+ `on_mouse_down/up/move` 兜底（`session/mod.rs:727-839`） | opsdesk 更干净；LDesk 注释里"必须全局钩子"的结论**不适用于 opsdesk** |
-| 单例 / 上限 | **未找到**（每次 spawn 新进程，`book_window.rs:938-949`） | 进程内 `static SESSIONS: Mutex<Vec<(String, AnyWindowHandle)>>` + `MAX_SESSIONS = 4`；同目标 `window.activate_window()` 聚焦；满了返回中文错误（`session/mod.rs:24-27`、`:856-908`） | opsdesk 已实现文档要求（LDesk `docs/26-session-ui-baseline.md:11`），LDesk 反而没做 |
-| 主题 | 会话窗口硬编码 `rgb(0x…)`；`ThemeMode` 全仓 2 处且都写死 `Dark`（`book_window.rs:1344`、`push_window.rs:585`） | 三态 `system/light/dark`：`prefs.theme` + `settings::apply_theme` + `infra::theme::system_prefers_dark()`（`settings/mod.rs:236-260`、`prefs.rs:19-20`） | opsdesk 更完整。**但存在两套并行实现**：`app.rs:20-21` 的 TODO 注释与 `app.rs:96-98` 的测试仍断言「System → Light」，与 `main.rs::windows_apps_use_light`／`settings::apply_theme` 冲突 |
-| 设置窗口 | 无独立设置页（通讯录顶栏「设置」按钮只是 `notepad.exe` 打开 book 文件，`book_window.rs:1157-1161`） | 官方 `Settings` + `SettingPage/SettingGroup/SettingItem::render` + `Button::primary/ghost` 选中态（`settings/mod.rs:107-215`） | opsdesk 自成一套，LDesk 无从参照 |
-| 窗口尺寸/位置记忆 | **未找到**，全固定居中尺寸（`book_window.rs:1349-1353`、`push_window.rs:589-593`、`session_window.rs:424`） | 主窗口**尺寸**已记忆（`config.window_w/h` + `start_size_ticker` 每 2s 对比落盘，`book/mod.rs:76-175`；`config.rs:15-18`、`:82`）；**位置不记忆**；会话窗口完全不记忆（`session/mod.rs:880-889` 固定 1100×740） | opsdesk 略优，但两项都缺：位置、会话窗口尺寸 |
-| 窗口最小尺寸 | 无（`session_window.rs:424` 默认选项） | 有：`window_min_size` 820×560（`session/mod.rs:887`） | opsdesk 更稳 |
-
----
-
-## 七、给 opsdesk 的改造建议
-
-> 原则：**抄 LDesk 已验证的坑规避与管线，不抄它欠账的部分**（无 TitleBar、自绘按钮、硬编码色、无单例）。
-
-### R1（P0）TitleBar 不要用容器 `.bg()` 盖底色
-opsdesk 现在三处都这么写：`session/mod.rs:677-678`、`settings/mod.rs:196-198`、`app.rs:38-40`。
-LDesk 的实测结论（`book_chrome.rs:14`）：`TitleBar` 自己画 `linear_gradient(title_bar ⇄ background)`（`gpui-component-0.9.1/src/title_bar.rs:22-37`，用点 `:345-348`），**一加 `.bg()` 渐变就没了**。
-改法：去掉 `.bg(...)`，只给子元素上 `text_color(cx.theme().foreground)`（`book_chrome.rs:83-90`）。
-
-### R2（P0）HUD 从"一条字符串"升级为"固定宽度列 + 节流刷新"
-- 抄 LDesk 的刷新节流：`if self.last_tick.elapsed() >= Duration::from_secs(1) { …fps = frames/秒… cx.notify(); }`（`session_window.rs:163-171`）。
-- 抄 LDesk 推送窗口的列宽纪律：`label()` 用 `.w_24().flex_shrink_0()`（`push_window.rs:85-92`），数值列 `.w_12()/.w_16().flex_shrink_0()`（`:396-412`）。
-- opsdesk 现状 8 段纯 `div().text_xs()`（`session/mod.rs:612-668`），数值一变（`1.8 fps` → `12.3 fps`）整行右侧会平移；给每段固定宽度即可消除抖动。
-- 建议 HUD 结构：`目标/密钥/意图`（左，可截断 `.min_w_0().truncate()`）+ `分辨率/帧率/码率/RTT`（固定列 4 段）+ 连接状态（右，`theme().success/danger`）。
-
-### R3（P0）"按钮承载不了就用 action 触发 tooltip"的落地写法
-三条路，按元素类型选：
-1. **是按钮** → `Button::new(id).label(..).tooltip("…")`（`book_chrome.rs:146-157`）；需要显示快捷键时用 `tooltip_with_action(text, &ACTION, Some("context"))`（`button.rs:429-444`）。opsdesk 现有 `.tooltip(...)` 已合规（`session/mod.rs:557-577`），只需补 Action 版本。
-2. **不是按钮但需要 tooltip**（HUD 段、树行、状态点）→ 内容包进 `Button`（`book_tree.rs:668-700` 的已验证写法；`Button` 根节点自带 `flex_shrink_0`，`button.rs:671`，不会压扁布局）。
-3. **菜单/命令面板项** → 必须是 gpui `Action`：`#[derive(Clone, Debug, PartialEq, Eq, Action)] #[action(namespace = …, no_json)]`（`book_menu.rs:184-194`），在祖先元素 `.on_action(cx.listener(..))` 接收（`book_window.rs:1131-1133`），派发用 `cx.defer(move |cx| cx.dispatch_action(&action))`（`book_window.rs:1094`）。
-   ⚠️ 注意 `ManagedTooltipExt`（`tooltip.rs:246`）是 `pub(crate)`，外部 crate **拿不到** `managed_tooltip`，所以"任意元素挂 tooltip"只有上面第 2 条路可走。
-
-### R4（P1）画面管线换成 RenderImage，删掉 BMP 落盘
-按 `session_window.rs:140-148` + `:437-462` 原样实现，并严守 `:315-318` 的 BGRA 语义（不要 swap(0,2)）。收益：去掉每帧磁盘写、去掉"取帧和输入事件抢一个 socket"的问题（opsdesk 现在已用双 socket 绕开，`session/mod.rs:112-114`，换成 RenderImage 后可以进一步简化）。
-
-### R5（P1）「实际大小」补 `overflow_hidden()`，并保持单一坐标映射
-- opsdesk 的 `Actual` 分支外层钉死 `px(rw)×px(rh)`（`session/mod.rs:700-712`），语义等价 1:1，没问题；但画面区容器 `#session-frame`（`:686-696`）只写了 `rounded_md/border_1/flex`，**没有 `overflow_hidden()`**，远端分辨率大于窗口时会溢出到边框外。补一行 `overflow_hidden` 即可。
-- 缩放切换后必须同步刷新 `image_bounds`／`map_to_remote` 用的 `rect`（opsdesk 由 `canvas` 每帧回写，`:735-737`，已正确）；**不要**像 LDesk 那样再写一套"扣 HUD 28px"的换算（`session_window.rs:76`、`input_hook.rs:75`）。
-
-### R6（P1）主题：合并两套「跟随系统」实现，并让会话窗口只吃 theme token
-- 现状冲突：`app.rs:20-21` 仍是 TODO 注释、`app.rs:96-98` 测试断言 `System → Light`；而真实逻辑在 `apps/opsdesk-client/src/main.rs::windows_apps_use_light()` 与 `settings/mod.rs:245-260`。
-- 建议：`ThemePreference::mode()` 改为调用 `infra::theme::system_prefers_dark()`（与 `settings::apply_theme` 同一函数），删掉 `app.rs` 里过时的 TODO 与那条断言测试。
-- 会话窗口内**只允许**出现 `cx.theme()`；LDesk 的反例是 `session_window.rs:112/192/212/221` 的 `rgb(0x…)`——LDesk 自己的文档已经判定这会让切主题立刻露馅（`docs/gpui/findings.md:45`）。
-
-### R7（P1）单例表补"窗口被用户关掉"的即时清理
-opsdesk 的清理时机是**下次 `open()` 时 retain**（`session/mod.rs:867-870`、`:914-921`），即用户手动 × 掉 3 个窗口后，不开新窗口就仍算"满 4 个"→ 第 5 次打开才会报错。建议在窗口关闭时清理，或把判定改成"先 retain 再判上限"（现在是先 retain 再比 `>= MAX_SESSIONS`，逻辑已对，只是计数在 UI 上不可见）。LDesk 这边**无可参照**（多进程模型，没有会话表）。
-
-### R8（P2）窗口尺寸/位置记忆：在 opsdesk 现有 ticker 上扩展
-LDesk **完全没有**（见证据表第 8 条），所以照 opsdesk 自己的 `start_size_ticker` 扩（`book/mod.rs:76-175`）：
-1. 会话窗口也起一个"2s 对比 `window.bounds()` → 变了就落盘"的 ticker（照 `book/mod.rs:159-167` 的 `differs` 写法，`config.rs:82`）；
-2. 落盘内容从"只有 size"扩成"size + origin"，`AppConfig` 加 `window_x/window_y`（带 `#[serde(default)]`，兼容旧文件，`config.rs:112-124` 已有兼容测试范式）；
-3. 恢复时用 `WindowBounds::Windowed(Bounds::new(point(px(x), px(y)), size(...)))` 而不是 `Bounds::centered`（LDesk 一律 `centered`，`book_window.rs:1349`）。
-
-### R9（P2）工具条补齐到文档基线，但保持"只摆能用的"
-LDesk 的原则值得照抄：`session_window.rs:25`「只保留已经能用的：没有功能的按钮不摆出来」。opsdesk 目前 6 个按钮里有 3 个点了只改 `status` 文案（"待协议接入"，`session/mod.rs:563-566`、`:579-584`、`:590-593`）——按同一原则，建议要么接上协议，要么加 `.disabled(true)` + tooltip 说明"待接入"，避免"点了没反应"。
-
-### R10（P2）四个"LDesk 未找到"的项，opsdesk 自己定标准
-LDesk 无参考价值，但这四项是用户明确要的（`docs/26-session-ui-baseline.md:11`、`:24`）：
-1. **监视模式标题栏文案**：LDesk 会话窗口连标题都没有 → 未找到；opsdesk 可在 `TitleBar`（`session/mod.rs:677-680`）上按 `intent == Monitor` 追加"监视模式 · 只读"；
-2. **每台单例 / ≤4**：已实现（`session/mod.rs:24-27`、`:856-911`）；
-3. **适应窗口 / 实际大小**：已实现（`:52-73`），补 R5；
-4. **窗口尺寸位置记忆**：见 R8。
-
----
-
-## 附：本轮检索的「未找到」清单
+## 附录 B：本轮检索的「未找到」清单
 
 | 项 | 检索方式 | 结论 |
 |---|---|---|
