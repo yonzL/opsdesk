@@ -150,6 +150,11 @@ mod imp {
                     .map(|v| v == "1")
                     .unwrap_or(false);
                 FORCE.store(force, std::sync::atomic::Ordering::Relaxed);
+                // 声明 DPI 感知：否则 GetSystemMetrics 返回"逻辑像素"（本机 125% 下是
+                // 1707x1067 而不是 2560x1600），映射出的注入坐标会整体偏小。
+                let _dpi = windows::Win32::UI::HiDpi::SetThreadDpiAwarenessContext(
+                    windows::Win32::UI::HiDpi::DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2,
+                );
                 tracing::info!(force, "钩子线程已启动，开始安装钩子");
                 // 低层钩子的回调在本进程内：按文档 hMod 必须为 NULL
                 let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);

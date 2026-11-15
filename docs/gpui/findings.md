@@ -87,3 +87,21 @@
 - **`SetForegroundWindow(IntPtr.Zero)` 静默失败**：`Get-Process ... MainWindowHandle` 对 gpui 窗口常为 0，
   于是钩子判定"前台不是本进程"而不转发——这是**正确行为**，不是钩子没装上。判断钩子是否工作要看
   `input hooks installed: mouse=true keyboard=true` 与 `钩子回调被调用（mouse）` 这两条日志。
+
+## 四、低层钩子的四条硬约束（第 45–51 轮实测）
+
+| # | 约束 | 违反后的症状 |
+|---|---|---|
+| 1 | 回调里不能读环境变量（`std::env::var` 拿 ENV 锁） | 只有第一次回调有日志，之后彻底安静（钩子被系统摘掉） |
+| 2 | 回调里不能写日志（tracing 拿锁） | 同上 |
+| 3 | 回调里不能做 socket 写/任何可能阻塞的调用 | 同上 |
+| 4 | `SetWindowsHookExW` 的 `hMod` 对进程内回调必须是 `NULL` | 钩子装上但不触发 |
+
+正确形态：**回调只 `try_send` 到一个有界通道**，映射/注入/日志全部放到工作线程。
+
+另：钩子线程里要 `SetThreadDpiAwarenessContext(PER_MONITOR_AWARE_V2)`，
+否则 `GetSystemMetrics` 返回逻辑像素（本机 125% 下 1707×1067 而非 2560×1600），
+映射出的注入坐标整体偏小。
+
+服务端侧对应约束：**每条连接一个线程**。串行 `accept` 会让会话的第二条连接（输入）
+永远连不上，表现为"钩子转发静默失效"，与钩子本身无关。
