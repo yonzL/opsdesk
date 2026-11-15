@@ -129,17 +129,28 @@ impl WireClient {
         )
         .map_err(|e| e.to_string())?;
         let accepted: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
-        if let Response::Denied { reason } = accepted {
-            return Err(format!("被拒：{reason}"));
+        // 服务端可能已经有 `<name>.part`（上次断了）：从那里续，不重传
+        let mut offset = match accepted {
+            Response::Accepted { received } => received.min(data.len() as u64),
+            Response::Denied { reason } => return Err(format!("被拒：{reason}")),
+            other => return Err(format!("意外回应：{other:?}")),
+        };
+        if offset > 0 {
+            progress(offset);
         }
 
-        let mut offset = 0u64;
         for chunk in data.chunks(64 * 1024) {
+            let start = offset as usize;
+            if start >= data.len() {
+                break; // 已续到末尾
+            }
+            let end = (start + chunk.len()).min(data.len());
+            let slice = &data[start..end];
             wire::write_frame(
                 &mut self.stream,
                 &Request::PutChunk {
                     offset,
-                    data: chunk.to_vec(),
+                    data: slice.to_vec(),
                 },
             )
             .map_err(|e| e.to_string())?;
@@ -165,6 +176,37 @@ impl WireClient {
         }
     }
 
+    /// 删除远端文件（监视角色会被服务端拒）。
+    pub fn delete_remote(&mut self, name: &str) -> Result<(), String> {
+        wire::write_frame(&mut self.stream, &Request::Delete { name: name.into() })
+            .map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Ok => Ok(()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            Response::Error { reason } => Err(reason),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
+
+    /// 重命名远端文件（监视角色会被服务端拒）。
+    pub fn rename_remote(&mut self, from: &str, to: &str) -> Result<(), String> {
+        wire::write_frame(
+            &mut self.stream,
+            &Request::Rename {
+                from: from.into(),
+                to: to.into(),
+            },
+        )
+        .map_err(|e| e.to_string())?;
+        let r: Response = wire::read_frame(&mut self.reader).map_err(|e| e.to_string())?;
+        match r {
+            Response::Ok => Ok(()),
+            Response::Denied { reason } => Err(format!("被拒：{reason}")),
+            Response::Error { reason } => Err(reason),
+            other => Err(format!("意外回应：{other:?}")),
+        }
+    }
     /// 列远端目录（S5 两栏用）。
     pub fn list(&mut self, dir: &str) -> Result<Vec<(String, bool, u64)>, String> {
         wire::write_frame(&mut self.stream, &Request::List { dir: dir.into() })
@@ -398,6 +440,59 @@ mod tests {
     }
 
     #[test]
+    fn interrupted_upload_resumes_from_part_file() {
+        let (ctrl, kp) = keys("resume");
+        let dir = kp.parent().unwrap().to_path_buf();
+        let inbox = dir.join("inbox");
+        let _ = std::fs::remove_dir_all(&inbox);
+        std::fs::create_dir_all(&inbox).unwrap();
+
+        // 256 KiB 测试文件
+        let src = dir.join("big.bin");
+        let data: Vec<u8> = (0..256 * 1024).map(|i| (i % 251) as u8).collect();
+        std::fs::write(&src, &data).unwrap();
+
+        // 第一次：只写前 100 KiB 到 .part，然后断开（模拟传输中断）
+        let part = inbox.join("big.bin.part");
+        std::fs::write(&part, &data[..100 * 1024]).unwrap();
+
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: None,
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &kp).unwrap();
+
+        let mut first_progress = None;
+        c.put_file(&src, &mut |sent| {
+            if first_progress.is_none() {
+                first_progress = Some(sent);
+            }
+        })
+        .expect("续传应成功");
+
+        // 第一次回调就是续传起点（≈100 KiB），而不是从 0 开始
+        let start = first_progress.expect("应有进度回调");
+        assert!(
+            start >= 100 * 1024,
+            "应从已有部分继续（起点 {start}），而不是重传"
+        );
+
+        c.close();
+        let report = handle.join().unwrap().expect("有报告");
+        assert_eq!(report.sha_match, Some(true), "续传后 SHA 必须一致");
+        // 正式文件已就位，且内容完整
+        let done = std::fs::read(inbox.join("big.bin")).expect("正式文件应存在");
+        assert_eq!(done.len(), data.len());
+        assert_eq!(done, data);
+        // .part 已被改名，不残留
+        assert!(!part.exists(), "完成后不应留下 .part");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    #[test]
     fn monitor_role_input_is_denied_by_server() {
         use crate::infra::wire::InputEvent;
         let (ctrl, _kp) = keys("in-mon");
@@ -490,6 +585,76 @@ mod tests {
         let _ = std::fs::remove_dir_all(&dir);
     }
 
+    #[test]
+    fn control_role_can_rename_and_delete_remotely() {
+        let (ctrl, kp) = keys("rw-ctrl");
+        let dir = kp.parent().unwrap().to_path_buf();
+        let inbox = dir.join("inbox");
+        let _ = std::fs::remove_dir_all(&inbox);
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(inbox.join("a.txt"), b"hi").unwrap();
+
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: None,
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &kp).unwrap();
+
+        c.rename_remote("a.txt", "b.txt").expect("改名应成功");
+        assert!(inbox.join("b.txt").exists());
+        assert!(!inbox.join("a.txt").exists());
+
+        // 目标是已存在文件时应报错，而不是覆盖
+        std::fs::write(inbox.join("c.txt"), b"x").unwrap();
+        let err = c.rename_remote("b.txt", "c.txt").expect_err("不该覆盖");
+        assert!(err.contains("已存在"), "{err}");
+
+        c.delete_remote("c.txt").expect("删除应成功");
+        assert!(!inbox.join("c.txt").exists());
+
+        c.close();
+        let _ = handle.join();
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn monitor_role_cannot_rename_or_delete() {
+        let (ctrl, _kp) = keys("rw-mon");
+        let mut seed = [0u8; crate::infra::keys::SEED_LEN];
+        seed[0] = 51;
+        let mon = KeyPair::from_seed(&seed);
+        let dir = std::env::temp_dir().join(format!("opsdesk-rwmon-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        let mon_path = dir.join("mon.key");
+        mon.save(&mon_path).unwrap();
+        let inbox = dir.join("inbox");
+        std::fs::create_dir_all(&inbox).unwrap();
+        std::fs::write(inbox.join("x.txt"), b"1").unwrap();
+
+        let cfg = AgentConfig {
+            keys: BoundKeys {
+                control: Some(ctrl.fingerprint()),
+                monitor: Some(mon.fingerprint()),
+            },
+            inbox: inbox.clone(),
+        };
+        let (port, handle) = serve_once(cfg).unwrap();
+        let mut c = WireClient::connect(&format!("127.0.0.1:{port}"), &mon_path).unwrap();
+
+        assert!(c.rename_remote("x.txt", "y.txt").unwrap_err().contains("被拒"));
+        assert!(c.delete_remote("x.txt").unwrap_err().contains("被拒"));
+        assert!(inbox.join("x.txt").exists(), "监视角色不该改动文件");
+
+        c.close();
+        let report = handle.join().unwrap().expect("有报告");
+        assert!(report.denied_ops >= 2, "两次都应记入 denied_ops");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
     #[test]
     fn control_role_uploads_and_lists() {
         let (ctrl, kp) = keys("up");

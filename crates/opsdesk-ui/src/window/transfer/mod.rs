@@ -276,6 +276,25 @@ impl TransferWindow {
             self.status = "先在右侧选中要改名的项".into();
             return;
         };
+        // 已连接：走协议让**被控端**改（本地模拟目录那套不动真文件）
+        if self.connected {
+            let Some(from) = old.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                self.status = "选中项没有文件名".into();
+                return;
+            };
+            let outcome = self.conn.lock().ok().and_then(|mut g| {
+                g.as_mut().map(|c| c.rename_remote(&from, new_name))
+            });
+            self.status = match outcome {
+                Some(Ok(())) => {
+                    self.refresh_remote_listing();
+                    format!("已在被控端重命名为 {new_name}")
+                }
+                Some(Err(e)) => format!("重命名失败：{e}"),
+                None => "未连接".into(),
+            };
+            return;
+        }
         let new_path = self.remote.dir.join(new_name);
         if new_path.exists() {
             self.status = format!("{new_name} 已存在");
@@ -287,6 +306,18 @@ impl TransferWindow {
                 self.status = format!("已重命名为 {new_name}");
             }
             Err(e) => self.status = format!("重命名失败：{e}"),
+        }
+    }
+    /// 已连接时重新拉一次远端列表（改完名/删完文件后刷新）。
+    fn refresh_remote_listing(&mut self) {
+        let listing = self
+            .conn
+            .lock()
+            .ok()
+            .and_then(|mut g| g.as_mut().and_then(|c| c.list("").ok()));
+        if let Some(mut items) = listing {
+            items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
+            self.remote.items = items;
         }
     }
     /// 在远端新建目录（名字自动避让重名）。
@@ -309,12 +340,33 @@ impl TransferWindow {
         }
     }
 
-    /// 删除远端选中项（目录必须为空）。
+    /// 删除远端选中项（目录必须为空）。已连接时走协议移除被控端真实文件。
     fn delete_remote(&mut self) {
         let Some(p) = self.remote.selected_path() else {
             self.status = "先在右侧选中要删除的项".into();
             return;
         };
+        // 已连接：让被控端自己删（协议），不动本地模拟目录
+        if self.connected {
+            let Some(name) = p.file_name().map(|n| n.to_string_lossy().to_string()) else {
+                self.status = "选中项没有文件名".into();
+                return;
+            };
+            let outcome = self
+                .conn
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().map(|c| c.delete_remote(&name)));
+            self.status = match outcome {
+                Some(Ok(())) => {
+                    self.refresh_remote_listing();
+                    format!("已删除被控端文件：{name}")
+                }
+                Some(Err(e)) => format!("删除失败：{e}"),
+                None => "未连接".into(),
+            };
+            return;
+        }
         let res = if p.is_dir() {
             std::fs::remove_dir(&p)
         } else {

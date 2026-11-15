@@ -73,6 +73,7 @@ fn run() -> Result<()> {
         Some("--agent-serve") => agent_serve_cli(&args),
         Some("--agent-put") => agent_put_cli(&args),
         Some("--frame-probe") => frame_probe_cli(&args),
+        Some("--put-probe") => put_probe_cli(&args),
         Some("--keygen") => keygen_cli(&args),
         Some(other) => {
             print_help();
@@ -282,6 +283,39 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
     Ok(())
 }
 
+/// 走真协议上传一个文件，打印续传起点与结果（验证断点续传）。
+///
+/// `--put-probe --addr ip:port --key priv.key --file X`
+fn put_probe_cli(args: &[String]) -> Result<()> {
+    let get = |name: &str| {
+        args.iter()
+            .position(|a| a == name)
+            .and_then(|i| args.get(i + 1))
+            .cloned()
+    };
+    let addr = get("--addr").unwrap_or_else(|| "127.0.0.1:21118".into());
+    let key = get("--key").ok_or_else(|| anyhow::anyhow!("缺少 --key"))?;
+    let file = get("--file").ok_or_else(|| anyhow::anyhow!("缺少 --file"))?;
+
+    let mut c = opsdesk_ui::infra::client::WireClient::connect(&addr, std::path::Path::new(&key))
+        .map_err(|e| anyhow::anyhow!("连接失败: {e}"))?;
+    let mut first = None;
+    let mut last = 0u64;
+    c.put_file(std::path::Path::new(&file), &mut |sent| {
+        if first.is_none() {
+            first = Some(sent);
+        }
+        last = sent;
+    })
+    .map_err(|e| anyhow::anyhow!("上传失败: {e}"))?;
+    c.close();
+    say(format!(
+        "{{\"resume_from\":{},\"final\":{}}}",
+        first.unwrap_or(0),
+        last
+    ));
+    Ok(())
+}
 /// 取一帧并打印尺寸与字节数（验证"所有屏/单屏"是否真的生效）。
 ///
 /// `--frame-probe --addr ip:port --key priv.key --monitor 0`

@@ -46,6 +46,14 @@ impl BoundKeys {
         }
     }
 }
+/// 续传用的临时文件路径：`<name>.part`。
+pub fn part_path(final_path: &std::path::Path) -> std::path::PathBuf {
+    let name = final_path
+        .file_name()
+        .map(|n| n.to_string_lossy().to_string())
+        .unwrap_or_default();
+    final_path.with_file_name(format!("{name}.part"))
+}
 /// 认证后的角色。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PeerRole {
@@ -168,7 +176,11 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
         // **服务端强制**：监视角色不注入任何键鼠（TightVNC 2.8.90 同款做法）
         if matches!(
             req,
-            Request::Input { .. } | Request::SetClipboard { .. } | Request::SendCad
+            Request::Input { .. }
+                | Request::SetClipboard { .. }
+                | Request::SendCad
+                | Request::Delete { .. }
+                | Request::Rename { .. }
         ) && role == PeerRole::Monitor
         {
             report.denied_ops += 1;
@@ -192,6 +204,61 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                     },
                 )?,
             },
+            Request::Delete { name } => {
+                let clean = sanitize_name(&name);
+                if clean.is_empty() {
+                    wire::write_frame(
+                        &mut writer,
+                        &Response::Error {
+                            reason: "文件名非法".into(),
+                        },
+                    )?;
+                } else {
+                    let path = cfg.inbox.join(&clean);
+                    match std::fs::remove_file(&path) {
+                        Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
+                        Err(e) => wire::write_frame(
+                            &mut writer,
+                            &Response::Error {
+                                reason: format!("删除失败: {e}"),
+                            },
+                        )?,
+                    }
+                }
+            }
+            Request::Rename { from, to } => {
+                let a = sanitize_name(&from);
+                let b = sanitize_name(&to);
+                if a.is_empty() || b.is_empty() {
+                    wire::write_frame(
+                        &mut writer,
+                        &Response::Error {
+                            reason: "文件名非法".into(),
+                        },
+                    )?;
+                } else {
+                    let src = cfg.inbox.join(&a);
+                    let dst = cfg.inbox.join(&b);
+                    if dst.exists() {
+                        wire::write_frame(
+                            &mut writer,
+                            &Response::Error {
+                                reason: format!("目标已存在：{b}"),
+                            },
+                        )?;
+                    } else {
+                        match std::fs::rename(&src, &dst) {
+                            Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
+                            Err(e) => wire::write_frame(
+                                &mut writer,
+                                &Response::Error {
+                                    reason: format!("重命名失败: {e}"),
+                                },
+                            )?,
+                        }
+                    }
+                }
+            }
             Request::SetClipboard { text } => match crate::infra::clipboard::set_text(&text) {
                 Ok(()) => wire::write_frame(&mut writer, &Response::Ok)?,
                 Err(e) => wire::write_frame(
@@ -287,10 +354,19 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                     continue;
                 }
                 let path = cfg.inbox.join(&name);
-                let f = std::fs::File::create(&path)?;
-                current = Some((path, f, 0));
-                wire::write_frame(&mut writer, &Response::Accepted { received: 0 })?;
-                let _ = size;
+                // 续传：写到 `<name>.part`，已有多少就告诉客户端从哪继续
+                let part = part_path(&path);
+                let received = std::fs::metadata(&part).map(|m| m.len()).unwrap_or(0);
+                let received = received.min(size); // 源文件变小了就从 0 重来
+                let f = if received == 0 {
+                    let _ = std::fs::remove_file(&part);
+                    std::fs::File::create(&part)?
+                } else {
+                    std::fs::OpenOptions::new().append(true).open(&part)?
+                };
+                current = Some((path, f, received));
+                report.written_bytes = received;
+                wire::write_frame(&mut writer, &Response::Accepted { received })?;
             }
             Request::PutChunk { offset, data } => {
                 match current.as_mut() {
@@ -318,17 +394,21 @@ pub fn handle_connection(stream: TcpStream, cfg: &AgentConfig) -> std::io::Resul
                 }
             }
             Request::PutEnd { sha256 } => {
-                if let Some((path, f, _)) = current.take() {
+                if let Some((path, f, written)) = current.take() {
                     f.sync_all()?;
                     drop(f);
-                    let actual = hash::sha256_file(&path).unwrap_or_default();
+                    // 校验对象是 `.part`：通过才改名成正式文件，失败就删掉残片
+                    let part = crate::infra::agent::part_path(&path);
+                    let actual = hash::sha256_file(&part).unwrap_or_default();
                     let ok = hash::digest_eq(&actual, &sha256);
                     report.sha_match = Some(ok);
-                    wire::write_frame(&mut writer, &Response::Verified { sha256_match: ok })?;
-                    if !ok {
-                        // 校验不过就别留坏文件
-                        let _ = std::fs::remove_file(&path);
+                    report.written_bytes = written;
+                    if ok {
+                        let _ = std::fs::rename(&part, &path);
+                    } else {
+                        let _ = std::fs::remove_file(&part);
                     }
+                    wire::write_frame(&mut writer, &Response::Verified { sha256_match: ok })?;
                 } else {
                     wire::write_frame(
                         &mut writer,

@@ -84,6 +84,10 @@ pub enum Request {
     SendCad,
     /// 让被控端抓一张图存到自己的 inbox（两种角色都可）
     Screenshot,
+    /// 删除远端文件（仅控制角色）
+    Delete { name: String },
+    /// 重命名远端文件（仅控制角色）
+    Rename { from: String, to: String },
 }
 
 /// 服务端 → 客户端 的回应。
