@@ -1,0 +1,23 @@
+[package]
+name = "opsdesk-realtime"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk V4 实时视频链路：capture → encode → QUIC → decode"
+
+[dependencies]
+anyhow = { workspace = true }
+opsdesk-proto = { path = "../../crates/opsdesk-proto" }
+opsdesk-client-core = { path = "../../crates/opsdesk-client-core" }
+opsdesk-net = { path = "../../crates/opsdesk-net" }
+opsdesk-service = { path = "../../crates/opsdesk-service" }
+quinn = "0.11.12"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros"] }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_System_LibraryLoader",
+    "Win32_UI_WindowsAndMessaging",
+] }

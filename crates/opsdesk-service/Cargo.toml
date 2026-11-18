@@ -1,0 +1,29 @@
+[package]
+name = "opsdesk-service"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk service 的协议地基示例：基于 opsdesk-proto 处理握手与视频协商"
+
+[dependencies]
+opsdesk-proto = { path = "../opsdesk-proto" }
+sha2 = "0.11"
+zstd = "0.13"
+serde = { workspace = true }
+serde_json = { workspace = true }
+base64 = "0.23.1"
+
+[dev-dependencies]
+opsdesk-client-core = { path = "../opsdesk-client-core" }
+opsdesk-net = { path = "../opsdesk-net" }
+quinn = "0.11.12"
+rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
+rcgen = "0.13.2"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros"] }
+
+[target.'cfg(windows)'.dev-dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_ProcessStatus",
+    "Win32_System_Threading",
+] }

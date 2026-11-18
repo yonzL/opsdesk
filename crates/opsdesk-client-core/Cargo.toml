@@ -1,0 +1,9 @@
+[package]
+name = "opsdesk-client-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk client 的协议核心：基于 opsdesk-proto 完成握手、视频协商与帧确认"
+
+[dependencies]
+opsdesk-proto = { path = "../opsdesk-proto" }

@@ -1,0 +1,15 @@
+[package]
+name = "opsdesk-lan"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk 0.4 LAN 探针：真实 QUIC 上的握手、控制面与文件平面"
+
+[dependencies]
+anyhow.workspace = true
+opsdesk-proto = { path = "../opsdesk-proto" }
+opsdesk-client-core = { path = "../opsdesk-client-core" }
+opsdesk-net = { path = "../opsdesk-net" }
+opsdesk-service = { path = "../opsdesk-service" }
+quinn = "0.11.12"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time"] }
