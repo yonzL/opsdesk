@@ -1,5 +1,9 @@
 # opsdesk 最终交接（第 59 轮）
 
+> ⚠ **第 60 轮已按代码复核本文件的能力表**：其中"通讯录右键菜单 / 两栏传输上传下载与多选 /
+> 推送窗口并发 / HUD 帧率码率为真值 / 监视模式"等 10 条与代码不符。
+> 冲突时以 [`35-opsdesk-vs-landesk-gap.md`](35-opsdesk-vs-landesk-gap.md) 第 7 节为准。
+
 > **这是唯一权威入口。** 其他文档与本文冲突时，以本文为准。
 > 目标读者：接手这个项目的工程师，或下一个 agent 会话。
 > 过程记录（按时间）：[`31-handoff.md`](31-handoff.md)、[`32-remote-input-vs-landesk.md`](32-remote-input-vs-landesk.md)、[`33-landesk-reuse-plan.md`](33-landesk-reuse-plan.md)、[`research/`](research/)。
@@ -139,7 +143,8 @@ CLI：`--ui --push --agent-serve --perm-check --keygen --frame-probe --put-probe
 
 | 文档 | 状态 |
 |---|---|
-| `34-final-handoff.md`（本文） | **权威** |
+| `35-opsdesk-vs-landesk-gap.md` | **接手基线**（第 60 轮）：以代码复核本文能力表，含 LDesk 差距与 P0 顺序 |
+| `34-final-handoff.md`（本文） | 能力表**部分过时**，按 35 第 7 节读 |
 | `31-handoff.md` / `32-…-landesk.md` / `33-landesk-reuse-plan.md` | 过程记录（结论已并入本文） |
 | `research/landesk-{input,video,proto,ui}.md` | LDesk 只读调研原始报告（约 1900 行，逐条带行号） |
 | `29-status.md` / `30-final-status.md` | 第 29/46 轮快照，**过时** |
