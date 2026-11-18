@@ -18,3 +18,8 @@ agent-*.log
 
 # 实验环境凭据
 docs/28-lab-environment.md
+
+# 本地工具链与测试证书（不入库）
+/tools/ffmpeg/
+/tools/ffmpeg.zip
+/certs/
