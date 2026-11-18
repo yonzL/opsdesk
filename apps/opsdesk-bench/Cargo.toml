@@ -1,0 +1,11 @@
+[package]
+name = "opsdesk-bench"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk V4 五编码基线 bench"
+
+[dependencies]
+opsdesk-proto = { path = "../../crates/opsdesk-proto" }
+opsdesk-codec = { path = "../../crates/opsdesk-codec" }
+serde_json = { workspace = true }

@@ -1,0 +1,16 @@
+[package]
+name = "opsdesk-codec"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsdesk V4 编解码适配层：统一 encoder/decoder trait 与 ffmpeg 基线后端"
+
+[dependencies]
+opsdesk-proto = { path = "../opsdesk-proto" }
+serde = { workspace = true }
+
+[target.'cfg(windows)'.dependencies]
+windows-sys = { version = "0.61.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Threading",
+] }
