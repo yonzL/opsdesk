@@ -1,7 +1,7 @@
 # LDesk 协议与传输层：只读源码考古（我们该抄什么、别抄什么）
 
 > **方法与边界**：对 `D:\dev_ai\LDesk` 做**只读**考古，未编译、未修改上游任何文件。所有 `文件:行` 均按当前工作树逐条 `read`/`grep` 核对过，可直接打开对照。
-> **对照对象**：本仓库 opsdesk 现状（`crates/opsdesk-ui/src/infra/wire.rs`、`agent.rs`、`client.rs`）。
+> **对照对象**：本仓库 aerlyn 现状（`crates/opsdesk-ui/src/infra/wire.rs`、`agent.rs`、`client.rs`）。
 > **术语**：Host=被控端（`ldesk-service`），Master=控制端（`ldesk-client`）。
 > 文中“未找到”= 在 `crates/`、`apps/` 全量源码里搜过，确实没有实现，不是没看。
 
@@ -12,7 +12,7 @@
 1. **序列化 = protobuf（prost 0.13）+ `u32 BE` 长度前缀，单帧 16 MiB 上限**；control 与 video 都套了 `oneof` 信封，演化靠 `caps` 能力位而不是版本号分支（`crates/ldesk-proto/src/lib.rs:46,49,84-109,194-256,478-499`、`Cargo.toml:12`）。**信封 + 能力位值得抄**，这套组合是它全篇最成熟的部分。
 2. **一条 QUIC 连接上多路复用**：control 是客户端开的双向流；video 是服务端开的单向流；**文件是“每个任务各开一条单向流”，数据一条、ack 另开一条**（`crates/ldesk-transport/src/lib.rs:511,596,1136-1150`）。clipboard / audio 只有通道编号没有实现（`ldesk-proto/src/lib.rs:52-57`，全仓无 `ClipText` 发送点、无 audio 消息）。**“文件不要和控制流挤一条流”是它踩坑后修出来的，值得抄；但当前 file 有两套并存协议，别抄。**
 3. **身份 = TLS 1.3 双向证书（ed25519 自签）+ 服务端 SPKI 白名单 + 客户端 TOFU 指纹钉 + 禁用会话恢复**（`crates/ldesk-crypto/src/lib.rs:31-49,209-214`、`ldesk-transport/src/lib.rs:100-170,172-243,290-291`）。但 `HelloAck.host_fingerprint` 被写死成 32 个零（`ldesk-transport/src/lib.rs:546`），**消息层的指纹校验这条腿是空的**，真实防冒充只靠 TLS 层 pin。抄 TLS 层，别以为消息字段在生效。
-4. **角色与权限“只有形状、没有裁决”**：协议里有 `SessionRole{CONTROL,VIEW}`、`RejectReason::PolicyDenied`、`PolicyInfo`（`ldesk-proto/src/lib.rs:113-118,145-159,290-298`），但服务端收到 `SessionRequest.role` **只打了一行日志**（`ldesk-transport/src/lib.rs:570`），`HelloAck.policy` 三个字段硬编码 `true`（`:554-558`），全链路没有任何 role/caps 拒绝分支。相比之下 opsdesk 是**服务端逐请求强制**（`crates/opsdesk-ui/src/infra/agent.rs:161-195`）。**这一块反过来抄我们自己，别抄 LDesk。**
+4. **角色与权限“只有形状、没有裁决”**：协议里有 `SessionRole{CONTROL,VIEW}`、`RejectReason::PolicyDenied`、`PolicyInfo`（`ldesk-proto/src/lib.rs:113-118,145-159,290-298`），但服务端收到 `SessionRequest.role` **只打了一行日志**（`ldesk-transport/src/lib.rs:570`），`HelloAck.policy` 三个字段硬编码 `true`（`:554-558`），全链路没有任何 role/caps 拒绝分支。相比之下 aerlyn 是**服务端逐请求强制**（`crates/opsdesk-ui/src/infra/agent.rs:161-195`）。**这一块反过来抄我们自己，别抄 LDesk。**
 5. **心跳/超时/续传范式清楚**：Ping/Pong 1 s + “10 s 无 Pong 判半开” + QUIC `keep_alive 1s / max_idle 15s`（`ldesk-transport/src/lib.rs:250-251,1663,1751-1756,1904-1909`），重连放在 CLI/UI 层做指数退避（1→30 s，`apps/ldesk-client/src/main.rs:342-380`、`crates/ldesk-ui/src/session_window.rs:348-394`），**会话不跨连接续接，只有文件级 `resume_offset`**；文件协议 = 同名 `.part` + `.meta`(size+sha) + 128 KiB 分片 + 按 offset 定位写 + 收完比 size/sha256 + 成功才 rename（`crates/ldesk-transport/src/file_rx.rs:123-208,210-288,290-307`）。**续传与校验范式值得抄；“停等发一片等一片”不值得抄（实测 0.42 MB/s，作者自己改成滑动窗口，`:1169-1171`）。**
 
 ---
@@ -54,7 +54,7 @@
 | 3.4 | 挑战应答？ | **没有应用层挑战应答**。认证完全由 TLS 1.3 双向证书完成；替代品是客户端 SSH 式 `known_hosts`（`地址,指纹` 两列，pin 前先比对，不匹配直接 `conn.close` 并 bail） | `lib.rs:1430-1467`；`crates/ldesk-crypto/src/lib.rs:256-289`（`PinStore`）、`:8`（注释写 `TrustStore` 接 rustls 仍是 M1 待办） |
 | 3.5 | 一个必须抄的细节 | **禁用 TLS 会话恢复**，注释给实测数据：“否则 48/50 次连接会走 PSK、证书校验被整体跳过” | `ldesk-transport/src/lib.rs:290-291`、`crates/ldesk-crypto/src/lib.rs:6` |
 | 3.6 | 消息层指纹校验有效吗？ | **无效**：`HelloAck.host_fingerprint = vec![0u8; 32]` 硬编码；客户端 `report.host_fingerprint` 取的是 TLS pin，不是消息字段 | `ldesk-transport/src/lib.rs:546`、`:1522-1525` |
-| 3.7 | 防探测？ | 没有（`AllowListVerifier` 直接拒 TLS，等于告诉对方“这把钥匙不在名单”）；opsdesk 反而做了“无论认不认识都发挑战” | `ldesk-transport/src/lib.rs:126-134` vs `agent.rs:116-118` |
+| 3.7 | 防探测？ | 没有（`AllowListVerifier` 直接拒 TLS，等于告诉对方“这把钥匙不在名单”）；aerlyn 反而做了“无论认不认识都发挑战” | `ldesk-transport/src/lib.rs:126-134` vs `agent.rs:116-118` |
 | 3.8 | 主机指纹存在哪 | 产品里私钥放 `<exe>/identities/`（靠 ACL），落盘格式 `[u32 BE cert_len][cert][key]`，写 tmp 再 rename；`Debug` 手写避免私钥进日志 | `crates/ldesk-crypto/src/lib.rs:56-89,20-25` |
 
 ### 2.4 权限 / 角色：怎么表达，服务端怎么拒绝越权
@@ -209,9 +209,9 @@ Chunk{offset,128KiB} ──▶  seek(offset)+write ；sha_upto 对齐时更新 h
 
 ---
 
-## 四、与 opsdesk 现状的差异
+## 四、与 aerlyn 现状的差异
 
-opsdesk 现状（本文核对到的实现）：
+aerlyn 现状（本文核对到的实现）：
 
 - 线格式：`u32 BE 长度前缀 + serde_json`，`MAX_FRAME = 32 MiB`（注意**文件头注释写“4 MiB”，与常量不一致**），另有裸 JPEG 负载帧 `[u32 w][u32 h][u32 len][jpeg]`，`(0,0)+文本` 约定为错误帧 —— `crates/opsdesk-ui/src/infra/wire.rs:7,14,120-132,134-150,152-175`
 - 单 TCP 连接、请求/响应一一对应，`Request`/`Response` 两大枚举（含 `InputFire` 单向事件、`Denied{reason}`/`Error{reason}`）—— `wire.rs:62-117`、`client.rs:19-20,36-78`
@@ -219,26 +219,26 @@ opsdesk 现状（本文核对到的实现）：
 - 权限：服务端按公钥指纹判角色（control/monitor），**逐请求拒绝**写操作与键鼠/剪贴板/CAD/删除/改名；两把公钥不得相同 —— `agent.rs:36-47,66-74,114,161-195`
 - 无心跳/无重连：会话窗口“后台连一次”，Ping 只在建连后打一次算 RTT —— `crates/opsdesk-ui/src/window/session/mod.rs:159-236`、`client.rs:97-108`
 
-| 维度 | LDesk | opsdesk | 谁更好 |
+| 维度 | LDesk | aerlyn | 谁更好 |
 |---|---|---|---|
 | 序列化 | protobuf + u32 BE 前缀，16 MiB（`ldesk-proto/src/lib.rs:46-109`） | serde_json + u32 BE 前缀，32 MiB（`wire.rs:14,120-132`） | **LDesk**：帧更小、枚举/可选字段天然向后兼容；JSON 的好处是抓包可读（`wire.rs:3-5` 自述动机） |
 | 消息演化 | 每通道 oneof 信封 + `caps` 位图（`lib.rs:194-256,22-40`） | 大 enum，加变体即改解析器；无能力位（`wire.rs:62-117`） | **LDesk** |
-| 通道模型 | 1 连接多流（control bi / video uni / file uni×N）（`ldesk-transport/src/lib.rs:511,596,1136`） | 1 连接单流，请求-响应串行（`client.rs:19-20`） | **LDesk**（大文件+实时画面共存时是硬需求）；但 opsdesk 现在功能面窄，成本要算清 |
-| 画面传输 | H.264（MF 编码器）+ 视频流可丢帧（`ldesk-transport/src/lib.rs:653-666`） | JPEG 裸帧按需 `Request::Frame` 拉（`wire.rs:134-150`） | **取向不同**：opsdesk 更简单、可核对；持续 20 fps 时会话式拉帧会抖，LDesk 的推流才是远程桌面形态 |
-| 身份 | TLS 层双向证书 + SPKI 白名单 + TOFU pin + 禁 resumption（`ldesk-transport/src/lib.rs:100-170,290-291`） | 明文 TCP 上 ed25519 挑战应答（`client.rs:49-77`） | **各有所长**：LDesk 白送加密与主机认证；opsdesk 的挑战应答防重放更直接，但**没有传输加密与主机身份**（可被中间人冒充服务端） |
-| 应用层挑战应答 | **没有**（TLS 代劳） | 有（nonce+签名） | opsdesk（在其无 TLS 的前提下必需） |
-| 角色/权限 | 协议有形状，服务端无裁决（`ldesk-transport/src/lib.rs:566-570`） | 服务端逐请求强制 + 单测覆盖（`agent.rs:161-195,818-839`） | **opsdesk**（这是反向抄的项，别丢） |
+| 通道模型 | 1 连接多流（control bi / video uni / file uni×N）（`ldesk-transport/src/lib.rs:511,596,1136`） | 1 连接单流，请求-响应串行（`client.rs:19-20`） | **LDesk**（大文件+实时画面共存时是硬需求）；但 aerlyn 现在功能面窄，成本要算清 |
+| 画面传输 | H.264（MF 编码器）+ 视频流可丢帧（`ldesk-transport/src/lib.rs:653-666`） | JPEG 裸帧按需 `Request::Frame` 拉（`wire.rs:134-150`） | **取向不同**：aerlyn 更简单、可核对；持续 20 fps 时会话式拉帧会抖，LDesk 的推流才是远程桌面形态 |
+| 身份 | TLS 层双向证书 + SPKI 白名单 + TOFU pin + 禁 resumption（`ldesk-transport/src/lib.rs:100-170,290-291`） | 明文 TCP 上 ed25519 挑战应答（`client.rs:49-77`） | **各有所长**：LDesk 白送加密与主机认证；aerlyn 的挑战应答防重放更直接，但**没有传输加密与主机身份**（可被中间人冒充服务端） |
+| 应用层挑战应答 | **没有**（TLS 代劳） | 有（nonce+签名） | aerlyn（在其无 TLS 的前提下必需） |
+| 角色/权限 | 协议有形状，服务端无裁决（`ldesk-transport/src/lib.rs:566-570`） | 服务端逐请求强制 + 单测覆盖（`agent.rs:161-195,818-839`） | **aerlyn**（这是反向抄的项，别丢） |
 | 心跳/半开 | Ping 1 s + 10 s 判死 + QUIC keepalive（`:1751-1756`） | 无周期心跳，仅 socket 读写超时 10 s（`client.rs:40-45`） | **LDesk** |
 | 重连 | CLI/UI 指数退避 1→30 s（`main.rs:342-380`） | 无自动重连（`session/mod.rs:159-236` 一次连接） | **LDesk** |
-| 文件续传 | `.part`+`.meta`+offset 写+size/sha 校验+失败保留（`file_rx.rs:123-307`） | `.part` 续传 + 服务端算已收字节 + sha 校验（`wire.rs:65-72,105-108`、`agent.rs:50-56`） | **打平**；opsdesk 缺“.meta 判断是不是同一个文件”这一层（同名不同文件会误续） |
+| 文件续传 | `.part`+`.meta`+offset 写+size/sha 校验+失败保留（`file_rx.rs:123-307`） | `.part` 续传 + 服务端算已收字节 + sha 校验（`wire.rs:65-72,105-108`、`agent.rs:50-56`） | **打平**；aerlyn 缺“.meta 判断是不是同一个文件”这一层（同名不同文件会误续） |
 | 文件并发 | 滑动窗口 + 令牌桶 + 目录并发 1–16（`ldesk-transport/src/lib.rs:44-75,1172-1226,1354`） | 单文件分片串行、无窗口/无限速（`client.rs:111-178`） | **LDesk**（长 RTT、大目录时差距是数量级） |
-| 错误模型 | 枚举 reason + code + detail 双轨（`lib.rs:145-178,740-764`） | `Denied{reason}` / `Error{reason}` 纯文本（`wire.rs:100-104`） | **LDesk**（可统计、可重试分类）；opsdesk 的 `Denied` 语义分离得很好，保留 |
-| 审计 | 只有 `session_log` 设计（`docs/24:75-79`），代码无实现 | 有 `audit_log.rs` + `push_log.rs` 落盘 | **opsdesk** |
-| 集中管理 | **未找到**（`ldesk-master` 只有 Target/状态机/画质档） | 有通讯录 JSON/CSV 导入导出（`book_io.rs`） | **opsdesk** |
+| 错误模型 | 枚举 reason + code + detail 双轨（`lib.rs:145-178,740-764`） | `Denied{reason}` / `Error{reason}` 纯文本（`wire.rs:100-104`） | **LDesk**（可统计、可重试分类）；aerlyn 的 `Denied` 语义分离得很好，保留 |
+| 审计 | 只有 `session_log` 设计（`docs/24:75-79`），代码无实现 | 有 `audit_log.rs` + `push_log.rs` 落盘 | **aerlyn** |
+| 集中管理 | **未找到**（`ldesk-master` 只有 Target/状态机/画质档） | 有通讯录 JSON/CSV 导入导出（`book_io.rs`） | **aerlyn** |
 
 ---
 
-## 五、给 opsdesk 的改造建议（按优先级）
+## 五、给 aerlyn 的改造建议（按优先级）
 
 > 判据统一：**不改会不会在真实运维场景炸 / 改了省多少排障时间**。凡是“抄了只是更优雅”的一律标 P2 或不改。
 
@@ -246,7 +246,7 @@ opsdesk 现状（本文核对到的实现）：
 
 1. **加周期心跳 + 半开检测**（抄 `Ping/Pong seq` + “10 s 无 Pong 判死”的判据）。
    - 落点：`Request::Ping` 已有（`wire.rs:74`）、服务端已回 `Pong`（`agent.rs:198`），只缺发送侧定时器；在会话/传输线程里每 1 s 发一次，记录 `last_pong`，>10 s 置断线态并重连。
-   - 为什么值：opsdesk 现在只靠 socket 10 s 读写超时（`client.rs:40-45`），**NAT/休眠/半开链路上表现为“界面还在但画面永远不刷新”**——这是运维现场最常见的“说不清”故障。
+   - 为什么值：aerlyn 现在只靠 socket 10 s 读写超时（`client.rs:40-45`），**NAT/休眠/半开链路上表现为“界面还在但画面永远不刷新”**——这是运维现场最常见的“说不清”故障。
    - 代价：~50 行；证据侧的判据写法可直接照 `ldesk-transport/src/lib.rs:1751-1756`。
 
 2. **自动重连（指数退避 1→30 s）**，并把“重连中/已断”写进 HUD。
@@ -254,7 +254,7 @@ opsdesk 现状（本文核对到的实现）：
    - 为什么值：无人值守批量运维的前提；现在断一次就要人手点。代价：~40 行。
 
 3. **文件续传加“.meta 认同一个文件”这一层**。
-   - 现状风险：opsdesk 服务端按 `.part` 现有长度直接续（`agent.rs:50-56`）：**同名不同文件 → 续出一个 sha 永久不符的坏文件**（且每次都从错位置续）。
+   - 现状风险：aerlyn 服务端按 `.part` 现有长度直接续（`agent.rs:50-56`）：**同名不同文件 → 续出一个 sha 永久不符的坏文件**（且每次都从错位置续）。
    - 抄法：`.meta` 写 `size + sha256`，只有匹配才续，否则删半成品从头（`file_rx.rs:133-149`）。代价：~20 行。
 
 4. **错误回传从纯文本升级为“枚举码 + 文案”双轨**（保留 `Denied`/`Error` 的语义分离）。
@@ -265,50 +265,50 @@ opsdesk 现状（本文核对到的实现）：
 
 5. **把“画面/输入/文件”从一条请求-响应连接里拆开**（不必一步到 QUIC）。
    - 最小可用形态：**文件传输单独开一条 TCP 连接**（控制/输入/画面留在原连接），照 LDesk “文件不与控制流挤一条流”的结论（`crates/ldesk-proto/src/lib.rs:708-712`）。
-   - 为什么值：opsdesk 现在传 300 MB 时，画面/输入请求排在文件块后面，表现为“拖文件时键鼠卡”。LDesk 的上游坑正是同流互饿。
+   - 为什么值：aerlyn 现在传 300 MB 时，画面/输入请求排在文件块后面，表现为“拖文件时键鼠卡”。LDesk 的上游坑正是同流互饿。
    - 代价：中等（协议不变，只加“连接用途”字段 + 服务端按用途分流）；**不做 QUIC 迁移也能拿到 80% 收益**。
-   - 不值得的部分：整套 QUIC + 多 uni 流（迁移成本 ≫ 当前收益，且要先解决 opsdesk 没有 TLS 这件事，见第 6 条）。
+   - 不值得的部分：整套 QUIC + 多 uni 流（迁移成本 ≫ 当前收益，且要先解决 aerlyn 没有 TLS 这件事，见第 6 条）。
 
 6. **给链路加加密与主机认证**（这条比“换 protobuf”重要得多）。
    - 现状：明文 TCP，ed25519 只证明**客户端**身份，服务端身份靠……没有（`client.rs:36-78` 直接 `TcpStream::connect`，无 pin）。任何能改路由的人可冒充被控端收走键鼠与文件。
    - 两条可选路径，按成本排序：
      a) **轻**：保留现有 ed25519 挑战应答，在握手后加一条“服务端也签名 nonce”，客户端 pin 服务端公钥指纹（把 `crates/ldesk-crypto` 的 `PinStore` 思路搬来：`ldesk-crypto/src/lib.rs:256-289`）。代价：小，且不动传输栈。
      b) **重**：整条链路上 TLS（rustls + 双向自签证书 + **禁用 resumption**，`ldesk-transport/src/lib.rs:290-291` 那条注释是必须遵守的坑）。
-   - **建议先 a**：opsdesk 的威胁模型是内网运维，b 的收益主要在“白送加密”，可延后到有跨网段需求时再做。
+   - **建议先 a**：aerlyn 的威胁模型是内网运维，b 的收益主要在“白送加密”，可延后到有跨网段需求时再做。
 
 7. **画面从“按需拉帧 + JPEG”往“推流 + 可丢帧”挪**（分阶段）。
    - 现状：`Request::Frame` 拉一帧、`(0,0)` 错误帧、HUD 靠 3 帧估算 fps（`session/mod.rs:182-188`）。拉到 15–20 fps 时是“轮询式远程桌面”，延迟随 RTT 抖动。
    - 建议：先做**服务端主动推 JPEG/持续帧 + 客户端丢旧帧**（不需要 H.264），并把“最新一帧优先”写成硬约束（LDesk 规格 `docs/06:190` 的“队列 2 帧、满丢最旧”，其代码**未实现**——这里我们抄规格，不抄代码）。
-   - H.264/MF 编码器：**暂不抄**。opsdesk 现在 JPEG q70 已把 2560×1600 从 16 MB 压到 200–500 KB（`wire.rs:136-138` 自述），换 H.264 是“带宽更省、复杂度更高”，等真有 20 fps 长时段需求再评估。
+   - H.264/MF 编码器：**暂不抄**。aerlyn 现在 JPEG q70 已把 2560×1600 从 16 MB 压到 200–500 KB（`wire.rs:136-138` 自述），换 H.264 是“带宽更省、复杂度更高”，等真有 20 fps 长时段需求再评估。
 
 ### P2（可做，收益偏“优雅”）
 
 8. **给消息加信封 + 能力位**：把 `Request`/`Response` 各自套 `oneof`-式信封（JSON 里就是一个 `{"t":"...", "body":{...}}`），并加 `caps: u64` 字段做能力协商（`ldesk-proto/src/lib.rs:22-40`）。
-   - 值不值：**中期值得**。它解决的是“老客户端把新消息当旧消息解”的真实事故（LDesk 注释 `:473-477` 写明踩过）。但如果 opsdesk 客户端/被控端永远同版本发布，可以推迟。
+   - 值不值：**中期值得**。它解决的是“老客户端把新消息当旧消息解”的真实事故（LDesk 注释 `:473-477` 写明踩过）。但如果 aerlyn 客户端/被控端永远同版本发布，可以推迟。
    - 不建议做：无脑迁移 protobuf。JSON 的“抓包能读”在运维工具里是**特性**不是缺陷（`wire.rs:3-5` 的动机成立），而 LDesk 选 protobuf 也没留下“为什么”的记录（见 1.2）。
 
 9. **目录列举分页 + 游标用偏移量**（抄 `file_rx.rs:314-378`，尤其 `:368-369` 那条“用名字比较会原地打转”）。
-   - 值不值：只在“20 万文件目录”场景值；opsdesk 当前 `List` 一次性返回全部。若确定运维目录都不大，可不做。
+   - 值不值：只在“20 万文件目录”场景值；aerlyn 当前 `List` 一次性返回全部。若确定运维目录都不大，可不做。
 
-10. **`.part`/`.meta` 侧车定期清理**（抄 `file_rx.rs:380-414`）。opsdesk 现在中断会留 `.part`，但没有清理器。成本 ~30 行，值。
+10. **`.part`/`.meta` 侧车定期清理**（抄 `file_rx.rs:380-414`）。aerlyn 现在中断会留 `.part`，但没有清理器。成本 ~30 行，值。
 
 ### 明确「不要抄」清单
 
 | 别抄 | 理由（证据） |
 |---|---|
-| 角色只做形状、服务端不裁决 | LDesk `SessionRole` 只 log（`ldesk-transport/src/lib.rs:566-570`）；opsdesk 已有更强实现（`agent.rs:161-195`），**别为了对齐接口把强制逻辑删掉** |
+| 角色只做形状、服务端不裁决 | LDesk `SessionRole` 只 log（`ldesk-transport/src/lib.rs:566-570`）；aerlyn 已有更强实现（`agent.rs:161-195`），**别为了对齐接口把强制逻辑删掉** |
 | `HelloAck.host_fingerprint` 这类“看着在校验其实写死”的字段 | `ldesk-transport/src/lib.rs:546` 全零；要么真填并校验，要么别放字段 |
 | HUD 的 `Stats` 走视频流 | `:771-777` 是补偿性设计；诊断通道应独立于媒体通道 |
 | TCP 兜底只实现 Ping 的“功能子集不声明” | `tcp.rs:202-218` 键鼠被静默吞；若做降级通道，必须声明能力子集并在 UI 标注 |
 | 停等式文件发送 | `:1169-1171` 实测 0.42 MB/s；要么窗口化，要么显式说明“只支持小文件/低 RTT” |
-| 两套 file 协议并存（控制流版 + 单向流版） | `:820-849` 与 `:1093-1247` 同时存在于码中；opsdesk 任何新协议都应“换代即删旧路” |
-| 以“会话不跨连接续接”为前提却不做重连 | 规格 `docs/06:21` 明确不续接，但重连逻辑只在 CLI/UI（`main.rs:342-380`）——库层不提供，导致每个调用方都要自己写一遍；opsdesk 应把重连放进传输层 API |
+| 两套 file 协议并存（控制流版 + 单向流版） | `:820-849` 与 `:1093-1247` 同时存在于码中；aerlyn 任何新协议都应“换代即删旧路” |
+| 以“会话不跨连接续接”为前提却不做重连 | 规格 `docs/06:21` 明确不续接，但重连逻辑只在 CLI/UI（`main.rs:342-380`）——库层不提供，导致每个调用方都要自己写一遍；aerlyn 应把重连放进传输层 API |
 
 ---
 
 ## 六、需真机/需上游确认的项（与上面“已确认”分开计数）
 
-1. **QUIC 在目标网络是否可用**：LDesk 用 `--transport auto` 3 s 超时降级（`main.rs:351-369`），但我们没有现场数据；opsdesk 若要上 QUIC，必须先在自己的网段测 UDP 放行率。（需实测）
+1. **QUIC 在目标网络是否可用**：LDesk 用 `--transport auto` 3 s 超时降级（`main.rs:351-369`），但我们没有现场数据；aerlyn 若要上 QUIC，必须先在自己的网段测 UDP 放行率。（需实测）
 2. **滑动窗口对吞吐的实际倍率**：0.42 MB/s→? 只有 LDesk 注释（`:1169-1171`）的定性说法，没有对比表；我们的 RTT 分布不同，需自测。（需实测）
 3. **`max_idle_timeout` 究竟哪个值对**：代码 15 s（`ldesk-transport/src/lib.rs:251`）vs 规格 30 s（`docs/06:48`），文档未同步；怀疑是为“10 s 无 Pong 判死”让路而收紧，需上游确认。（需确认）
 4. **`docs/24` 的 caps/grant 模型是否已实现**：代码侧只见形状（第 4 节），`grant` 表、配对码、撤销踢会话均**未找到**；若上游称“已实现”，指的很可能是另一份（`D:\dev_ai\landesk` Flutter 版）。（需确认）

@@ -10,7 +10,7 @@ related:
   - docs/42-v3-vs-rustdesk.md
 ---
 
-# `rtc` 能不能承载 opsdesk V3？
+# `rtc` 能不能承载 aerlyn V3？
 
 > **后续**：V3 已改为**只考虑直连**（D-V3-18，QUIC 默认）；本文的 WebRTC/carrier 结论仅作未来非直连场景参考。0.8.2 仍然不建议。
 > 对象：crates.io 的 `rtc`（webrtc-rs 的 **sans-I/O** WebRTC 实现）。

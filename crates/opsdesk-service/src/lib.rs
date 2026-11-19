@@ -1,22 +1,33 @@
-//! opsdesk-service 的协议侧实现：基于 opsdesk_proto 完成握手、VideoConfig 协商，
+//! opsdesk-service 的协议侧实现：基于 aerlyn_wire 完成握手、VideoConfig 协商，
 //! 并提供常驻 `HostSession`，在一条连接上收发 control 与六个数据平面。
 //! 真实抓屏/编码/QUIC 不在本 crate 范围。
 
+pub mod abr;
 pub mod admission;
 pub mod bandwidth;
+pub mod broadcast;
 pub mod file_stream;
+pub mod media_window;
 pub mod raw;
 pub mod v2;
 pub mod viewers;
 
+pub use abr::{
+    AdaptiveBitrate, StaticRefiner, ABR_HIGH_QUEUE_MS, ABR_LOW_QUEUE_MS, ABR_SAMPLES,
+    ABR_SEVERE_QUEUE_MS, MIN_ABR_KBPS,
+};
 pub use admission::{
     handshake_message_within_limit, AdmissionError, AdmissionLease, AdmissionLimiter,
     UNAUTH_GLOBAL_LIMIT, UNAUTH_GRACE, UNAUTH_MESSAGE_BYTES, UNAUTH_PER_IP_LIMIT,
 };
 pub use bandwidth::BandwidthBudget;
+pub use broadcast::BroadcastHost;
 pub use file_stream::{
-    FileDigestIndex, FileRecvSink, FileSendStream, FileSparseRecvSink, FileSparseSendStream,
-    FileStreamError,
+    FileChunkPayload, FileDigestIndex, FileRecvSink, FileSendStream, FileSparseRecvSink,
+    FileSparseSendStream, FileStreamError, ZSTD_MIN_RATIO_PERCENT,
+};
+pub use media_window::{
+    MediaInFlightWindow, MAX_IN_FLIGHT_BYTES, MAX_IN_FLIGHT_FRAMES, MIN_RTT_WINDOW_BYTES,
 };
 pub use raw::{decode_raw_rects, encode_raw_rects, RawError, RawRectPixels, MAX_RAW_BYTES};
 pub use v2::{v2_accept, v2_ping, V2Auth, V2Challenge, V2Error, V2Hello, V2Session};
@@ -29,20 +40,22 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::Arc;
 
-use opsdesk_proto::{
+use aerlyn_wire::{
     bit_depth, channel, chroma,
     data::{ClipAck, CursorPos, FileAck, InputBatch},
+    fragment_video, fragment_video_datagram,
     payload::{AudioFrame, ClipData, CursorShape, FileChunk, FileChunkZstdPayload, PayloadError},
     plane::{type_id, AudioFmt, CursorReset},
     plane_message::PlaneMessage,
     select_codec, server_handshake, server_resume_with_request, server_resume_with_validator,
-    AdjustReason, Bye, Codec, CodecCap, CodecConfig, Connection, ControlMessage, DecodeError,
-    DecodedPlaneEvent, ErrorCode, ErrorReply, FileEnd, FileResumeHint, FrameAck, HandshakeError,
-    HostStats, InputStatus, MachineError, MediaError, MediaHeader, PlaneEvent, PlaneIo,
-    QualityMode, Rect, ResumeSnapshot, ResumeTicket, Role, SelectError, SelectedCodec,
-    ServerConfig, Session, SessionMachine, Side, StreamEnd, StreamHello, TicketStore,
-    VideoAdjusted, VideoConfig, VideoConstraints, VideoReady, CH_AUDIO, CH_CLIPBOARD, CH_CURSOR,
-    CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
+    AdjustReason, Bye, ClockBaseline, Codec, CodecCap, CodecConfig, Connection, ControlMessage,
+    DecodeError, DecodedPlaneEvent, ErrorCode, ErrorReply, FileEnd, FileResumeHint, FragmentError,
+    FrameAck, HandshakeError, HostStats, InputStatus, MachineError, MediaError, MediaHeader,
+    NetReport, PlaneEvent, PlaneIo, QualityMode, Rect, ResumeSnapshot, ResumeTicket, Role,
+    SelectError, SelectedCodec, ServerConfig, Session, SessionMachine, Side, SliceNack, StreamEnd,
+    StreamHello, TicketStore, Verifier, VideoAdjusted, VideoConfig, VideoConstraints,
+    VideoDatagramError, VideoReady, CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE,
+    CH_INPUT, CH_VIDEO,
 };
 
 #[derive(Clone)]
@@ -153,6 +166,8 @@ pub enum ServiceError {
     Payload(PayloadError),
     FileStream(FileStreamError),
     Raw(RawError),
+    Fragment(FragmentError),
+    VideoDatagram(VideoDatagramError),
     Protocol(String),
 }
 
@@ -197,6 +212,17 @@ impl From<RawError> for ServiceError {
         Self::Raw(e)
     }
 }
+impl From<FragmentError> for ServiceError {
+    fn from(e: FragmentError) -> Self {
+        Self::Fragment(e)
+    }
+}
+
+impl From<VideoDatagramError> for ServiceError {
+    fn from(e: VideoDatagramError) -> Self {
+        Self::VideoDatagram(e)
+    }
+}
 
 fn codec_config_for(cfg: &ServiceConfig, selected: SelectedCodec, display: u8) -> CodecConfig {
     cfg.codec_configs
@@ -217,7 +243,7 @@ fn codec_config_for(cfg: &ServiceConfig, selected: SelectedCodec, display: u8) -
 pub fn serve<C: Connection>(
     mut conn: C,
     cfg: &ServiceConfig,
-    verifier: &dyn opsdesk_proto::Verifier,
+    verifier: &dyn aerlyn_wire::Verifier,
 ) -> Result<Served, ServiceError> {
     let session = server_handshake(&mut conn, &cfg.handshake, verifier)?;
     let mut machine = SessionMachine::new(Side::Host, Role::Control);
@@ -319,6 +345,18 @@ pub struct HostSession<C: Connection> {
     pub actual_fps: u16,
     /// 跨会话共享的视频发送预算；`None` 表示不限。
     pub bandwidth: Option<Arc<BandwidthBudget>>,
+    /// 本会话的视频在途窗口；默认按协商码率开启，测得 base RTT 后收缩。
+    pub media_in_flight: Option<MediaInFlightWindow>,
+    /// queue_ms 驱动的码率控制器；默认按协商码率开启。
+    pub abr: Option<AdaptiveBitrate>,
+    /// 静止画面精修调度；默认开启，`send_video` 每帧观察并产生 pass。
+    pub static_refiner: Option<StaticRefiner>,
+    /// 默认路径最近一次静止精修 pass；调用方取走后清零。
+    pub last_refine_pass: Option<u8>,
+    /// 输入时钟基线：`baseline = min(recv_ts - ts_us)`，每秒最多上调 1 ms。
+    pub input_clock: ClockBaseline,
+    /// 本会话走显式 TCP 降级 profile；音频关闭，fps/码率受硬上限约束。
+    pub tcp: bool,
 }
 
 impl<C: Connection> HostSession<C> {
@@ -326,15 +364,22 @@ impl<C: Connection> HostSession<C> {
     pub fn accept(
         mut conn: C,
         cfg: &ServiceConfig,
-        verifier: &dyn opsdesk_proto::Verifier,
+        verifier: &dyn aerlyn_wire::Verifier,
     ) -> Result<Self, ServiceError> {
+        let tcp = conn.is_tcp();
         let session = server_handshake(&mut conn, &cfg.handshake, verifier)?;
         let mut io = PlaneIo::new(conn, Side::Host, Role::Control);
-        io.machine_mut().set_channel_token(session.token.clone());
+        io.machine_mut()
+            .set_channel_token_at(session.token.clone(), session.token_issued_ms);
         loop {
             match io.recv()? {
                 PlaneEvent::Control(ControlMessage::VideoConfig(video)) => {
                     let mut selected = negotiate(cfg, &session, &video)?;
+                    if tcp {
+                        selected.max_fps =
+                            selected.max_fps.min(aerlyn_wire::TCP_MAX_VIDEO_FPS).max(1);
+                        selected.max_kbps = selected.max_kbps.min(aerlyn_wire::TCP_MAX_VIDEO_KBPS);
+                    }
                     let fps_cap = selected.max_fps.max(1);
                     let paused = video.max_fps == 0;
                     if paused {
@@ -352,7 +397,13 @@ impl<C: Connection> HostSession<C> {
                         last_video_pts_us: None,
                         focus_cap: None,
                         bandwidth: None,
+                        input_clock: ClockBaseline::new(),
+                        media_in_flight: Some(MediaInFlightWindow::new(selected.max_kbps)),
+                        abr: Some(AdaptiveBitrate::new(selected.max_kbps)),
+                        static_refiner: Some(StaticRefiner::new(500, 8)),
+                        last_refine_pass: None,
                         actual_fps: if paused { 0 } else { selected.max_fps },
+                        tcp,
                     });
                 }
                 PlaneEvent::Control(ControlMessage::Bye(bye)) => {
@@ -370,7 +421,7 @@ impl<C: Connection> HostSession<C> {
     pub fn accept_with_store(
         conn: C,
         cfg: &ServiceConfig,
-        verifier: &dyn opsdesk_proto::Verifier,
+        verifier: &dyn aerlyn_wire::Verifier,
         store: &mut TicketStore,
         now_ms: u64,
         nonce: [u8; 16],
@@ -385,11 +436,13 @@ impl<C: Connection> HostSession<C> {
     pub fn resume(
         mut conn: C,
         session: Session,
-        selected: SelectedCodec,
+        mut selected: SelectedCodec,
         snapshot: ResumeSnapshot,
         now_ms: u64,
         next_ticket: Option<ResumeTicket>,
     ) -> Result<Self, ServiceError> {
+        let tcp = conn.is_tcp();
+        clamp_tcp_selected(tcp, &mut selected);
         let token = session.token.clone();
         let (resumed, request) =
             server_resume_with_request(&mut conn, &session, now_ms, next_ticket)?;
@@ -412,11 +465,17 @@ impl<C: Connection> HostSession<C> {
             last_video_pts_us: None,
             focus_cap: None,
             bandwidth: None,
+            input_clock: ClockBaseline::new(),
+            media_in_flight: Some(MediaInFlightWindow::new(selected.max_kbps)),
+            abr: Some(AdaptiveBitrate::new(selected.max_kbps)),
+            static_refiner: Some(StaticRefiner::new(500, 8)),
+            last_refine_pass: None,
             actual_fps: if selected.max_fps == 0 {
                 0
             } else {
                 selected.max_fps
             },
+            tcp,
         })
     }
 
@@ -424,12 +483,14 @@ impl<C: Connection> HostSession<C> {
     pub fn resume_with_store(
         mut conn: C,
         session: Session,
-        selected: SelectedCodec,
+        mut selected: SelectedCodec,
         snapshot: ResumeSnapshot,
         store: &mut TicketStore,
         now_ms: u64,
         next_nonce: [u8; 16],
     ) -> Result<Self, ServiceError> {
+        let tcp = conn.is_tcp();
+        clamp_tcp_selected(tcp, &mut selected);
         let session_id = session.session_id;
         let token = session.token.clone();
         let (resumed, request) = server_resume_with_validator(&mut conn, &session, |resume| {
@@ -457,11 +518,17 @@ impl<C: Connection> HostSession<C> {
             last_video_pts_us: None,
             focus_cap: None,
             bandwidth: None,
+            input_clock: ClockBaseline::new(),
+            media_in_flight: Some(MediaInFlightWindow::new(selected.max_kbps)),
+            abr: Some(AdaptiveBitrate::new(selected.max_kbps)),
+            static_refiner: Some(StaticRefiner::new(500, 8)),
+            last_refine_pass: None,
             actual_fps: if selected.max_fps == 0 {
                 0
             } else {
                 selected.max_fps
             },
+            tcp,
         })
     }
 
@@ -471,14 +538,16 @@ impl<C: Connection> HostSession<C> {
     pub fn resume_or_accept(
         mut conn: C,
         session: Session,
-        selected: SelectedCodec,
+        mut selected: SelectedCodec,
         snapshot: ResumeSnapshot,
         store: &mut TicketStore,
         now_ms: u64,
         next_nonce: [u8; 16],
         cfg: &ServiceConfig,
-        verifier: &dyn opsdesk_proto::Verifier,
+        verifier: &dyn aerlyn_wire::Verifier,
     ) -> Result<Self, ServiceError> {
+        let tcp = conn.is_tcp();
+        clamp_tcp_selected(tcp, &mut selected);
         let session_id = session.session_id;
         let token = session.token.clone();
         match server_resume_with_validator(&mut conn, &session, |resume| {
@@ -507,11 +576,17 @@ impl<C: Connection> HostSession<C> {
                     last_video_pts_us: None,
                     focus_cap: None,
                     bandwidth: None,
+                    input_clock: ClockBaseline::new(),
+                    media_in_flight: Some(MediaInFlightWindow::new(selected.max_kbps)),
+                    abr: Some(AdaptiveBitrate::new(selected.max_kbps)),
+                    static_refiner: Some(StaticRefiner::new(500, 8)),
+                    last_refine_pass: None,
                     actual_fps: if selected.max_fps == 0 {
                         0
                     } else {
                         selected.max_fps
                     },
+                    tcp,
                 })
             }
             Err(HandshakeError::ResumeRejected(_)) => Self::accept(conn, cfg, verifier),
@@ -625,6 +700,91 @@ impl<C: Connection> HostSession<C> {
         self.bandwidth = budget;
     }
 
+    /// 启用媒体在途窗口并设置 base RTT；D7 时钟基线接入前由调用方提供。
+    /// Observe an input timestamp pair and return its baseline-relative latency.
+    pub fn observe_input_clock(&mut self, recv_ts_us: u64, ts_us: u64, now_ms: u64) -> u32 {
+        self.input_clock.observe(recv_ts_us, ts_us, now_ms);
+        self.input_clock.latency_us(recv_ts_us, ts_us).unwrap_or(0)
+    }
+
+    pub fn input_latency_us(&self, recv_ts_us: u64, ts_us: u64) -> u32 {
+        self.input_clock.latency_us(recv_ts_us, ts_us).unwrap_or(0)
+    }
+
+    pub fn sample_rtt(&mut self, rtt_ms: u32) {
+        self.io.machine_mut().sample_rtt(rtt_ms);
+    }
+
+    pub fn enable_media_window(&mut self, base_rtt_ms: u32) {
+        self.media_in_flight = Some(MediaInFlightWindow::with_rtt(
+            self.selected.max_kbps,
+            base_rtt_ms,
+        ));
+    }
+
+    /// 更新已知 base RTT；未启用窗口时按当前码率创建。
+    pub fn set_media_base_rtt_ms(&mut self, base_rtt_ms: u32) {
+        match &mut self.media_in_flight {
+            Some(window) => window.set_base_rtt_ms(base_rtt_ms),
+            None => self.enable_media_window(base_rtt_ms),
+        }
+    }
+
+    /// 启用 queue_ms 驱动的 ABR，初始码率取协商上限。
+    pub fn enable_abr(&mut self, max_kbps: u32) {
+        self.abr = Some(AdaptiveBitrate::new(max_kbps.max(1)));
+    }
+
+    /// 当前 ABR 目标码率；未启用时返回协商码率。
+    pub fn abr_target_kbps(&self) -> u32 {
+        self.abr
+            .as_ref()
+            .map(AdaptiveBitrate::current_kbps)
+            .unwrap_or(self.selected.max_kbps)
+    }
+
+    /// 启用静止画面精修调度。
+    pub fn enable_static_refiner(&mut self, threshold_ms: u64, max_passes: u8) {
+        self.static_refiner = Some(StaticRefiner::new(threshold_ms, max_passes));
+    }
+
+    /// 取走默认视频路径最近产生的静止精修序号。
+    pub fn take_refine_pass(&mut self) -> Option<u8> {
+        self.last_refine_pass.take()
+    }
+
+    /// 采集侧调用：`changed=false` 且静止达到阈值时返回 1..=8 的精修序号。
+    pub fn observe_capture(&mut self, now_ms: u64, changed: bool) -> Option<u8> {
+        self.static_refiner
+            .as_mut()
+            .and_then(|r| r.observe(now_ms, changed))
+    }
+
+    /// 处理 `NetReport.queue_ms`：更新 ABR，必要时要求下一帧 KEY，并向客户端
+    /// 发 `VideoAdjusted{reason=CONGESTION}`。返回新的目标码率。
+    pub fn on_net_report(&mut self, report: &NetReport) -> Result<Option<u32>, ServiceError> {
+        let Some(abr) = &mut self.abr else {
+            return Ok(None);
+        };
+        let target = abr.observe(report.queue_ms);
+        if abr.take_keyframe_required() {
+            self.force_keyframe = true;
+        }
+        if let Some(target) = target {
+            self.selected.max_kbps = target;
+            self.send_control(&ControlMessage::VideoAdjusted(VideoAdjusted {
+                display: 0,
+                max_fps: self.selected.max_fps,
+                actual_fps: self.actual_fps,
+                reason: AdjustReason::Congestion,
+                retry_after_ms: 0,
+            }))?;
+            Ok(Some(target))
+        } else {
+            Ok(None)
+        }
+    }
+
     /// 发一帧视频；`frame_id` 由调用方维护，`pts_us` 为采集时间。
     pub fn send_video(
         &mut self,
@@ -648,6 +808,9 @@ impl<C: Connection> HostSession<C> {
         if self.paused {
             return Ok(());
         }
+        if let Some(refiner) = &mut self.static_refiner {
+            self.last_refine_pass = refiner.observe(pts_us / 1000, !rects.is_empty());
+        }
         if self.force_keyframe && !key {
             return Err(ServiceError::Protocol(
                 "keyframe required after DecodeError/fallback".into(),
@@ -661,23 +824,68 @@ impl<C: Connection> HostSession<C> {
                 }
             }
         }
+        let mut header = MediaHeader::new(self.selected.codec, frame_id, pts_us);
+        header.set_key(key);
+        header.rects = rects.to_vec();
+        let fragments = fragment_video(&header, payload)?;
+        let media_bytes: u64 = fragments
+            .iter()
+            .map(|(h, p)| h.hdr_len() as u64 + p.len() as u64)
+            .sum();
+        if let Some(window) = &mut self.media_in_flight {
+            if !window.can_send(media_bytes) {
+                window.record_drop();
+                self.force_keyframe = true;
+                return Ok(());
+            }
+        }
         if let Some(budget) = &self.bandwidth {
-            let bytes = 36_u64 + 8 * rects.len() as u64 + payload.len() as u64;
-            if !budget.try_take(bytes, pts_us) {
+            if !budget.try_take(media_bytes, pts_us) {
                 return Ok(());
             }
         }
         if key {
             self.force_keyframe = false;
         }
-        let mut header = MediaHeader::new(self.selected.codec, frame_id, pts_us);
-        header.set_key(key);
-        header.rects = rects.to_vec();
-        let mut frame = header.encode()?;
-        frame.extend_from_slice(payload);
+        let mut frames = Vec::with_capacity(fragments.len());
+        for (header, payload) in &fragments {
+            let mut frame = header.encode()?;
+            frame.extend_from_slice(payload);
+            frames.push(frame);
+        }
         self.io
-            .send_frame(CH_VIDEO, type_id::video::VIDEO_FRAME, 0, &frame)?;
+            .enqueue_frame_batch(CH_VIDEO, type_id::video::VIDEO_FRAME, 0, frames)?;
+        self.io.flush_queues()?;
+        if let Some(window) = &mut self.media_in_flight {
+            window.on_sent(frame_id, media_bytes);
+        }
         self.io.machine_mut().note_frame(frame_id);
+        self.last_video_pts_us = Some(pts_us);
+        Ok(())
+    }
+
+    /// 通过 DATAGRAM 发送一帧视频，按 1100 B 上限自动分片。
+    ///
+    /// DATAGRAM 不进入可靠视频流，也不占用 `media_in_flight` 窗口；丢了由
+    /// 上层按 SliceNack/RequestKeyframe 恢复。TCP 降级路径没有 datagram，
+    /// 直接返回 Protocol。
+    pub fn send_video_datagram(
+        &mut self,
+        frame_id: u32,
+        pts_us: u64,
+        key: bool,
+        codec: Codec,
+        payload: &[u8],
+    ) -> Result<(), ServiceError> {
+        if self.tcp {
+            return Err(ServiceError::Protocol(
+                "video datagram is disabled on the TCP downgrade profile".into(),
+            ));
+        }
+        let fragments = fragment_video_datagram(frame_id, pts_us, key, codec, payload)?;
+        for fragment in fragments {
+            self.io.send_datagram(&fragment.encode()?)?;
+        }
         self.last_video_pts_us = Some(pts_us);
         Ok(())
     }
@@ -868,6 +1076,11 @@ impl<C: Connection> HostSession<C> {
     }
 
     pub fn send_audio_fmt(&mut self, fmt: &AudioFmt) -> Result<(), ServiceError> {
+        if self.tcp {
+            return Err(ServiceError::Protocol(
+                "audio is disabled on the TCP downgrade profile".into(),
+            ));
+        }
         self.send_frame(CH_AUDIO, type_id::audio::AUDIO_FMT, 0, &fmt.encode())
     }
 
@@ -915,8 +1128,36 @@ impl<C: Connection> HostSession<C> {
     }
 
     pub fn send_audio_frame(&mut self, frame: &AudioFrame) -> Result<(), ServiceError> {
+        if self.tcp {
+            return Err(ServiceError::Protocol(
+                "audio is disabled on the TCP downgrade profile".into(),
+            ));
+        }
         let body = frame.encode()?;
         self.send_frame(CH_AUDIO, type_id::audio::AUDIO_FRAME, 0, &body)
+    }
+
+    /// 通过 QUIC DATAGRAM 发送一个音频帧。
+    ///
+    /// DATAGRAM 不重传；调用方负责用 `AudioRed`/jitter buffer 处理丢包。TCP
+    /// 降级档没有 DATAGRAM，返回 Protocol。
+    pub fn send_audio_datagram(&mut self, frame: &AudioFrame) -> Result<(), ServiceError> {
+        if self.tcp {
+            return Err(ServiceError::Protocol(
+                "audio datagram is disabled on the TCP downgrade profile".into(),
+            ));
+        }
+        let body = frame.encode()?;
+        self.io.send_datagram(&body)?;
+        Ok(())
+    }
+
+    /// 接收一个音频 DATAGRAM；没有可读 datagram 时返回 None。
+    pub fn recv_audio_datagram(&mut self) -> Result<Option<AudioFrame>, ServiceError> {
+        let Some(body) = self.io.recv_datagram()? else {
+            return Ok(None);
+        };
+        Ok(Some(AudioFrame::decode(&body)?))
     }
 
     /// 驱动一个顺序文件发送流：按窗口发块，等待 `FileAck`，全部确认后发 `FileEnd`。
@@ -969,6 +1210,33 @@ impl<C: Connection> HostSession<C> {
             let mut sent = false;
             while let Some(payload) = stream.next_chunk_zstd(level)? {
                 self.send_file_chunk_zstd(&payload)?;
+                sent = true;
+            }
+            if stream.is_complete() {
+                let end = stream.finish()?;
+                self.send_file_end(&end)?;
+                return Ok(end);
+            }
+            if sent {
+                continue;
+            }
+            self.await_file_ack(stream)?;
+        }
+    }
+
+    /// 驱动自适应文件发送：只发送压缩收益达到阈值的 zstd 块，否则发原始块。
+    pub fn send_file_stream_adaptive(
+        &mut self,
+        stream: &mut FileSendStream,
+        level: i32,
+    ) -> Result<FileEnd, ServiceError> {
+        loop {
+            let mut sent = false;
+            while let Some(payload) = stream.next_chunk_adaptive(level)? {
+                match payload {
+                    FileChunkPayload::Raw(chunk) => self.send_file_chunk(&chunk)?,
+                    FileChunkPayload::Zstd(chunk) => self.send_file_chunk_zstd(&chunk)?,
+                }
                 sent = true;
             }
             if stream.is_complete() {
@@ -1129,10 +1397,48 @@ impl<C: Connection> HostSession<C> {
 
     pub fn recv(&mut self) -> Result<PlaneEvent, ServiceError> {
         let event = self.io.recv()?;
+        self.post_recv(event)
+    }
+
+    /// 带超时接收；超时返回 `ServiceError::Io(WouldBlock)`。
+    pub fn recv_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<PlaneEvent, ServiceError> {
+        let event = self.io.recv_timeout(timeout)?;
+        self.post_recv(event)
+    }
+
+    fn post_recv(&mut self, event: PlaneEvent) -> Result<PlaneEvent, ServiceError> {
+        if let PlaneEvent::Control(ControlMessage::RequestKeyframe(_)) = &event {
+            self.force_keyframe = true;
+        }
         if let PlaneEvent::Frame(frame) = &event {
+            if frame.channel == CH_FEEDBACK && frame.type_id == type_id::feedback::SLICE_NACK {
+                if let Ok(_nack) = SliceNack::decode(&frame.payload) {
+                    self.force_keyframe = true;
+                }
+            }
             if frame.channel == CH_INPUT && frame.type_id == type_id::input::INPUT_BATCH {
                 if let Ok(batch) = InputBatch::decode(&frame.payload) {
+                    let now_ms = std::time::SystemTime::now()
+                        .duration_since(std::time::UNIX_EPOCH)
+                        .unwrap_or_default()
+                        .as_millis() as u64;
+                    self.observe_input_clock(now_ms.saturating_mul(1_000), batch.ts_us, now_ms);
                     self.io.machine_mut().note_input(batch.seq);
+                }
+            }
+            if frame.channel == CH_FEEDBACK && frame.type_id == type_id::feedback::FRAME_ACK {
+                if let Ok(ack) = FrameAck::decode(&frame.payload) {
+                    if let Some(window) = &mut self.media_in_flight {
+                        window.on_ack(ack.ack_frame_id);
+                    }
+                }
+            }
+            if frame.channel == CH_FEEDBACK && frame.type_id == type_id::feedback::NET_REPORT {
+                if let Ok(report) = NetReport::decode(&frame.payload) {
+                    self.on_net_report(&report)?;
                 }
             }
         }
@@ -1146,6 +1452,13 @@ impl<C: Connection> HostSession<C> {
                 .map(DecodedPlaneEvent::Plane)
                 .map_err(|e| ServiceError::Protocol(e.to_string())),
         }
+    }
+}
+
+fn clamp_tcp_selected(tcp: bool, selected: &mut SelectedCodec) {
+    if tcp {
+        selected.max_fps = selected.max_fps.min(aerlyn_wire::TCP_MAX_VIDEO_FPS).max(1);
+        selected.max_kbps = selected.max_kbps.min(aerlyn_wire::TCP_MAX_VIDEO_KBPS);
     }
 }
 
@@ -1252,6 +1565,7 @@ mod tests {
             caps: 0,
             session_id: 1,
             token: vec![0; 32],
+            token_issued_ms: 0,
             host_fp: vec![0; 32],
             public_key: vec![0; 32],
             codec_caps: caps,
@@ -1262,8 +1576,7 @@ mod tests {
     fn config_with(caps: Vec<CodecCap>) -> ServiceConfig {
         ServiceConfig {
             handshake: ServerConfig {
-                version_min: 400,
-                version_max: 400,
+                version: 400,
                 host_fp: vec![0; 32],
                 nonce: vec![0; 32],
                 caps: 0,
@@ -1329,4 +1642,18 @@ mod tests {
         assert_eq!(selected.chroma, chroma::I420);
         assert_eq!(selected.bit_depth, bit_depth::EIGHT);
     }
+}
+
+/// 默认多流入口：在同一个 QUIC 连接上接受 8 条按平面 bidi 流，再跑完整会话。
+///
+/// 单流兼容仍用 [`serve`]；本函数只是把 [`opsdesk_net::plane_conn::PlaneConnection`]
+/// 接到同一套握手/协商/六平面编排上。
+pub fn serve_multistream(
+    conn: quinn::Connection,
+    handle: tokio::runtime::Handle,
+    cfg: &ServiceConfig,
+    verifier: &dyn Verifier,
+) -> Result<Served, ServiceError> {
+    let plane = opsdesk_net::plane_conn::PlaneConnection::accept(conn, handle)?;
+    serve(plane, cfg, verifier)
 }

@@ -1,14 +1,14 @@
-//! 端到端回环：opsdesk-service + opsdesk-client-core 都只依赖 opsdesk_proto。
+//! 端到端回环：opsdesk-service + opsdesk-client-core 都只依赖 aerlyn_wire。
 //! 不用 QUIC、不用编码器，只验证协议地基足够让两端实现握手与视频协商。
 
 use std::thread;
 
 use opsdesk_client_core::{connect, ClientConfig};
-use opsdesk_proto::{
+use opsdesk_service::{serve, ServiceConfig};
+use aerlyn_wire::{
     bit_depth, chroma, pair, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     ServerConfig, Signer, Verifier, VideoConfig,
 };
-use opsdesk_service::{serve, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -35,8 +35,7 @@ fn service_and_client_share_odp4_handshake_and_video_flow() {
     let (client_conn, server_conn) = pair();
 
     let server_cfg = ServerConfig {
-        version_min: 400,
-        version_max: 400,
+        version: 400,
         host_fp: vec![9; 32],
         nonce: vec![1; 32],
         caps: 0x3,
@@ -62,8 +61,7 @@ fn service_and_client_share_odp4_handshake_and_video_flow() {
 
     let client_cfg = ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,

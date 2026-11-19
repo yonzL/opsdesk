@@ -1,12 +1,12 @@
-//! `opsdesk_proto::Connection` 的 QUIC 同步适配层。
+//! `aerlyn_wire::Connection` 的 QUIC 同步适配层。
 //!
-//! `opsdesk_proto` 的会话状态机是同步的，而 quinn 是异步的。本模块把一条 QUIC
-//! 双向流包装成 `opsdesk_proto::Connection`，每次消息前加 `u32` 大端长度前缀，
+//! `aerlyn_wire` 的会话状态机是同步的，而 quinn 是异步的。本模块把一条 QUIC
+//! 双向流包装成 `aerlyn_wire::Connection`，每次消息前加 `u32` 大端长度前缀，
 //! 与会话层 `channel` 的帧格式保持一致。
 //!
 //! 同一个连接当前使用一条双向流承载 control + 六平面（单流兼容模式）。
 //! 这样 `PlaneIo` 的 `[ch][type][flags][len]` 头仍然有效；后续如果拆成
-//! 每平面一条流，只需要替换本适配层的路由，不影响 `opsdesk_proto` 会话 API。
+//! 每平面一条流，只需要替换本适配层的路由，不影响 `aerlyn_wire` 会话 API。
 //!
 //! 阻塞边界：`recv/send` 用 `Handle::block_on`。调用方必须在 tokio
 //! runtime 的工作线程之外使用 `QuicConnection`；在 async 任务里直接调用
@@ -14,6 +14,7 @@
 
 use std::io;
 
+use bytes::Bytes;
 use quinn::{Connection, ReadExactError, RecvStream, SendStream};
 use tokio::runtime::Handle;
 
@@ -70,6 +71,14 @@ impl QuicConnection {
         &self.conn
     }
 
+    /// async 上下文里的数据报接收；不要在 runtime 工作线程里用同步 `recv_datagram`。
+    pub async fn recv_datagram_async(&self) -> io::Result<Option<Vec<u8>>> {
+        match self.conn.read_datagram().await {
+            Ok(bytes) => Ok(Some(bytes.to_vec())),
+            Err(e) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
+        }
+    }
+
     /// 拆出底层流，供按平面多流适配器复用。
     pub(crate) fn into_parts(self) -> (Connection, SendStream, RecvStream, Handle) {
         (self.conn, self.send, self.recv, self.handle)
@@ -89,7 +98,7 @@ fn eof_or(err: ReadExactError) -> io::Error {
     }
 }
 
-impl opsdesk_proto::Connection for QuicConnection {
+impl aerlyn_wire::Connection for QuicConnection {
     fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut len = [0u8; 4];
         match self.handle.block_on(self.recv.read_exact(&mut len)) {
@@ -128,11 +137,34 @@ impl opsdesk_proto::Connection for QuicConnection {
             .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))
     }
 
+    fn send_datagram(&mut self, data: &[u8]) -> io::Result<()> {
+        if data.len() > crate::transport::DEFAULT_MAX_DATAGRAM_SIZE {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "datagram exceeds 1200 bytes",
+            ));
+        }
+        self.conn
+            .send_datagram(Bytes::copy_from_slice(data))
+            .map_err(|e| io::Error::new(io::ErrorKind::WouldBlock, e))
+    }
+
+    fn recv_datagram(&mut self) -> io::Result<Option<Vec<u8>>> {
+        match self.handle.block_on(self.conn.read_datagram()) {
+            Ok(bytes) => Ok(Some(bytes.to_vec())),
+            Err(e) => Err(io::Error::new(io::ErrorKind::ConnectionAborted, e)),
+        }
+    }
+
+    fn max_datagram_size(&self) -> usize {
+        crate::transport::DEFAULT_MAX_DATAGRAM_SIZE
+    }
+
     fn close(&mut self) -> io::Result<()> {
         self.send
             .finish()
             .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))?;
-        self.conn.close(0u32.into(), b"opsdesk closed");
+        self.conn.close(0u32.into(), b"aerlyn closed");
         Ok(())
     }
 }

@@ -2,27 +2,29 @@
 
 use std::collections::BTreeMap;
 use std::fs;
+use std::sync::atomic::{AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use opsdesk_client_core::{ClientConfig, ClientSession};
-use opsdesk_proto::{
+use opsdesk_service::{
+    decode_raw_rects, BroadcastHost, DecodeAction, FileRecvSink, FileSendStream,
+    FileSparseRecvSink, FileSparseSendStream, HostSession, ServiceConfig,
+};
+use aerlyn_wire::{
     bit_depth, chroma,
     data::{ClipAck, InputBatch, InputEvent},
     pair,
     payload::{ClipData, FileChunk},
     plane::{type_id, AudioFmt, CursorReset},
-    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ControlMessage,
-    DecodeError, DecodedPlaneEvent, FileAck, FileBitmap, FileEnd, FileResumeHint, HostStats,
-    InputStatus, MediaHeader, NetReport, Ping, PlaneEvent, PlaneMessage, Rect, RequestKeyframe,
-    Resume, ResumeSnapshot, ResumeTicket, SelectedCodec, ServerConfig, Signer, SliceNack,
-    StreamEnd, StreamHello, TicketError, TicketStore, Verifier, VideoConfig, VideoReady,
-    CH_CLIPBOARD, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
-};
-use opsdesk_service::{
-    decode_raw_rects, DecodeAction, FileRecvSink, FileSendStream, FileSparseRecvSink,
-    FileSparseSendStream, HostSession, ServiceConfig,
+    AdjustReason, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
+    ControlMessage, DecodeError, DecodedPlaneEvent, FileAck, FileBitmap, FileEnd, FileResumeHint,
+    FrameAck, HostStats, InputStatus, MediaHeader, NetReport, Ping, PlaneEvent, PlaneMessage, Rect,
+    RequestKeyframe, Resume, ResumeSnapshot, ResumeTicket, SelectedCodec, ServerConfig, Signer,
+    SliceNack, SliceRecovery, StreamEnd, StreamHello, TicketError, TicketStore, Verifier,
+    VideoConfig, VideoDatagramReassembler, VideoReady, VideoReassembler, CH_CLIPBOARD, CH_FEEDBACK,
+    CH_FILE, CH_INPUT, CH_VIDEO,
 };
 
 struct FakeSigner;
@@ -41,8 +43,7 @@ impl Verifier for FakeVerifier {
 
 fn configs() -> (ServiceConfig, ClientConfig) {
     let server_cfg = ServerConfig {
-        version_min: 400,
-        version_max: 400,
+        version: 400,
         host_fp: vec![9; 32],
         nonce: vec![1; 32],
         caps: 0x3,
@@ -67,8 +68,7 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     };
     let client = ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -203,7 +203,7 @@ fn host_and_client_exchange_file_and_clipboard_after_one_negotiation() {
         .unwrap();
     assert_eq!(client.io.machine().last_input_seq, Some(1));
     let clip = ClipData {
-        header: opsdesk_proto::data::ClipDataHeader {
+        header: aerlyn_wire::data::ClipDataHeader {
             seq: 7,
             format: 1,
             offset: 0,
@@ -287,17 +287,14 @@ fn resume_constructors_continue_frame_and_input_sequences() {
     });
 
     let server = thread::spawn(move || {
-        let session = opsdesk_proto::server_handshake(
-            &mut server_conn,
-            &service_cfg.handshake,
-            &FakeVerifier,
-        )
-        .unwrap();
+        let session =
+            aerlyn_wire::server_handshake(&mut server_conn, &service_cfg.handshake, &FakeVerifier)
+                .unwrap();
         (session, server_conn)
     });
     let mut client_conn = client_conn;
     let client_session =
-        opsdesk_proto::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
+        aerlyn_wire::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
             .unwrap();
     let (server_session, _server_conn) = server.join().unwrap();
     assert_eq!(client_session.resume_ticket.unwrap().id, 1);
@@ -408,17 +405,14 @@ fn resume_with_ticket_store_rotates_and_consumes_old_ticket() {
     service_cfg.handshake.resume_ticket = Some(first);
 
     let server = thread::spawn(move || {
-        let session = opsdesk_proto::server_handshake(
-            &mut server_conn,
-            &service_cfg.handshake,
-            &FakeVerifier,
-        )
-        .unwrap();
+        let session =
+            aerlyn_wire::server_handshake(&mut server_conn, &service_cfg.handshake, &FakeVerifier)
+                .unwrap();
         (session, server_conn)
     });
     let mut client_conn = client_conn;
     let client_session =
-        opsdesk_proto::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
+        aerlyn_wire::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
             .unwrap();
     let (server_session, _server_conn) = server.join().unwrap();
     assert_eq!(client_session.resume_ticket.unwrap().id, 1);
@@ -554,7 +548,7 @@ fn temp_file(tag: &str) -> std::path::PathBuf {
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "opsdesk-full-plane-{tag}-{}-{n}.bin",
+        "aerlyn-full-plane-{tag}-{}-{n}.bin",
         std::process::id()
     ))
 }
@@ -1032,12 +1026,12 @@ fn resume_denied_falls_back_to_full_hello_on_same_connection() {
 
     let server = thread::spawn(move || {
         let session =
-            opsdesk_proto::server_handshake(&mut server_conn, &initial_handshake, &FakeVerifier)
+            aerlyn_wire::server_handshake(&mut server_conn, &initial_handshake, &FakeVerifier)
                 .unwrap();
         (session, server_conn)
     });
     let client_session =
-        opsdesk_proto::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
+        aerlyn_wire::client_handshake(&mut client_conn, &client_cfg.handshake, &FakeSigner)
             .unwrap();
     let (server_session, server_conn) = server.join().unwrap();
     assert_eq!(client_session.resume_ticket.unwrap().id, 1);
@@ -1612,7 +1606,7 @@ fn channel_hello_requires_session_token() {
     let session_id = 42;
 
     client
-        .send_control(&ControlMessage::ChannelHello(opsdesk_proto::ChannelHello {
+        .send_control(&ControlMessage::ChannelHello(aerlyn_wire::ChannelHello {
             channel: 3,
             session_id,
             token: vec![9; 32],
@@ -1626,11 +1620,11 @@ fn channel_hello_requires_session_token() {
     };
     assert!(matches!(
         reply,
-        ControlMessage::Rejected(r) if r.code == opsdesk_proto::ErrorCode::TokenInvalid.code()
+        ControlMessage::Rejected(r) if r.code == aerlyn_wire::ErrorCode::TokenInvalid.code()
     ));
 
     client
-        .send_control(&ControlMessage::ChannelHello(opsdesk_proto::ChannelHello {
+        .send_control(&ControlMessage::ChannelHello(aerlyn_wire::ChannelHello {
             channel: 3,
             session_id,
             token: vec![3; 32],
@@ -1738,4 +1732,332 @@ fn all_codecs_failing_falls_back_to_raw_dirty_rects() {
         .send_control(&ControlMessage::Ping(Ping { seq: 9, ts_ms: 0 }))
         .unwrap();
     server.join().unwrap();
+}
+
+#[test]
+fn large_video_frame_fragments_and_reassembles_over_session() {
+    let (client_conn, server_conn) = pair();
+    let (service_cfg, client_cfg) = configs();
+    let payload = vec![0xA7; 600 * 1024 + 9];
+    let expected = payload.clone();
+
+    let server = thread::spawn(move || {
+        let mut host = HostSession::accept(server_conn, &service_cfg, &FakeVerifier).unwrap();
+        host.send_video(77, 123_456, true, &expected).unwrap();
+        // 等客户端确认已收完整帧，避免内存连接先被 drop。
+        // 客户端默认恢复路径会在分片未齐时先发 SliceNack，跳过这些反馈帧。
+        let mut saw_nack = false;
+        loop {
+            match host.recv().unwrap() {
+                PlaneEvent::Frame(f) if f.channel == CH_FEEDBACK => {
+                    assert_eq!(f.type_id, type_id::feedback::SLICE_NACK);
+                    saw_nack = true;
+                    continue;
+                }
+                PlaneEvent::Control(ControlMessage::Ping(p)) => {
+                    assert_eq!(p.seq, 31);
+                    break;
+                }
+                other => panic!("expected ping, got {other:?}"),
+            }
+        }
+        assert!(
+            saw_nack,
+            "default recovery path must NACK incomplete fragments"
+        );
+    });
+
+    let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
+    let mut reassembler = VideoReassembler::new();
+    let frame = client
+        .recv_video_frame(&mut reassembler)
+        .unwrap()
+        .expect("complete frame");
+    assert_eq!(frame.header.frame_id, 77);
+    assert!(frame.header.key());
+    assert_eq!(frame.payload, payload);
+    client
+        .send_control(&ControlMessage::Ping(Ping { seq: 31, ts_ms: 0 }))
+        .unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn media_in_flight_window_drops_and_resumes_after_ack() {
+    let (client_conn, server_conn) = pair();
+    let (service_cfg, client_cfg) = configs();
+
+    let server = thread::spawn(move || {
+        let mut host = HostSession::accept(server_conn, &service_cfg, &FakeVerifier).unwrap();
+        host.set_media_base_rtt_ms(0); // 8 Mbps -> 64 KiB 下限窗口
+        assert_eq!(
+            host.media_in_flight.as_ref().unwrap().window_bytes(),
+            64 << 10
+        );
+
+        host.send_video(1, 0, true, &vec![0u8; 60 << 10]).unwrap();
+        assert_eq!(host.media_in_flight.as_ref().unwrap().pending_frames(), 1);
+
+        // 在途 60 KiB，窗口只剩 4 KiB；10 KiB 被丢弃并要求下一帧 KEY。
+        host.send_video(2, 20_000, false, &vec![0u8; 10 << 10])
+            .unwrap();
+        assert_eq!(host.media_in_flight.as_ref().unwrap().pending_frames(), 1);
+        assert_eq!(host.media_in_flight.as_ref().unwrap().dropped_frames(), 1);
+        assert!(host.force_keyframe);
+
+        loop {
+            match host.recv().unwrap() {
+                PlaneEvent::Frame(frame)
+                    if frame.channel == CH_FEEDBACK
+                        && frame.type_id == type_id::feedback::FRAME_ACK =>
+                {
+                    let ack = FrameAck::decode(&frame.payload).unwrap();
+                    assert_eq!(ack.ack_frame_id, 1);
+                    assert_eq!(host.media_in_flight.as_ref().unwrap().pending_frames(), 0);
+                    host.send_video(3, 2_000, true, &vec![0u8; 4 << 10])
+                        .unwrap();
+                    assert_eq!(host.media_in_flight.as_ref().unwrap().pending_frames(), 1);
+                }
+                PlaneEvent::Control(ControlMessage::Ping(p)) => {
+                    assert_eq!(p.seq, 32);
+                    break;
+                }
+                other => panic!("unexpected event: {other:?}"),
+            }
+        }
+    });
+
+    let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
+    client
+        .send_ack(&FrameAck {
+            ack_frame_id: 1,
+            recv_ts_us: 0,
+            decode_done_us: 0,
+            queue_depth: 0,
+            dropped: 1,
+        })
+        .unwrap();
+    client
+        .send_control(&ControlMessage::Ping(Ping { seq: 32, ts_ms: 0 }))
+        .unwrap();
+    server.join().unwrap();
+}
+
+#[test]
+fn net_reports_drive_abr_and_keyframe() {
+    let (client_conn, server_conn) = pair();
+    let (service_cfg, client_cfg) = configs();
+
+    let server = thread::spawn(move || {
+        let mut host = HostSession::accept(server_conn, &service_cfg, &FakeVerifier).unwrap();
+        host.enable_abr(8_000);
+        for _ in 0..5 {
+            host.recv().unwrap();
+        }
+        assert_eq!(host.abr_target_kbps(), 4_800);
+        assert_eq!(host.selected.max_kbps, 4_800);
+        assert!(host.force_keyframe);
+        host.send_control(&ControlMessage::Ping(Ping { seq: 77, ts_ms: 0 }))
+            .unwrap();
+        loop {
+            match host.recv().unwrap() {
+                PlaneEvent::Control(ControlMessage::Ping(p)) if p.seq == 78 => break,
+                _ => {}
+            }
+        }
+    });
+
+    let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
+    for _ in 0..5 {
+        client
+            .send_frame(
+                CH_FEEDBACK,
+                type_id::feedback::NET_REPORT,
+                0,
+                &NetReport {
+                    rtt_us: 40_000,
+                    loss_ppm: 0,
+                    recv_bps: 0,
+                    queue_ms: 300,
+                }
+                .encode(),
+            )
+            .unwrap();
+    }
+
+    let mut adjusted = false;
+    loop {
+        match client.recv().unwrap() {
+            PlaneEvent::Control(ControlMessage::VideoAdjusted(a)) => {
+                assert_eq!(a.reason, AdjustReason::Congestion);
+                adjusted = true;
+            }
+            PlaneEvent::Control(ControlMessage::Ping(p)) if p.seq == 77 => {
+                client
+                    .send_control(&ControlMessage::Ping(Ping { seq: 78, ts_ms: 0 }))
+                    .unwrap();
+                break;
+            }
+            _ => {}
+        }
+    }
+    assert!(adjusted);
+    server.join().unwrap();
+}
+
+#[test]
+fn slice_nack_and_request_keyframe_force_next_key() {
+    let (service_cfg, client_cfg) = configs();
+    let (server_conn, client_conn) = pair();
+
+    let server = thread::spawn(move || {
+        let mut host = HostSession::accept(server_conn, &service_cfg, &FakeVerifier).unwrap();
+
+        let _nack = host.recv().unwrap();
+        assert!(host.force_keyframe);
+        assert!(host.send_video(1, 0, false, &[1, 2, 3]).is_err());
+        host.send_video(2, 0, true, &[1, 2, 3]).unwrap();
+
+        let _request = host.recv().unwrap();
+        assert!(host.force_keyframe);
+        assert!(host.send_video(3, 0, false, &[1, 2, 3]).is_err());
+        host.send_video(4, 0, true, &[1, 2, 3]).unwrap();
+        host.send_stream_end(&StreamEnd { reason: 0 }).unwrap();
+    });
+
+    let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
+    let mut recovery = SliceRecovery::new();
+    let nack = client
+        .observe_slice_recovery(&mut recovery, 1, 0b10, 1_000)
+        .unwrap()
+        .unwrap();
+    assert_eq!(nack.frame_id, 1);
+    assert_eq!(nack.missing_bitmap, 0b10);
+    assert!(client
+        .poll_slice_recovery(&mut recovery, 1_019)
+        .unwrap()
+        .is_none());
+    let request = client
+        .poll_slice_recovery(&mut recovery, 1_020)
+        .unwrap()
+        .unwrap();
+    assert_eq!(request.reason, 1);
+    assert!(client
+        .poll_slice_recovery(&mut recovery, 1_021)
+        .unwrap()
+        .is_none());
+
+    let mut keys = Vec::new();
+    while keys.len() < 2 {
+        if let PlaneEvent::Frame(frame) = client.recv().unwrap() {
+            if frame.channel == CH_VIDEO {
+                let header = MediaHeader::decode(&frame.payload).unwrap();
+                if header.key() {
+                    keys.push(header.frame_id);
+                }
+            }
+        }
+    }
+    assert_eq!(keys, vec![2, 4]);
+    server.join().unwrap();
+}
+
+#[test]
+fn video_datagram_roundtrips_after_negotiation() {
+    let (client_conn, server_conn) = pair();
+    let (service_cfg, client_cfg) = configs();
+    let payload: Vec<u8> = (0..2_500).map(|i| (i % 251) as u8).collect();
+    let sent = payload.clone();
+
+    let server = thread::spawn(move || {
+        let mut host = HostSession::accept(server_conn, &service_cfg, &FakeVerifier).unwrap();
+        host.send_video_datagram(77, 123_000, true, Codec::H264, &sent)
+            .unwrap();
+    });
+
+    let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
+    let mut reassembler = VideoDatagramReassembler::new();
+    let deadline = Instant::now() + Duration::from_secs(2);
+    let frame = loop {
+        if let Some(frame) = client.recv_video_datagram(&mut reassembler).unwrap() {
+            break frame;
+        }
+        assert!(
+            Instant::now() < deadline,
+            "timed out waiting for video datagram"
+        );
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert_eq!(frame.frame_id, 77);
+    assert!(frame.key);
+    assert_eq!(frame.pts_us, 123_000);
+    assert_eq!(frame.codec, Codec::H264.id());
+    assert_eq!(frame.payload, payload);
+    server.join().unwrap();
+}
+
+#[test]
+fn broadcast_ignores_background_codec_mismatch() {
+    let (service_cfg, client_h264) = multi_codec_configs();
+    let (_, mut client_h265) = multi_codec_configs();
+    client_h265.video.codec_pref = vec![Codec::H265.id()];
+
+    let mut server_handles = Vec::new();
+    let mut clients = Vec::new();
+    for client_cfg in [client_h264, client_h265] {
+        let (client_conn, server_conn) = pair();
+        let cfg = service_cfg.clone();
+        server_handles.push(thread::spawn(move || {
+            HostSession::accept(server_conn, &cfg, &FakeVerifier).unwrap()
+        }));
+        clients.push(ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap());
+    }
+
+    let sessions: Vec<_> = server_handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let mut broadcast = BroadcastHost::new(sessions);
+    let sent = broadcast
+        .broadcast_video(1, 1_000, true, 0, |_plan| Ok(vec![0x42; 4_096]))
+        .unwrap();
+    // The second viewer is background and H265-encoded; the foreground H264
+    // frame is still broadcast instead of being rejected by the background codec.
+    assert_eq!(sent, 1);
+    drop(clients);
+}
+
+#[test]
+fn broadcast_host_encodes_once_for_two_viewers() {
+    let (service_cfg, client_cfg) = configs();
+    let mut server_handles = Vec::new();
+    let mut clients = Vec::new();
+
+    for _ in 0..2 {
+        let (client_conn, server_conn) = pair();
+        let cfg = service_cfg.clone();
+        server_handles.push(thread::spawn(move || {
+            HostSession::accept(server_conn, &cfg, &FakeVerifier).unwrap()
+        }));
+        clients.push(ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap());
+    }
+
+    let sessions: Vec<_> = server_handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let mut broadcast = BroadcastHost::new(sessions);
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_encoder = Arc::clone(&calls);
+
+    let sent = broadcast
+        .broadcast_video(1, 1_000, true, 0, move |_plan| {
+            calls_in_encoder.fetch_add(1, Ordering::SeqCst);
+            Ok(vec![0x42; 4_096])
+        })
+        .unwrap();
+
+    assert_eq!(sent, 2);
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(clients);
 }

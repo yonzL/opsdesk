@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex};
 use std::thread::JoinHandle;
 use std::time::Instant;
 
-use opsdesk_proto::Codec;
+use aerlyn_wire::Codec;
 
 use crate::cpu::ProcessCpu;
 use crate::{CodecError, EncoderConfig, Frame, VideoDecoder, VideoEncoder};

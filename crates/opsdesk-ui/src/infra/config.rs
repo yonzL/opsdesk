@@ -1,6 +1,6 @@
 //! 应用配置：窗口尺寸等本机偏好。
 //!
-//! 落在 `<数据目录>/opsdesk.json`（与 `book.json` 同目录，用户看得见、可备份）。
+//! 落在 `<数据目录>/aerlyn.json`（与 `book.json` 同目录，用户看得见、可备份）。
 //! 只存"界面偏好"，不存业务数据。
 
 use std::path::{Path, PathBuf};
@@ -55,9 +55,9 @@ impl Default for AppConfig {
 }
 
 impl AppConfig {
-    /// 配置文件路径：`<book.json 所在目录>/opsdesk.json`。
+    /// 配置文件路径：`<book.json 所在目录>/aerlyn.json`。
     pub fn path_beside(book_path: &Path) -> PathBuf {
-        book_path.with_file_name("opsdesk.json")
+        book_path.with_file_name("aerlyn.json")
     }
 
     /// 读配置；文件缺失或损坏都退回默认值（不阻断启动）。
@@ -94,9 +94,9 @@ mod tests {
         assert_eq!(c.double_click, "control");
         assert!(c.default_key.is_empty(), "默认密钥默认为空 = 用 keys.json 的默认项");
 
-        let dir = std::env::temp_dir().join(format!("opsdesk-cfg2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-cfg2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
-        let path = dir.join("opsdesk.json");
+        let path = dir.join("aerlyn.json");
         let mut c2 = AppConfig::default();
         c2.theme = "dark".into();
         c2.default_key = "值班密钥".into();
@@ -119,16 +119,16 @@ mod tests {
 
     #[test]
     fn missing_file_falls_back_to_default() {
-        let cfg = AppConfig::load(Path::new(":definitely-not-here:/opsdesk.json"));
+        let cfg = AppConfig::load(Path::new(":definitely-not-here:/aerlyn.json"));
         assert_eq!(cfg.window_w, 520.0);
         assert_eq!(cfg.window_h, 820.0);
     }
 
     #[test]
     fn roundtrip_save_load() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-cfg-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-cfg-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
-        let path = dir.join("opsdesk.json");
+        let path = dir.join("aerlyn.json");
         let cfg = AppConfig {
             window_w: 900.0,
             window_h: 640.0,

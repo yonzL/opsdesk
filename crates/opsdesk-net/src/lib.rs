@@ -1,4 +1,4 @@
-//! M2 传输骨架：quinn + TLS1.3 + ALPN `opsdesk/4`。
+//! M2 传输骨架：quinn + TLS1.3 + ALPN `aerlyn/4`。
 //!
 //! 四平面映射：
 //! - control：client 发起 bidi；
@@ -7,7 +7,7 @@
 //! - video：server 发起 uni；
 //! - file：T3 额外一条 client uni（V3 文件平面）。
 //!
-//! 消息体直接复用 `opsdesk_proto` 的 JSON/二进制编码，只在外层加 `u32 len` 分帧。
+//! 消息体直接复用 `aerlyn_wire` 的 JSON/二进制编码，只在外层加 `u32 len` 分帧。
 
 use std::sync::Arc;
 
@@ -19,13 +19,14 @@ use rustls::pki_types::pem::PemObject;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, PrivatePkcs8KeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
-pub const ALPN: &[u8] = b"opsdesk/4";
+pub const ALPN: &[u8] = b"aerlyn/4";
 
 pub mod pacer;
 pub mod plane_conn;
 pub mod reconnect;
 pub mod sync_conn;
 pub mod tcp_conn;
+pub mod transport;
 
 /// 测试用证书校验器：`accept=false` 用来验证 T5。
 #[derive(Debug)]
@@ -109,7 +110,8 @@ pub fn server_endpoint() -> Result<Endpoint> {
         .with_single_cert(vec![cert_der], key)?;
     crypto.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicServerConfig::try_from(crypto)?;
-    let cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    cfg.transport_config(transport::optimized_transport());
     Ok(Endpoint::server(cfg, "127.0.0.1:0".parse()?)?)
 }
 
@@ -122,7 +124,9 @@ pub fn client_endpoint(verifier: Arc<TestVerifier>) -> Result<Endpoint> {
     crypto.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicClientConfig::try_from(crypto)?;
     let mut endpoint = Endpoint::client("127.0.0.1:0".parse()?)?;
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    let mut cfg = quinn::ClientConfig::new(Arc::new(quic));
+    cfg.transport_config(transport::optimized_transport());
+    endpoint.set_default_client_config(cfg);
     Ok(endpoint)
 }
 
@@ -147,11 +151,12 @@ pub fn server_endpoint_from_pem_on(
         .with_single_cert(vec![cert], key)?;
     crypto.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicServerConfig::try_from(crypto)?;
-    let cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    cfg.transport_config(transport::optimized_transport());
     Ok(Endpoint::server(cfg, listen)?)
 }
 
-/// 客户端信任测试 CA（`certs/ca.crt`），SNI 用 `opsdesk.test`。
+/// 客户端信任测试 CA（`certs/ca.crt`），SNI 用 `aerlyn.test`。
 pub fn client_endpoint_with_ca(ca_path: impl AsRef<std::path::Path>) -> Result<Endpoint> {
     install_crypto();
     let mut roots = RootCertStore::empty();
@@ -162,7 +167,9 @@ pub fn client_endpoint_with_ca(ca_path: impl AsRef<std::path::Path>) -> Result<E
     crypto.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicClientConfig::try_from(crypto)?;
     let mut endpoint = Endpoint::client("0.0.0.0:0".parse()?)?;
-    endpoint.set_default_client_config(quinn::ClientConfig::new(Arc::new(quic)));
+    let mut cfg = quinn::ClientConfig::new(Arc::new(quic));
+    cfg.transport_config(transport::optimized_transport());
+    endpoint.set_default_client_config(cfg);
     Ok(endpoint)
 }
 
@@ -190,16 +197,17 @@ pub async fn read_msg(recv: &mut RecvStream) -> Result<Vec<u8>> {
 }
 
 /// 控制面握手（传输级：Hello → Welcome，不做应用层签名）。
-pub async fn client_handshake(conn: &Connection) -> Result<opsdesk_proto::ControlMessage> {
+pub async fn client_handshake(conn: &Connection) -> Result<aerlyn_wire::ControlMessage> {
     let (mut send, mut recv) = conn.open_bi().await?;
-    let hello = opsdesk_proto::ControlMessage::Hello(opsdesk_proto::Hello {
-        version_min: 400,
-        version_max: 400,
+    let hello = aerlyn_wire::ControlMessage::Hello(aerlyn_wire::Hello {
+        version: 400,
         public_key: vec![7; 32],
         caps: 0x3,
         caps_required: 0,
-        codec_caps: vec![opsdesk_proto::CodecCap::new(opsdesk_proto::Codec::H264)],
+        codec_caps: vec![aerlyn_wire::CodecCap::new(aerlyn_wire::Codec::H264)],
+        caps_ext: Vec::new(),
         actor_host: "m2-client".into(),
+        extensions: Vec::new(),
     });
     write_msg(
         &mut send,
@@ -207,27 +215,28 @@ pub async fn client_handshake(conn: &Connection) -> Result<opsdesk_proto::Contro
     )
     .await?;
     let bytes = read_msg(&mut recv).await?;
-    let welcome = opsdesk_proto::ControlMessage::from_json(std::str::from_utf8(&bytes)?)
+    let welcome = aerlyn_wire::ControlMessage::from_json(std::str::from_utf8(&bytes)?)
         .map_err(|e| anyhow!("{e:?}"))?;
     send.finish()?;
     Ok(welcome)
 }
 
-pub async fn server_handshake(conn: &Connection) -> Result<opsdesk_proto::ControlMessage> {
+pub async fn server_handshake(conn: &Connection) -> Result<aerlyn_wire::ControlMessage> {
     let (mut send, mut recv) = conn.accept_bi().await?;
     let bytes = read_msg(&mut recv).await?;
-    let hello = opsdesk_proto::ControlMessage::from_json(std::str::from_utf8(&bytes)?)
+    let hello = aerlyn_wire::ControlMessage::from_json(std::str::from_utf8(&bytes)?)
         .map_err(|e| anyhow!("{e:?}"))?;
-    if !matches!(hello, opsdesk_proto::ControlMessage::Hello(_)) {
+    if !matches!(hello, aerlyn_wire::ControlMessage::Hello(_)) {
         return Err(anyhow!("expected Hello"));
     }
-    let welcome = opsdesk_proto::ControlMessage::Welcome(opsdesk_proto::Welcome {
+    let welcome = aerlyn_wire::ControlMessage::Welcome(aerlyn_wire::Welcome {
         version: 400,
         caps: 0x3,
         session_id: 42,
         token: vec![3; 32],
         host_fp: vec![9; 32],
         resume_ticket: None,
+        extensions: Vec::new(),
     });
     write_msg(
         &mut send,

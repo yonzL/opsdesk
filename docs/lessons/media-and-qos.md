@@ -2,7 +2,7 @@
 
 > **覆盖**：帧语义（拉/推）、编码协商、帧号与 ack、关键帧、脏区、光标、音频、多屏与 DPI、压缩适用面、码率/帧率自适应。
 > **规模**：已确认 **23 条**（其中 2 条含本机字节数实测）+ 需真机 **7 条**；覆盖 29 个文件。
-> **只读边界**：未编译、未修改任何上游或 opsdesk 文件。路径缩写与版本见 [transport-and-session.md](transport-and-session.md#证据基线与路径缩写)。
+> **只读边界**：未编译、未修改任何上游或 aerlyn 文件。路径缩写与版本见 [transport-and-session.md](transport-and-session.md#证据基线与路径缩写)。
 
 ---
 

@@ -8,8 +8,8 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 
 use crate::ServiceConfig;
-use opsdesk_proto::channel::{read_control, write_control};
-use opsdesk_proto::{Connection, Verifier};
+use aerlyn_wire::channel::{read_control, write_control};
+use aerlyn_wire::{Connection, Verifier};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V2Hello {
@@ -166,9 +166,9 @@ pub fn v2_ping<C: Connection>(conn: &mut C, seq: u32) -> Result<u32, V2Error> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use opsdesk_proto::channel::{read_control, write_control};
-    use opsdesk_proto::memory;
-    use opsdesk_proto::{bit_depth, chroma, Codec, CodecCap, CodecConfig, ServerConfig};
+    use aerlyn_wire::channel::{read_control, write_control};
+    use aerlyn_wire::memory;
+    use aerlyn_wire::{bit_depth, chroma, Codec, CodecCap, CodecConfig, ServerConfig};
     use serde_json::json;
 
     struct FakeVerifier;
@@ -181,8 +181,7 @@ mod tests {
     fn cfg() -> ServiceConfig {
         ServiceConfig {
             handshake: ServerConfig {
-                version_min: 400,
-                version_max: 400,
+                version: 400,
                 host_fp: vec![9; 32],
                 nonce: vec![7; 32],
                 caps: 0x3,

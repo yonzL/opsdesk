@@ -3,10 +3,10 @@ name = "opsdesk-codec"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "opsdesk V4 编解码适配层：统一 encoder/decoder trait 与 ffmpeg 基线后端"
+description = "aerlyn V4 编解码适配层：统一 encoder/decoder trait 与 ffmpeg 基线后端"
 
 [dependencies]
-opsdesk-proto = { path = "../opsdesk-proto" }
+aerlyn-wire = { path = "../aerlyn-wire" }
 serde = { workspace = true }
 
 [target.'cfg(windows)'.dependencies]

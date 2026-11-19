@@ -140,7 +140,7 @@ mod tests {
     use super::*;
 
     fn setup(name: &str, bytes: usize) -> (PathBuf, PathBuf, PathBuf) {
-        let root = std::env::temp_dir().join(format!("opsdesk-local-{name}-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("aerlyn-local-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let src_dir = root.join("src");
         std::fs::create_dir_all(&src_dir).unwrap();
@@ -182,7 +182,7 @@ mod tests {
 
     #[test]
     fn offline_when_source_missing() {
-        let root = std::env::temp_dir().join(format!("opsdesk-off-{}", std::process::id()));
+        let root = std::env::temp_dir().join(format!("aerlyn-off-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&root);
         let mut t = LocalCopyTransfer::new(root.join("hosts"), root.join("nope.bin"));
         assert!(!t.online("10.0.0.1:21118"));

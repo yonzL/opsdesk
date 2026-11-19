@@ -1,7 +1,7 @@
 //! 未鉴权握手配额：全局 64、每 IP 8、单消息 128 KiB、30 s 宽限。
 //!
 //! 该模块只保留计数器，不为每个连接分配消息缓冲；握手消息的实际上限由
-//! [`crate::MAX_UNAUTH_MESSAGE_BYTES`] 和通道读取器共同约束。
+//! `aerlyn_wire::channel::MAX_HANDSHAKE_CONTROL_LEN` 和通道读取器共同约束。
 
 use std::collections::BTreeMap;
 use std::fmt;

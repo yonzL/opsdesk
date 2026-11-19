@@ -2,7 +2,7 @@ use std::thread;
 
 use opsdesk_net::sync_conn::QuicConnection;
 use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_proto::Connection;
+use aerlyn_wire::Connection;
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quic_connection_roundtrips_odp4_messages() {

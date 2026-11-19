@@ -3,17 +3,20 @@ name = "opsdesk-net"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "opsdesk M2 传输骨架：quinn + TLS1.3 + ALPN opsdesk/4 的四平面验证"
+description = "aerlyn M2 传输骨架：quinn + TLS1.3 + ALPN aerlyn/4 的四平面验证"
 
 [dependencies]
 anyhow.workspace = true
-opsdesk-proto = { path = "../opsdesk-proto" }
-opsdesk-media = { path = "../opsdesk-media" }
+bytes = "1"
+aerlyn-wire = { path = "../aerlyn-wire" }
 quinn = "0.11.12"
 rcgen = "0.13.2"
 rustls = { version = "0.23.46", default-features = false, features = ["ring", "std"] }
 serde_json.workspace = true
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }
+
+[target.'cfg(windows)'.dependencies]
+opsdesk-media = { path = "../opsdesk-media" }
 
 [dev-dependencies]
 tokio = { version = "1.54.1", features = ["rt-multi-thread", "net", "time", "macros", "sync"] }

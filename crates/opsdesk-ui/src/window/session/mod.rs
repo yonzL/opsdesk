@@ -256,7 +256,7 @@ impl SessionWindow {
                             let frame = last.and_then(|(w, h, jpg)| {
                                 // JPEG 字节直接落盘，img() 能读；不再转 BMP
                                 let path = std::env::temp_dir()
-                                    .join(format!("opsdesk-frame-{}.jpg", std::process::id()));
+                                    .join(format!("aerlyn-frame-{}.jpg", std::process::id()));
                                 std::fs::write(&path, &jpg).ok().map(|_| (path, (w, h)))
                             });
                             Ok((c, control, rtt, ping, frame, fps, mbps))
@@ -369,7 +369,7 @@ impl SessionWindow {
         let addr = self.addr.clone();
         let key_path = self.key_path.clone();
         std::thread::Builder::new()
-            .name("opsdesk-input-conn".into())
+            .name("aerlyn-input-conn".into())
             .spawn(move || {
                 tracing::info!(%addr, "会话：正在建立输入连接");
                 match crate::infra::client::WireClient::connect(&addr, &key_path) {
@@ -393,7 +393,7 @@ impl SessionWindow {
         }
         let slot = self.input_conn.clone();
         std::thread::Builder::new()
-            .name("opsdesk-input-drain".into())
+            .name("aerlyn-input-drain".into())
             .spawn(move || {
                 while let Ok(ev) = rx.recv() {
                     let input = match ev {
@@ -506,11 +506,11 @@ impl SessionWindow {
             return;
         };
         let dt = t0.elapsed().as_secs_f64().max(0.001);
-        let path = std::env::temp_dir().join("opsdesk-frame-live.jpg");
+        let path = std::env::temp_dir().join("aerlyn-frame-live.jpg");
         if std::fs::write(&path, &jpg).is_ok() {
             // 换文件名强制 img() 重新解码（同路径可能命中缓存）
             let stamped = std::env::temp_dir()
-                .join(format!("opsdesk-frame-live-{}.jpg", jpg.len()));
+                .join(format!("aerlyn-frame-live-{}.jpg", jpg.len()));
             let _ = std::fs::rename(&path, &stamped);
             self.frame_path = Some(stamped);
             self.frame_size = Some((w, h));

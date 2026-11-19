@@ -1,10 +1,10 @@
 ---
-id: opsdesk-protocol-v4
+id: aerlyn-wire-v4
 type: architecture-design
-title: opsdesk 协议 0.4-dev（V4 草案）
-status: 0.4-dev              # 未冻结；协议库完成且 T1–T22 达标后冻结为 V4
+title: Aerlyn Wire 协议 0.5.0（开发线）
+status: 0.5.0                # 已发布开发线；最终冻结版本为 1.0.0
 date: 2026-11-16
-version: 0.4.0-dev            # wire 上 proto_version = 400；冻结时升为 4.0
+version: 0.5.0                # 接口/功能/修补 = 0.5.0；wire proto_version = 400
 supersedes: docs/41-protocol-spec-v3.md
 references:
   - docs/44-v3-vs-rustdesk-vnc-rdp.md
@@ -13,7 +13,7 @@ references:
 tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
 ---
 
-# opsdesk 协议 0.4-dev（V4 草案）
+# Aerlyn Wire 协议 0.5.0（开发线）
 
 > **V4 = V3 的直连 QUIC 基线 + 五编码矩阵。**
 > **目标：在直连场景胜出或持平 Airhand（0 负为底线，允许平局）。** 传输/通道/握手/会话/文件/剪贴板/音频/安全/错误/背压**沿用 V3**（`docs/41`），
@@ -38,30 +38,52 @@ tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
 §4 承载、§5 版本、§6 caps 框架、§7 通道、§8 分帧、§9 握手/恢复、§10 会话/权限、
 §12 输入、§13 光标、§14 音频、§15 文件、§16 剪贴板、§17 测量、§18 背压、§19 错误、§20 安全、§21 演进。
 
-**版本变更**：`proto_version = 400`；ALPN `opsdesk/4` / `opsdesk/4-tcp`。V3（`opsdesk/3`）是 draft，未发布，V4 直接取代；v2 适配器不受影响。
+**版本变更**：`proto_version = 400`；ALPN `aerlyn/4` / `aerlyn/4-tcp`。V1/V2/V3（0.1.0/0.2.0/0.3.0）均为未发布 dev 线，0.5.0 不承担向前兼容；v2 适配器降为可选。
 
-**版本范围**（取代 V3 的单值 `proto_version`）：
+**R4 线格式（0.5.0 已发布）**：
 
 ```
-Hello.version_range{min u16, max u16}     // 本端支持的最低/最高版本
-Welcome.version u16                        // host 选出的 effective = max(common)
+Hello.version u16                          // 单一版本；无 min/max 范围
+Challenge / Welcome                       // 同一服务端航班
 ```
 
-- 双方取"最高共同版本"；没有交集 → `UnsupportedVersion`（code 1）。
-- 本版 `min = max = 400`；次版 `401` 递增。V3 的单值字段不再发送/接受。
+- R4 已删除 `Hello.version_range`；客户端发送 `ClientConfig.version`，服务端只接受等于自己 `version` 的单值，不做协商。`ClientConfig`/`ServerConfig` 也已是单一 `version` 字段。
+- 2 RTT：`Hello`（1）→ `Challenge`+`Welcome`（2）→ `Auth`（3）；客户端收到 `Welcome` 后即可返回会话并发送 `Auth`+首条业务消息，服务端先验 `Auth`，失败则在 `Welcome` 之后补发 `Bye{SignatureInvalid=12}`，不处理业务消息。
+- 冻结前不做版本协商；1.0.0 冻结后也不协商。只有 2.0.0 才新增与 1.0.0 的协商，不回溯 0.x。
+- `proto_version` 仍为 400；R4 结构（2 RTT、单版本、删 `version_range`）已完成。主验收场景为 LAN；WAN 直连只要求协议可适用，实测延迟/吞吐作为参考数据，不作为冻结门槛。0.5.0 是库版本，wire 仍为 400；未来若改线格式再升 500。
 
-### 0.0 版本与冻结
+### 0.0 版本、冻结与协商
 
-**当前是 `0.4-dev`，不是已冻结的 V4。** 这份协议还没有被真实客户端/服务端使用过，线格式、消息 ID、字段和默认值在 0.4 阶段都允许改；`proto_version=400` 只表示 0.4 线，不等于冻结承诺。
+**当前是 `0.5.0` 开发线，不是冻结版本。** 0.5.0 已提交并打 tag；线格式、消息 ID、字段和默认值在冻结前仍允许改。0.1.0/0.2.0/0.3.0 对应 V1/V2/V3，均为未发布 dev 线，不承担向前兼容。
 
-冻结为 **V4** 的条件（全部满足才冻结）：
+P0-5 冻结审计见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)：**未达冻结条件**；主场景 LAN-only，WAN 直连只要求协议可适用，延迟/吞吐不作为冻结门槛；docs/58 当前 53 符合 / 6 部分 / 4 漂移 / 0 缺失，冻结仍需用户批准；收敛路线见 [`docs/59-freeze-candidate-plan.md`](59-freeze-candidate-plan.md)。
 
-1. `opsdesk-proto`、`opsdesk-service`、`opsdesk-client-core` 的全平面实现完成，单元/集成/回环测试全绿；
+版本号定义为 **接口字段版本 . 功能实现版本 . 修补版本**（`I.F.P`）：
+
+| 版本 | I | F | P | 线格式 | 说明 |
+|---|---:|---:|---:|---|---|
+| 0.4.x | 0 | 4 | x | 400 | R1/R3 等兼容补丁 |
+| 0.5.0 | 0 | 5 | 0 | 400 | 当前开发线；新增 D21–D23，库版本发布 |
+| **1.0.0** | **1** | **0** | **0** | 固定 | 首次冻结；不协商 |
+| 2.0.0 | 2 | 0 | 0 | 2000 | 只与 1.0.0 协商 |
+
+- 冻结前不做版本协商；R4 已删除 `version_range`，工作树用 `Hello.version` 单值。
+- 1.0.0 冻结线也不做版本协商；只有 2.0.0 才新增与 1.0.0 的协商，不回溯 0.x。
+- `proto_version` 跟线格式实际变化走，不强行与 package tag 对齐；0.5.0 保持 400，R4 改线则 500，1.0.0 沿用最终 wire 标识。
+
+冻结为 **1.0.0** 的条件（全部满足才冻结）：
+
+1. `aerlyn-wire`、`opsdesk-service`、`opsdesk-client-core` 的全平面实现完成，单元/集成/回环测试全绿；
 2. T1–T22 有可复现证据，且直连场景对 Airhand 为 **0 负、胜或平**；
-3. `docs/45` 与代码的一致性审计无未解释漂移（消息、错误码、字段、默认值、方向）；
-4. 用户明确批准冻结。
+3. P0 的 R1（TransportConfig）、R3（心跳）、R4（2 RTT 握手结构/单版本）、R2（默认多流）完成并有基准/回归证据；T1–T22 全绿本身不等于冻结；WAN 延迟、吞吐、跨 NAT 时长只作参考，不作门槛；
+4. `docs/45` 与代码的一致性审计无未解释漂移（消息、错误码、字段、默认值、方向）；
+5. 用户明确批准冻结。
 
-冻结后的规则：**只增不改**。已发布的错误码、消息 type、通道号、字段语义和二进制布局不得移动；新增能力走新 type / 新 caps 位 / 次版本号。0.4 阶段发现的问题直接改协议，不背兼容包袱。
+**场景口径（D-V4-21）**：协议设计与质量验收以 **LAN-only** 为主；同一协议栈也适用于 WAN 直连（无 relay 的 P2P QUIC），但 WAN 的通信延迟、吞吐、跨 NAT 保持时长不作为冻结门槛。VPS 实测（R4 `CLIENT_TIMING ready_us=737731/1891305`、16 MiB 上传 40.664 s ≈3.30 Mbps、RTT 177–263 ms）仅作为“协议可在 WAN 运行”的参考数据，不参与 1.0.0 判定。
+
+冻结后的规则：**只增不改**。已发布的错误码、消息 type、通道号、字段语义和二进制布局不得移动；新增能力走新 type / 新 caps 位 / 次版本号。冻结前发现的问题直接改协议，不背兼容包袱；0.5.0 tag 不移动。
+
+**版本降级/回滚**：单版本线内没有协议级降级；混合版本以 `UnsupportedVersion` 拒绝。部署侧采用“版本探针 + 双二进制 + 维护窗口”，回滚靠换回旧二进制，详见 `docs/60-version-downgrade-and-rollback.md`。不要恢复 `version_range` 来实现兼容。
 
 ### 0.1 一致性档
 
@@ -153,7 +175,7 @@ flags u8 | temporal_layers u8
 `VideoConfig` 新增/替换字段：
 
 ```
-VideoConfig{display, codec_pref [u8], max_fps u16, max_kbps u32,
+VideoConfig{req_id, display, codec_pref [u8], max_fps u16, max_kbps u32,
             active bool, priority u8, scale u16, quality u8,
             quality_mode u8, chroma_pref u8, bit_depth_pref u8, rect?}
 ```
@@ -165,7 +187,7 @@ VideoConfig{display, codec_pref [u8], max_fps u16, max_kbps u32,
 | 约束过滤 | 分辨率/fps/码率/chroma/bit depth 任一不满足 → 跳到下一个 |
 | 硬件优先 | 同一 codec 下优先硬编；不可用则软编；`priority=1`（延迟）可要求 H.264 优先 |
 | 初始化失败 | 编码器 init 失败 → 自动下一个，发 `VideoAdjusted{reason=ENCODER_INIT, codec}`，不中断会话 |
-| 回执 | `VideoReady{display, codec, profile, level, chroma, bit_depth, w, h, max_fps, max_kbps, hw}` |
+| 回执 | `VideoReady{req_id, display, codec, profile, level, chroma, bit_depth, width, height, max_fps, max_kbps, hw}` |
 | 失败 | 没有任何共同 codec → `Error{CodecUnsupported, need}`，会话不建立视频流 |
 
 `quality_mode`：0 `LOSSLESS`、1 `TEXT`、2 `BALANCED`、3 `MOTION`（§5）。
@@ -321,13 +343,13 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 
 > 2026-11-18 T4：`watchdog_resumes_real_quic_after_two_second_outage` 在真实 QUIC 上关闭首连接，`run_session_with_watchdog` 等待 2 s 后新开连接并 `resume_with_store`，客户端收到恢复后的 Ping；`quic_survives_two_second_udp_blackout` 进一步用测试内 UdpProxy 双向丢弃全部 UDP 报文 2 s 后恢复，Ping1/Pong1→Ping2/Pong2，QUIC 会话存活无需重连。中断由 UDP 代理制造，不是物理拔网线；T4 已绿。
 >
-> 2026-11-18 T10：`opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；rustls TCP 测试使用 ALPN `opsdesk/4-tcp` 跑完整 `HostSession`/`ClientSession` 握手，协商 H264、`max_fps=15`、`max_kbps=4000`。`TcpProfile` 固定视频帧 ≤256 KiB、fps ≤15、码率 ≤4 Mbps、音频关闭、文件 credit=4；测试打印 `CLIENT_HUD transport=TCP`。这是显式 TCP 传输，UDP→TCP 自动切换与桌面 overlay 未做；T10 已绿。
+> 2026-11-18 T10：`opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；rustls TCP 测试使用 ALPN `aerlyn/4-tcp` 跑完整 `HostSession`/`ClientSession` 握手，协商 H264、`max_fps=15`、`max_kbps=4000`。`TcpProfile` 固定视频帧 ≤256 KiB、fps ≤15、码率 ≤4 Mbps、音频关闭、文件 credit=4；`HostSession.tcp` + `clamp_tcp_selected` 在协商后强制压到 15/4000，`send_audio_fmt/frame` 直接拒绝；测试以 60 fps/8000 kbps 请求并断言收到 15/4000，另覆盖 128 KiB 未鉴权 Hello 读限。测试打印 `CLIENT_HUD transport=TCP`。这是显式 TCP 传输，UDP→TCP 自动切换与桌面 overlay 未做；T10 已绿。
 
 > 2026-11-18 T8：本机 `h264_amf -hw_encoding 1` 完成 3840×2160@30、2 s/60 帧编码，墙钟 0.521 s（约 115 fps），文件 5,292,536 B（约 21.2 Mbps）；ffmpeg 解码 60 帧 0.230 s（约 260.9 fps）。4K 实时会话/HUD 未接，T8 只证明离线硬件编解码。
 
 > 2026-11-18 T6：`FileOffer.extensions` 已承载 `Extensions::encode` 的 TLV 字节，`file_offer_carries_tlv_extensions_end_to_end` 验证 JSON 往返后已知 tag 保留、未知 tag 跳过并计数；未知 control/二进制 type 的跳过与 1024 连续上限仍生效。
 >
-> 2026-11-18 音频：`opsdesk-proto::audio::JitterBuffer`/`AudioRed` 已实现并有 200 ms 上界单测；`opsdesk-realtime` 本地 10 s H.264+Opus 链路实测 p95 71 ms、A/V 漂移 -9.5 ms、dropped=0。T11 因此转绿。T20 随后用应用层 200 ms 抖动 + 125 个丢帧 + RED 恢复 169 包 + `--av-sync` 门控复测：视频 60.6 fps、p95 69 ms、A/V -10.5 ms、dropped=0，转绿；注入是应用层调度，不是 OS netem。
+> 2026-11-18 音频：`aerlyn-wire::audio::JitterBuffer`/`AudioRed` 已实现并有 200 ms 上界单测；`opsdesk-realtime` 本地 10 s H.264+Opus 链路实测 p95 71 ms、A/V 漂移 -9.5 ms、dropped=0。T11 因此转绿。T20 随后用应用层 200 ms 抖动 + 125 个丢帧 + RED 恢复 169 包 + `--av-sync` 门控复测：视频 60.6 fps、p95 69 ms、A/V -10.5 ms、dropped=0，转绿；注入是应用层调度，不是 OS netem。
 >
 > 2026-11-18 T17 已满足：`HostSession::handle_decode_error` 注入 H264 `DecodeError` 后先发 KEY（frame_id 1/2），5 秒内第 3 次按 `codec_pref` 切到 H265，发 `VideoReady`/`CodecConfig` 与新 KEY（frame_id 3），会话不断；全失败发 `Error{CodecUnsupported}` + `Bye`。测试见 `opsdesk-service/tests/full_plane.rs`。
 >
@@ -375,7 +397,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 | 16 | `VIDEO_AV1` | 支持 AV1 |
 | 34 | `VIDEO_RAW` | 支持 RAW 兜底（34 原为保留位） |
 
-其余 caps 位沿用 V3；`VIDEO_JPEG` 不再定义。
+其余 caps 位沿用 V3；`VIDEO_JPEG` 不再定义。实现侧用 `aerlyn_wire::caps` 的 `VIDEO_*` 常量与 `VideoCaps`（`Hello/Challenge/Welcome::video_caps()`）避免散落裸位；未知位必须原样保留。
 
 ### 7.4 错误码（V3 已发布 + V4 新增）
 
@@ -391,13 +413,13 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 | 61 | `NoDesktop` | 1 | 沿用 V3，无可用桌面 |
 | 62 | `UipiBlocked` | 2 | 沿用 V3，UIPI 拒绝 |
 
-码段规则保持 V3“只增不改”：V3 已发布的 50/51/60/61/62 不移动；V4 新增 53/54/55；52 保留为空。实现以 `crates/opsdesk-proto/src/error.rs` 为准，并由 `published_v3_v4_codes_do_not_move` 单测锁定。
+码段规则保持 V3“只增不改”：V3 已发布的 50/51/60/61/62 不移动；V4 新增 53/54/55；52 保留为空。实现以 `crates/aerlyn-wire/src/error.rs` 为准，并由 `published_v3_v4_codes_do_not_move` 单测锁定。
 
 `VideoAdjusted.reason` 增加：`ENCODER_INIT`、`DECODER_ERROR`、`CODEC_FALLBACK`、`QUALITY_MODE`。
 
-### 7.5 control 消息注册表（0.4）
+### 7.5 control 消息注册表（0.5）
 
-这是 0.4 线的完整 control 注册表；`crates/opsdesk-proto/src/message.rs` 的 `CONTROL_MESSAGE_TYPES` 与本节由 `spec_consistency` 测试锁定。冻结后只增不改。
+这是 0.5 线的完整 control 注册表；`crates/aerlyn-wire/src/message.rs` 的 `CONTROL_MESSAGE_TYPES` 与本节由 `spec_consistency` 测试锁定。冻结后只增不改。
 
 | type | 方向 | caps | 答复 / 说明 |
 |---|---|---|---|
@@ -423,7 +445,35 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 | `ShareRequest` | C→H | SHARE_SESSION | 请求切换 share 模式 |
 | `HostStats` | H→C | STATS | 实际 fps/编码耗时/丢弃 |
 | `Ping` / `Pong` | 双向 | HEARTBEAT | `Pong` |
+| `PlanePriorities` | 双向 | PRIORITY | 接收方回 `ack=true` |
 | `Ok` / `Error` | 双向 | — | 通用答复/错误 |
+
+文件浏览/下载请求的线上形状：
+
+```
+FileGet    { task_id u32, dir String, name String, offset u64 = 0 }
+FileList   { task_id u32, dir String, offset u32 = 0, limit u32 = 500, show_hidden bool = false }
+FileCancel { task_id u32, reason String = "" }
+```
+
+`FileGet`/`FileList`/`FileCancel` 只能由客户端发往主机；`task_id` 由客户端生成，主机在 `FileMeta`/`FileListing`/`Ok` 中原样回显。`FileList.limit` 必须在 `1..=2000`，缺省 500；超限或 0 由状态机以 `ProtocolError` 拒绝。`FileCancel` 成功回 `Ok{req_id=task_id}`，未知任务回 `UnknownTask`；取消不保证已写盘分块回滚，接收端按临时文件清理。`FileGet` 从 `offset` 处继续下载，任务大小在 `FileMeta` 到达前未知，允许为 0。
+
+#### 7.5.1 关键 control JSON 字段
+
+以下字段是 0.5 线 JSON 的稳定名称；`spec_consistency::control_field_registry_matches_spec`
+同时检查本表与 Rust 结构体字段，防止 `w/h` 与 `width/height` 一类漂移。
+
+| type | JSON 字段 |
+|---|---|
+| `Hello` | `version`, `public_key`, `caps`, `caps_required`, `codec_caps`, `caps_ext`, `actor_host`, `extensions` |
+| `Welcome` | `version`, `caps`, `session_id`, `token`, `host_fp`, `resume_ticket`, `extensions` |
+| `VideoConfig` | `req_id`, `display`, `codec_pref`, `max_fps`, `max_kbps`, `active`, `priority`, `scale`, `quality`, `quality_mode`, `chroma_pref`, `bit_depth_pref`, `extensions` |
+| `VideoReady` | `req_id`, `display`, `codec`, `profile`, `level`, `chroma`, `bit_depth`, `width`, `height`, `max_fps`, `max_kbps`, `hw` |
+| `FileOffer` | `task_id`, `dir`, `name`, `size`, `sha256`, `block_size`, `block_sha_root`, `mtime_ms`, `conflict`, `compress`, `resume`, `extensions` |
+| `FileAccept` | `task_id`, `resume_offset`, `received_bitmap`, `block_sha256`, `final_name`, `error`, `extensions` |
+| `FileGet` | `task_id`, `dir`, `name`, `offset` |
+| `FileList` | `task_id`, `dir`, `offset`, `limit`, `show_hidden` |
+| `FileCancel` | `task_id`, `reason` |
 
 恢复票不是独立消息，随 `Welcome.resume_ticket` 或 `ResumeResult.ticket` 下发：
 
@@ -440,9 +490,9 @@ ChannelHello { channel u8, session_id u64, token [32] }
 
 T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后必须在 `Challenge.host_fp` 到达时比对，不匹配回 `Bye{HostFingerprintMismatch=11}` 并终止握手。TLS 证书校验仍由传输层负责，`untrusted_certificate_is_rejected` 覆盖证书不受信。握手完成后，主机把 `Session.token` 绑定到 `SessionMachine.channel_token`；`ChannelHello.token` 必须逐字节一致，否则回 `Rejected{TokenInvalid=13}`，不建立该 channel。
 
-### 7.6 文件/剪贴板字节窗口（0.4）
+### 7.6 文件/剪贴板字节窗口（0.5）
 
-`crates/opsdesk-proto/src/transfer.rs` 把 ch3/ch7 的块大小、credit 与按 offset 收块固化成纯逻辑；它不读文件、不压缩、不算 SHA-256。真实文件顺序读源、临时落盘与整文件 SHA-256 在 `crates/opsdesk-service/src/file_stream.rs`，由会话层驱动。
+`crates/aerlyn-wire/src/transfer.rs` 把 ch3/ch7 的块大小、credit 与按 offset 收块固化成纯逻辑；它不读文件、不压缩、不算 SHA-256。真实文件顺序读源、临时落盘与整文件 SHA-256 在 `crates/opsdesk-service/src/file_stream.rs`，由会话层驱动。
 
 | 项 | 文件 ch3 | 剪贴板 ch7 |
 |---|---|---|
@@ -462,6 +512,7 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 - 剪贴板 `ClipDataHeader{seq,format,offset}` 的 `seq` 必须与 `ClipAccept` 一致；`ClipAck` 同时带 `received_upto` 与 `credit`。
 - `FileSendCursor`/`ClipSendCursor` 用一段内存源驱动发送窗口并产出 `FileChunk`/`ClipData`；`FileRecvBuffer`/`ClipRecvBuffer` 按 offset 落地、重复块校验字节一致后幂等 ack，收齐后 `assemble()` 还原源。
 - `FileSendStream` 按窗口顺序读真实文件并增量算 SHA-256，`next_chunk_zstd(level)` 输出 `FileChunkZstdPayload`；`FileRecvSink` 顺序写临时文件，`accept_zstd` 解压后按未压缩长度推进，`FileEnd.sha256` 匹配后才原子改名为最终文件，摘要不符删除半成品。
+- 自适应发送用 `next_chunk_adaptive(level)`：压缩后体积必须 `< 原块 90%`（`ZSTD_MIN_RATIO_PERCENT=90`）才发 `FileChunkZstd`，否则回退 `FileChunk` 原始块；`HostSession::send_file_stream_adaptive` 按块选择两种消息，接收端同一状态机接受两种块。阈值是发送策略，不改变线格式。
 - `FileSendStream::open_from_accept` 用 `validate_file_accept` 的位图找第一个缺失块，从该偏移重读并重哈希前缀；`open_at` 允许从任意块边界恢复，`FileEnd` 仍覆盖整文件。`FileRecvSink::resume` 要求临时文件已按 `size` 预分配，重哈希前缀后从同一偏移续写；`detach` 保留临时文件供下一次恢复。
 - `FileSparseSendWindow`/`FileSparseRecvWindow` 提供真正的位图调度：发送端跳过 `acked` 块、允许在途块乱序，接收端可接收任意顺序块，`ack` 只推进连续前缀。`opsdesk-service` 的 `FileSparseSendStream`/`FileSparseRecvSink` 把这两个窗口接到真实文件 I/O；`FileSparseSendStream::finish` 在全部块确认后重新读整文件算 SHA-256，`FileSparseRecvSink::finish` 校验摘要后原子改名。
 - 发送端仍保留顺序 `FileSendStream` 作为流式默认路径；`FileSparse*` 用于已知位图的恢复/乱序调度。`FileResumeHint` 已由 `HostSession`/`ClientSession` 的 typed API 发送；`opsdesk-net` 已提供 `ReconnectPolicy`/`run_with_reconnect` 重连策略与 `opsdesk-client-core::watchdog` 重试原语，`lan_probe client --reconnect N` 已能对同一服务端自动重试并优先 `Resume`；自动检测断线的宿主循环与按平面循环仍未接。
@@ -480,12 +531,12 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 | `AudioFrame` | `AudioHeader` 12 B | 音频包 | 体长 1 B–64 KiB；Opus 打包由音频层负责 |
 
 - 所有解码器拒绝短头、空体、超上限和未知光标格式；不做静默截断。
-- `FileChunkZstd` 的压缩/解压已由 `opsdesk-service/file_stream.rs` 提供；`FileBitmap`、`validate_file_offer/accept` 与 `FileResumeHint` 已由 `opsdesk-proto` 提供线格式与边界校验，块级摘要索引由 `FileDigestIndex` 计算；`FileSendStream::open_from_accept` 与 `FileRecvSink::resume` 支持连续前缀恢复，`FileSparseSendWindow`/`FileSparseRecvWindow` 与 `FileSparseSendStream`/`FileSparseRecvSink` 支持按位图乱序调度；会话层自动选路仍未接。
+- `FileChunkZstd` 的压缩/解压已由 `opsdesk-service/file_stream.rs` 提供；`FileBitmap`、`validate_file_offer/accept` 与 `FileResumeHint` 已由 `aerlyn-wire` 提供线格式与边界校验，块级摘要索引由 `FileDigestIndex` 计算；`FileSendStream::open_from_accept` 与 `FileRecvSink::resume` 支持连续前缀恢复，`FileSparseSendWindow`/`FileSparseRecvWindow` 与 `FileSparseSendStream`/`FileSparseRecvSink` 支持按位图乱序调度；会话层自动选路仍未接。
 - `FrameAck` 是 ch6 `type=1` 的固定 20 B 头（`ack_frame_id u32 + recv_ts_us u64 + decode_done_us u32 + queue_depth u16 + dropped u16`），不是 JSON；`NetReport`/`SliceNack` 仍是 ch6 固定头。
 
 #### 7.7.1 二进制 type 注册表
 
-每个非 ch0 帧按 `channel + type` 分派；固定头长度必须与 `opsdesk-proto::plane`/`opsdesk-proto::data`/`opsdesk-proto::message` 的实现一致。新增 type 只能追加，不得复用旧编号。
+每个非 ch0 帧按 `channel + type` 分派；固定头长度必须与 `aerlyn-wire::plane`/`aerlyn-wire::data`/`aerlyn-wire::message` 的实现一致。新增 type 只能追加，不得复用旧编号。
 
 | channel | type | 名称 | 固定头 |
 |---|---|---|---|
@@ -510,17 +561,18 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 | 7 | 1 | `ClipData` | 10 B |
 | 7 | 2 | `ClipAck` | 10 B |
 
-`opsdesk-proto::PlaneMessage::decode(&Frame)` 是上表的统一 typed 解码入口：它按
+`aerlyn-wire::PlaneMessage::decode(&Frame)` 是上表的统一 typed 解码入口：它按
 `channel + type` 校验固定头并解码变长体，覆盖全部 20 个类型。
 `FileError` 的文件数据面体是 `task_id:u32 | code:u16 | detail_len:u16 | UTF-8 detail`，
 头 8 B，详情上限 4096 B；控制面的 `FileErrorInfo` 仍是 JSON，两者不混用。
 `PlaneIo::recv_decoded` 对未知二进制 type 忽略并递增 `unknown_frames`，对
 `ControlMessage::Unknown` 保留并递增 `unknown_controls`，连接不因未知 type 断开；
-单次调用连续忽略 1024 个未知帧后返回 `InvalidData`，防止未知帧占满读取循环。
+未知 control 与未知二进制帧各自连续达到 1024 条时返回 `InvalidData`，已知消息会
+清零连续计数，防止未知消息占满读取循环。
 
 #### 7.7.2 TLV 扩展容器
 
-`opsdesk-proto::ext::Extensions` 定义通用扩展块：
+`aerlyn-wire::ext::Extensions` 定义通用扩展块：
 
 ```text
 u16 count
@@ -532,7 +584,9 @@ repeat count:
 
 约束：最多 64 项、编码后最多 4096 B、已知 tag 不得重复。`decode(data, known)`
 只保留 `known` 中的 tag，其余 tag 跳过并返回跳过数量；截断、尾随、超限都报错。
-0.4-dev 先把容器和未知 tag 规则固定下来，尚未嵌入现有消息体；后续扩展字段
+0.5 线已在 `Hello`、`Welcome`、`VideoConfig`、`FileAccept` 与 `FileOffer` 上提供
+`extensions` 字段（JSON 数组，元素为 `{tag,value}`）；其余消息保持无扩展位。
+旧端遇到不认识的 tag 必须在容器解码时跳过并计数，已知字段照常解析。后续扩展字段
 必须复用该容器，并在消息层把跳过计数上报到 `unknown_frames`/指标。
 
 ### 7.8 常驻会话编排
@@ -557,7 +611,7 @@ repeat count:
 `ClientSession::send_control/send_frame/send_ack/send_input/send_file_chunk/send_file_chunk_zstd/send_file_end/send_file_ack/send_cursor_pos/send_clip/send_clip_ack/send_audio_frame/send_stream_hello/send_stream_end/send_net_report/send_slice_nack/request_keyframe/recv/recv_decoded`。
 `recv_decoded` 返回 `DecodedPlaneEvent::{Control,Plane}`，数据面帧统一走
 `PlaneMessage` typed 解码；需要原始字节或自定义缓冲时仍可用 `recv`。
-文件平面另有 `HostSession::send_file_stream` / `send_file_stream_zstd` / `send_file_stream_from` /
+文件平面另有 `HostSession::send_file_stream` / `send_file_stream_zstd` / `send_file_stream_adaptive` / `send_file_stream_from` /
 `send_file_stream_sparse`
 和 `HostSession::recv_file_chunks` / `recv_file_chunks_zstd`，以及
 `ClientSession::recv_file_chunks` / `recv_file_chunks_zstd` / `recv_file_chunks_sparse`：发送端按窗口连续发块、收 `FileAck`、
@@ -576,7 +630,7 @@ host 用 `send_file_stream_sparse` 跳过已确认块，client 用 `recv_file_ch
 `resume_hint_drives_prefix_resume_over_host_session` 先落两个块并 `detach`，
 客户端发 `FileResumeHint`，host 用 `send_file_stream_from` 从偏移续发，客户端 `FileRecvSink::resume`
 完成剩余块并校验整文件摘要。
-按平面拆分的并发循环、连接断开后的自动 `Resume` 重建、输入注入/光标/音频高层 API 仍属会话层，不在 0.4 库内；重连退避策略与完整 `Hello` 重试已由 `opsdesk-net`/`lan_probe` 提供；
+按平面拆分的并发循环、连接断开后的自动 `Resume` 重建、输入注入/光标/音频高层 API 仍属会话层，不在 `aerlyn-wire` 协议核心内；重连退避策略与完整 `Hello` 重试已由 `opsdesk-net`/`lan_probe` 提供；
 `FileResumeHint` 已由 `file_resume_hint_crosses_the_session_api` 与上述恢复测试验证会话 API。
 RAW 兜底由 `raw_fallback_negotiates_and_streams_over_session` 验证：双方仅提供 RAW 时协商到
 BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 解出。
@@ -614,34 +668,47 @@ BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 
 
 ### 7.10 QUIC 同步适配
 
-`opsdesk-proto` 会话是同步状态机，quinn 是异步传输。`opsdesk-net::sync_conn::QuicConnection`
-把一条 QUIC 双向流包装成 `opsdesk-proto::Connection`：
+`aerlyn-wire` 会话是同步状态机，quinn 是异步传输。`opsdesk-net::sync_conn::QuicConnection`
+把一条 QUIC 双向流包装成 `aerlyn-wire::Connection`：
 
 | 项 | 规则 |
 |---|---|
 | 线上分帧 | 每条消息前加 `u32` 大端长度；`send` 先写长度再写体，`recv` 先读长度再读体 |
 | 上限 | 单条消息 64 MiB，与 `opsdesk-net::write_msg/read_msg` 一致 |
-| 流模式 | 默认/兼容：**一条双向流承载 control + 六平面**；按平面实验模式：`PlaneConnection` 在同一个 QUIC 连接上开 8 条双向流，第 `ch` 条流承载 channel `ch`；两种模式都保留 `PlaneIo` 的 `channel/type/flags/len` 头 |
+| 流模式 | 推荐默认：`PlaneConnection` 在同一个 QUIC 连接上开 8 条双向流，第 `ch` 条流承载 channel `ch`；单流兼容模式：一条双向流承载 control + 六平面；两种模式都保留 `PlaneIo` 的 `channel/type/flags/len` 头 |
 | 构造 | async 上下文用 `open_async`/`accept_async`；同步线程用 `open`/`accept` |
 | 阻塞边界 | `send/recv` 内部 `Handle::block_on`；必须在 tokio worker 之外调用，否则会 panic |
 | EOF | 长度前缀读到 0 字节返回 `Ok(None)`；读到部分长度或体返回 `UnexpectedEof` |
 | 关闭 | `close` 调用 `SendStream::finish` 并关闭 QUIC 连接 |
 
-按平面实验模式由 `opsdesk-net::plane_conn::PlaneConnection` 提供：客户端开 8 条 bidi 流，
+#### 7.10.1 `Connection` 硬契约
+
+`Connection` 不是裸字节流接口，而是**消息边界接口**。这是类型/文档层面的硬约定，不是建议：
+
+- `send(bytes)` 一次必须且只能提交**一条完整消息**；
+- `recv()` 一次必须返回**一条完整消息**，不得返回半条，也不得把两条合并；
+- 底层是 QUIC/TCP 字节流时，由该 `Connection` 实现自行完成长度前缀、`read_exact` 和重组；调用方不得再按字节切片二次分帧；
+- `recv()` 返回 `Ok(None)` 表示对端正常关闭；读到半条长度前缀/半条消息必须返回 `UnexpectedEof`，不得静默截断或死循环；
+- 违反上述任一条属于传输实现缺陷，不是协议可容忍的输入；`channel.rs` 的 `len + 4 != buf.len()` 是在检查该契约是否被遵守，而不是替代实现方的分帧。
+
+`QuicConnection`（§7.10）与 `PlaneConnection`（按平面流）都必须在实现内部满足该契约；`MemoryConnection` 因一次 `send` 天然对应一次 `recv`，只用于内存回环测试，不能作为字节流实现的样板。
+
+按平面模式（0.5.0 起的推荐默认）由 `opsdesk-net::plane_conn::PlaneConnection` 提供：客户端开 8 条 bidi 流，
 每条先写一个零长度握手帧让服务端可见；`send` 按消息首字节 channel 路由，`recv` 由每流一个
-后台读取线程汇聚到 mpsc。服务端 `accept` 收满 8 条流。它是 `opsdesk-proto::Connection` 的另一实现，
+后台读取线程汇聚到 mpsc。服务端 `accept` 收满 8 条流。它是 `aerlyn-wire::Connection` 的另一实现，
 不改变 `PlaneIo`/会话 API。每条发送流按 channel 设静态 QUIC 优先级
 `[100,90,50,10,60,40,30,20]`（control/input/video/file/cursor/audio/feedback/clipboard），
 `priorities()` 可读回；`set_priority(channel, priority)`/`set_priorities([i32;8])`
 可在运行时调整本地发送权重（不跨端协商）。`open_extra(channel)` 可主动为某 channel 再开一条
 bidi 流，首帧一个字节携带 channel，对端 `accept_extra()` 接收并改走新流；双方都可发起。
 关闭时 join 读取线程，所有读取线程退出后 `recv` 返回 `Ok(None)`。当前限制：额外流需应用显式
-accept，同一 channel 的多条流不做加权调度，也没有按码率/拥塞自适应权重；LAN 探针可用
-`--multistream` 切到该模式，默认仍是单流兼容模式。
+accept，同一 channel 的多条流不做加权调度，也没有按码率/拥塞自适应权重；`lan_probe`
+自 0.5.0 起默认使用该模式，`--single-stream` 回退单流兼容模式。
 
 `tests/sync_conn.rs` 验证真实 QUIC 上的长度分帧与双向收发；
-`tests/plane_conn.rs` 验证 8 条按平面流上的 channel 路由、静态/动态优先级，以及双向
-`open_extra`/`accept_extra` 后新流接管 channel；
+`tests/plane_conn.rs` 验证 8 条按平面流上的 channel 路由、静态/动态优先级、双向
+`open_extra`/`accept_extra` 后新流接管 channel，以及 64 KiB 文件并发时 video p95 增量
+282 µs、input p95 506.4 µs；
 `opsdesk-service/tests/quic_session.rs` 在 QUIC 上跑完 `HostSession::accept` /
 `ClientSession::connect` 的完整握手/编解码协商。
 
@@ -661,8 +728,8 @@ accept，同一 channel 的多条流不做加权调度，也没有按码率/拥�
 2026-11-17 已在 Win11 VM（`192.168.99.244:9443`）用 `opsdesk-lan` 的 `lan_probe`
 完成真实 LAN 验证：客户端拿到 `session_id=42`、H.264、1920×1080，服务端收到
 `Ping` 并回 `Pong`。单流兼容模式验证了握手、协商、状态机与双向 control；
-`--multistream` 已在本地与同一 VM LAN 上验证 8 流握手、Ping→Pong、断线 Resume
-和文件块传输（5 块 / 307,207 B / SHA-256 一致）。静态优先级、服务端主动开流和常驻并发循环仍未做。
+默认 8 流模式已在本地与同一 VM LAN 上验证握手、Ping→Pong、断线 Resume
+和文件块传输（5 块 / 307,207 B / SHA-256 一致）。静态/动态本地优先级和双向 `open_extra` 已做；按码率/拥塞的自适应权重、跨端协商与常驻并发循环仍未做。
 
 同一探针也已验证文件平面：
 
@@ -683,7 +750,7 @@ lan_probe.exe server --bind 0.0.0.0:9444 --cert server.crt --key server.key \
 
 # 客户端（本机）
 lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
-  --addr 192.168.99.244:9444 --ca ca.crt --server-name opsdesk.test
+  --addr 192.168.99.244:9444 --ca ca.crt --server-name aerlyn.test
 ```
 
 这验证了单流兼容模式下的文件读源、窗口 ack、zstd 压缩/解压、整文件摘要与落盘。
@@ -691,6 +758,116 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 不改变本节的单流兼容语义。
 
 ---
+
+### 7.11 RTT 与输入时钟基线
+
+- `RttEstimator`：`base_ms = min(sample)`，`avg_ms` 用整数 EWMA（α=1/8）；由本地 Ping 发送时刻与 Pong 到达时刻采样，`Pong.rtt_ms` 上报本端最近平滑值，不冒充对端测量。
+- `ClockBaseline`：`baseline = min(recv_ts_us − ts_us)`；更快样本立即更新，向上漂移每秒最多 1 ms；输入相对延迟为 `max(0, recv−ts−baseline)`。
+- `HostSession::observe_input_clock` 记录并返回输入延迟；`ClientSession::heartbeat_on_pong` 把本地测得的 RTT 送入 `SessionMachine`。
+- 典型值：LAN 输入 p95 0.198 ms；T2 代理 RTT 61 ms；D7 单测覆盖最快样本、漂移上限、Pong 上报与心跳本地 RTT。
+
+### 7.12 超时与 token TTL
+
+| 阶段 | 默认预算 |
+|---|---:|
+| QUIC 建连 | 3 s |
+| TLS | 3 s |
+| `Hello → Challenge` | 2 s |
+| `Challenge → Auth` | 2 s |
+| `Auth → Welcome` | 3 s |
+| `ChannelHello → ChannelWelcome` | 1 s |
+| 单条 control 请求 | 5 s |
+| token TTL | 60 s |
+
+- `TimeoutPolicy` 暴露上述 7 个阶段预算与 `token_ttl_ms`；`Deadline` 负责绝对期限与剩余时间，传输/宿主循环在到期时中断阻塞读。
+- `Session.token_issued_ms` 记录 token 签发时刻；`SessionMachine::set_channel_token_at` 绑定签发时刻，`set_now_ms` 提供判定时钟。`ChannelHello` 在 token 错误或超过 60 s 时回 `Rejected{TokenInvalid}`；同 channel 重发是幂等重发 `ChannelWelcome`。
+- 超时是协议常量与判定器，不在阻塞 `Connection::recv` 内自行抢占；调用方必须把 `Deadline` 交给传输层或使用带读超时的适配器。
+
+### 7.13 QUIC 流并发配置
+
+0.5.0 的 QUIC 传输基线（`opsdesk-net::transport::TransportProfile`）固定：
+
+| 参数 | 值 | 说明 |
+|---|---:|---|
+| `max_concurrent_bidi_streams` | 16 | control、文件、额外双向流；8 平面默认占 8 条 |
+| `max_concurrent_uni_streams` | 64 | 视频/音频/文件的单向流余量 |
+| `keep_alive_interval` | 15 s | 保持 NAT 映射 |
+| `max_idle_timeout` | 90 s | 空闲回收上限 |
+| `stream_receive_window` | 8 MiB | 单流大帧/文件块 |
+| `receive_window` | 32 MiB | 连接级接收窗口 |
+
+这些值只影响本端 QUIC 栈，不改变线格式。规范中的旧值 30 s idle / BBR 默认已由 0.5.0 的 LAN 主场景决策覆盖：idle 90 s、Cubic 默认、BBR 仅环境变量 A/B。
+
+默认会话入口为多流：`opsdesk_service::serve_multistream` 与 `opsdesk_client_core::connect_multistream` 在同一个 QUIC 连接上建立 8 条按平面 bidi 流；`serve`/`connect` 保留为单流兼容入口。
+
+`open_extra`/`accept_extra` 替换同一 channel 的发送流前，必须先把旧读取线程的 `stop` 置位；旧 reader 在读取前后检查该标志，不再向 channel 队列投递。该行为避免同 channel 双投递，但没有独立的重复投递回归测试。
+
+### 7.14 视频 DATAGRAM 分片
+
+视频默认走可靠 `CH_VIDEO` 流；低延迟/可丢场景可显式选择 DATAGRAM。它不替代可靠流，也不进入 `media_in_flight` 窗口。
+
+| 参数 | 值 | 说明 |
+|---|---:|---|
+| `VIDEO_DATAGRAM_MTU` | 1100 B | 低于通用 datagram 上限 1200 B，留协议余量 |
+| `VIDEO_DATAGRAM_HEADER` | 20 B | 固定头 |
+| `VIDEO_DATAGRAM_PAYLOAD` | 1080 B | 每片最大负载 |
+| `MAX_VIDEO_FRAGMENTS` | 1024 | 单帧最多片数 |
+| `VIDEO_DATAGRAM_KEY` | bit 0 | `flags` 的 KEY 标志 |
+
+固定头（大端）：
+
+| 字段 | 宽度 | 说明 |
+|---|---:|---|
+| `frame_id` | 4 B | 视频帧 id |
+| `frag_index` | 2 B | 从 0 开始 |
+| `frag_count` | 2 B | 1..=1024 |
+| `flags` | 2 B | bit0=KEY；其余保留 0 |
+| `codec` | 1 B | `Codec::id()` |
+| `reserved` | 1 B | 0 |
+| `pts_us` | 8 B | 采集时间 |
+
+规则：
+
+- 空帧也发 1 片；每片 `header+payload ≤ 1100`。
+- 接收端按 `frame_id` 重组，允许乱序与重复；同一片重复必须字节相同，否则丢弃整帧并报冲突。
+- 一帧的所有片必须 `frag_count`、`codec`、`pts_us`、KEY 标志一致；不一致丢弃整帧。
+- DATAGRAM 不重传；丢失由上层 `SliceNack`/`RequestKeyframe` 恢复。TCP 降级路径禁用视频 datagram。
+- 发送端 `HostSession::send_video_datagram`，接收端 `ClientSession::recv_video_datagram` + `VideoDatagramReassembler`；realtime 示例仍默认走可靠流，属应用接线。
+
+### 7.15 跨端流优先级
+
+`PlanePriorities` 是双向 control 消息：
+
+| 字段 | 类型 | 说明 |
+|---|---|---|
+| `req_id` | u32 | 请求 id，ack 必须原样返回 |
+| `priorities` | `[i32;8]` | 索引 0–7 对应 control/input/video/file/cursor/audio/feedback/clipboard；数值越大越优先 |
+| `ack` | bool | 发起方 false；接收方应用后回 true |
+
+规则：
+
+- 发起方发 `ack=false`；接收方 `SessionMachine` 产生同 `req_id`/`priorities` 的 `ack=true`，不重复应答 ack。
+- `PlaneIo::send_control` 与 `recv` 在传输支持时调用 `Connection::set_stream_priorities`；`Unsupported` 表示该传输没有可调度的多流，静默忽略。
+- `PlaneConnection` 将其映射到 `set_priorities`；单流/TCP 传输不实现，消息仍可安全通过。
+- 默认数组为 `[100,90,50,10,60,40,30,20]`，与 `PlaneConnection::default` 一致。
+
+### 7.16 `Connection` 超时与最后 channel
+
+`Connection` 在消息边界契约之外提供：
+
+- `recv_timeout(Duration)`：最多等待指定时间；超时返回 `ErrorKind::WouldBlock`，正常关闭返回 `Ok(None)`；默认实现返回 `Unsupported`。
+- `last_channel() -> Option<u8>`：最近一次成功 `recv`/`recv_channel`/`recv_timeout` 返回消息的 channel；没有消息时为 `None`。单流实现可返回 `None`。
+- 多流实现必须让三者在同一连接上保持一致；超时不得吞掉已经入队但未返回的消息。
+
+### 7.17 多会话共享编码广播
+
+`BroadcastHost` 是库级协调器，不是新的线格式：
+
+- 持有一组已完成协商的 `HostSession`，按会话索引建立 `ViewerSet`；第一个会话为前台，其余为后台。
+- `broadcast_video` 先取 `ViewerSet::plan()`，再调用一次编码器闭包；`SharedVideoFrame.payload` 只产生一次。
+- 每个 recipient 的 `ViewerId` 直接映射为会话索引；各会话仍走自己的 `HostSession::send_video`、在途窗口和 `FrameAck`。
+- 编码前只对实际 `recipients` 校验 codec：与共享 plan 不一致的 background recipient 本帧跳过，不阻塞前台；前台 plan codec 由 active viewer 决定，避免把不可解码负载发给 viewer。
+- 每会话 fps/码率由 `ViewerSet` 的 `ViewerConfig` 合并；帧级跳过由各 viewer 的 `ViewerLedger` 独立决定。
 
 ## 8. 与 V3 的差异
 
@@ -702,13 +879,13 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | 4 | codec 切换靠重建流 | `VideoReady` 重协商 + `StreamEnd{CODEC_SWITCH}`，`frame_id` 连续 |
 | 5 | 无 `CodecConfig` | 新增，承载 SPS/PPS/VPS/AV1 seq header |
 | 6 | 无 `DecodeError` | 新增，驱动回落 |
-| 7 | 单值 `proto_version` | **版本范围**（min/max）+ 最高共同版（借 Airhand） |
-| 8 | ALPN `opsdesk/3` | `opsdesk/4`；V3 draft 退役；v2 适配器不变 |
+| 7 | 单值 `proto_version` | 单值 `Hello.version`；冻结前不做版本协商，2.0.0 才与 1.0.0 协商 |
+| 8 | ALPN `aerlyn/3` | `aerlyn/4`；V3 draft 退役；v2 适配器不变 |
 | 9 | caps 12–16 = JPEG/H264/H265/VP9/AV1 | 12–16 = H264/H265/VP8/VP9/AV1 |
 | 10 | 无质量档 | `LOSSLESS/TEXT/BALANCED/MOTION`（借 VNC 质量级/RDP 4:4:4） |
 | 11 | 无零依赖兜底 | **RAW（id 5）**：5 种都不可用时的最后兜底，≤1080p/≤5fps/仅脏矩形 |
 
-**迁移**：V4 端点不实现 `opsdesk/3`；v2 客户端仍走 V3 §22 的适配器；首次升级的证书/TOFU 处理同 V3 §22。
+**迁移**：V4 端点不实现 `aerlyn/3`；v2 客户端仍走 V3 §22 的适配器；首次升级的证书/TOFU 处理同 V3 §22。
 
 ---
 
@@ -724,7 +901,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | D-V4-06 | 会话内切换，`frame_id` 连续，新流首帧 KEY | 〔定〕 |
 | D-V4-07 | profile/level/chroma/bit depth 全部协商 | 〔定〕 |
 | D-V4-08 | 四档质量；LOSSLESS 优先 AV1 q=0 | 〔定〕 |
-| D-V4-09 | 版本范围 + ALPN `opsdesk/4` | 〔定〕 |
+| D-V4-09 | 版本范围 + ALPN `aerlyn/4` | 〔定〕 |
 | D-V4-10 | 传输/通道/会话/文件等沿用 V3 | 〔定〕 |
 | D-V4-11 | V3 draft 退役；v2 适配器保留 | 〔待批准〕 |
 | D-V4-12 | codec 码率目标按 §6，实测前不对外承诺 | 〔定〕 |
@@ -734,8 +911,9 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | D-V4-16 | 直连目标为“胜出或持平 Airhand”：0 负为底线，允许平局；T18–T22 + T1–T15 全绿 = 达标 | 〔定〕 |
 | D-V4-17 | 不比较 relay/NAT/浏览器/成熟度（非直连或非协议维度） | 〔定〕 |
 | D-V4-18 | 目标由“全胜”改为“胜出或持平”（2026-11-17 用户指令）；音频/多 viewer 按平局计，设计比分 8 胜 0 负 8 平 | 〔定〕 |
-| D-V4-19 | 当前为 `0.4-dev`，线格式可改；协议库全平面完成 + T1–T22 达标 + 一致性审计无漂移 + 用户批准后冻结为 V4；冻结后只增不改 | 〔定〕 |
+| D-V4-19 | 0.5.0 是开发线；1.0.0 才冻结，冻结前不做版本协商。冻结条件：全平面库完成 + T1–T22 达标 + P0 的 R1/R3/R4/R2 结构/回归完成 + 审计无漂移 + 用户批准；WAN 延迟/吞吐仅参考；冻结后只增不改 | 〔定〕 |
 | D-V4-20 | 常驻会话为规范驱动方式：握手/协商一次，control 过状态机，六平面帧共用连接；一次性 `serve/connect` 仅作联调示例 | 〔定〕 |
+| D-V4-21 | 场景口径：设计与质量验收以 LAN-only 为主；同一协议栈适用于 WAN 直连，但通信延迟/吞吐/跨 NAT 时长不作冻结门槛（2026-11-19 用户指令） | 〔定〕 |
 
 ### 需要你确认的 4 件事
 

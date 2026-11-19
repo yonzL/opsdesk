@@ -7,7 +7,7 @@
 # 用法（必须在 pwsh 里跑，PowerShell 5.1 会因 UTF-8 解析失败）:
 #   & .\scripts\_calib-input.ps1
 param(
-    [string]$LogDir = "D:\dev_ai\opsdesk\target\debug\logs",
+    [string]$LogDir = "D:\dev_ai\aerlyn\target\debug\logs",
     [int]$Tolerance = 10
 )
 
@@ -138,7 +138,7 @@ for ($try = 0; $try -lt 10; $try++) {
     }
     Start-Sleep -Milliseconds 1000
 }
-if (-not $line -or -not $line.Success) { Fail "没有 inject 日志：钩子未转发（确认 OPSDESK_HOOK_FORCE=1）" }
+if (-not $line -or -not $line.Success) { Fail "没有 inject 日志：钩子未转发（确认 AERLYN_HOOK_FORCE=1）" }
 $actualX = [int]$line.Groups[1].Value
 $actualY = [int]$line.Groups[2].Value
 $dx = [Math]::Abs($actualX - $expectX)

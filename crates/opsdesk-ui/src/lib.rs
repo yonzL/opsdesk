@@ -1,4 +1,4 @@
-//! opsdesk 控制台界面层。
+//! aerlyn 控制台界面层。
 //!
 //! 分层铁律（见 `docs/27-refactor-execution.md` §4）：
 //! - `state/*` 不依赖 `Window`，纯状态、可单测；
@@ -18,7 +18,7 @@ pub mod window;
 
 /// 供 `main` 打印的版本信息（不依赖 ui feature）。
 pub fn version_line() -> String {
-    format!("opsdesk {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
+    format!("aerlyn {} ({})", env!("CARGO_PKG_VERSION"), std::env::consts::OS)
 }
 
 #[cfg(test)]
@@ -26,7 +26,7 @@ mod tests {
     #[test]
     fn version_line_contains_name_and_version() {
         let line = super::version_line();
-        assert!(line.starts_with("opsdesk "), "应以包名开头: {line}");
+        assert!(line.starts_with("aerlyn "), "应以包名开头: {line}");
         assert!(
             line.contains(env!("CARGO_PKG_VERSION")),
             "应包含版本号: {line}"

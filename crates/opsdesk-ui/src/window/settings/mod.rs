@@ -206,7 +206,7 @@ impl Render for SettingsWindow {
                     .overflow_hidden()
                     .child(
                         div().size_full().min_w_0().child(
-                            Settings::new("opsdesk-settings")
+                            Settings::new("aerlyn-settings")
                                 .sidebar_width(gpui_kit::px(180.0))
                                 .page(page),
                         ),

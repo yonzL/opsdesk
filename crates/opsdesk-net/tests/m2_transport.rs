@@ -1,16 +1,16 @@
 //! M2 传输级 V3 T1–T5 子集。
 //!
-//! 真实 quinn + TLS1.3 + ALPN `opsdesk/4`；四平面：control/input/video/feedback，
+//! 真实 quinn + TLS1.3 + ALPN `aerlyn/4`；四平面：control/input/video/feedback，
 //! T3 额外用 file 单向流。指标是传输级，不含 H.264/AV1 编解码。
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{
     client_endpoint, client_handshake, read_msg, server_endpoint, server_handshake, write_msg,
     TestVerifier,
 };
-use opsdesk_proto::{Codec, FrameAck, InputBatch, InputEvent, MediaHeader};
+use aerlyn_wire::{Codec, FrameAck, InputBatch, InputEvent, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 
@@ -256,7 +256,7 @@ async fn m2_transport_t1_t5() -> Result<()> {
         "t3_file_mbps": file_mbps,
         "t4_reconnect_ms": reconnect_ms,
         "t5_cert_rejected": t5_rejected,
-        "transport": "quinn 0.11 + TLS1.3 + ALPN opsdesk/4",
+        "transport": "quinn 0.11 + TLS1.3 + ALPN aerlyn/4",
         "note": "transport-level; no H.264/AV1 codec"
     });
     println!("M2_METRICS {metrics}");

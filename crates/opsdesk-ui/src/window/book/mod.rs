@@ -638,7 +638,7 @@ impl BookWindow {
         cx.notify();
     }
 
-    /// 开发钩子：`OPSDESK_MENU_DEMO="host:gi:hi:delete"` 直接走菜单动作，
+    /// 开发钩子：`AERLYN_MENU_DEMO="host:gi:hi:delete"` 直接走菜单动作，
     /// 用于无人值守验证「Action → handler → state → 落盘」这条链路（鼠标点菜单不可靠）。
     fn demo_action(&mut self, spec: &str, window: &mut Window, cx: &mut Context<Self>) {
         let parts: Vec<&str> = spec.split(':').collect();
@@ -949,7 +949,7 @@ impl Render for BookWindow {
                 gpui_component::TitleBar::new()
                     .bg(cx.theme().title_bar)
                     .text_color(cx.theme().foreground)
-                    .child("opsdesk"),
+                    .child("aerlyn"),
             )
             .child(
                 gpui_component::h_flex()
@@ -1076,19 +1076,19 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                 let loaded = crate::infra::config::AppConfig::load(&cfg_path);
                 let _ = view.update(cx, |v: &mut BookWindow, cx| {
                     let _ = v.ensure_seed();
-                    if let Ok(spec) = std::env::var("OPSDESK_MENU_DEMO") {
+                    if let Ok(spec) = std::env::var("AERLYN_MENU_DEMO") {
                         v.demo_action(&spec, w, cx);
                     }
-                    if std::env::var("OPSDESK_PERM_DEMO").is_ok() {
+                    if std::env::var("AERLYN_PERM_DEMO").is_ok() {
                         v.pending_perm = true;
                     }
-                    if std::env::var("OPSDESK_AUDIT_DEMO").is_ok() {
+                    if std::env::var("AERLYN_AUDIT_DEMO").is_ok() {
                         v.pending_audit = true;
                     }
-                    if std::env::var("OPSDESK_TRANSFER_DEMO").is_ok() {
+                    if std::env::var("AERLYN_TRANSFER_DEMO").is_ok() {
                         v.pending_transfer = true;
                     }
-                    if let Ok(addr) = std::env::var("OPSDESK_PUSH_DEMO") {
+                    if let Ok(addr) = std::env::var("AERLYN_PUSH_DEMO") {
                         v.pending_push = Some(addr);
                     }
                     v.config = loaded;

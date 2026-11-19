@@ -98,6 +98,15 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
+name = "aerlyn-wire"
+version = "0.5.0"
+dependencies = [
+ "serde",
+ "serde_json",
+ "sha2 0.11.1",
+]
+
+[[package]]
 name = "aes"
 version = "0.8.4"
 source = "registry+https://github.com/rust-lang/crates.io-index"
@@ -4585,16 +4594,16 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opsdesk-bench"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
+ "aerlyn-wire",
  "opsdesk-codec",
- "opsdesk-proto",
  "serde_json",
 ]
 
 [[package]]
 name = "opsdesk-client"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4608,28 +4617,31 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-client-core"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
- "opsdesk-proto",
+ "aerlyn-wire",
+ "opsdesk-net",
+ "quinn",
+ "tokio",
 ]
 
 [[package]]
 name = "opsdesk-codec"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
- "opsdesk-proto",
+ "aerlyn-wire",
  "serde",
  "windows-sys 0.61.2",
 ]
 
 [[package]]
 name = "opsdesk-lan"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
+ "aerlyn-wire",
  "anyhow",
  "opsdesk-client-core",
  "opsdesk-net",
- "opsdesk-proto",
  "opsdesk-service",
  "quinn",
  "tokio",
@@ -4637,18 +4649,19 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-media"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "windows 0.62.2",
 ]
 
 [[package]]
 name = "opsdesk-net"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
+ "aerlyn-wire",
  "anyhow",
+ "bytes",
  "opsdesk-media",
- "opsdesk-proto",
  "quinn",
  "rcgen",
  "rustls",
@@ -4657,21 +4670,13 @@ dependencies = [
 ]
 
 [[package]]
-name = "opsdesk-proto"
-version = "0.4.0"
-dependencies = [
- "serde",
- "serde_json",
-]
-
-[[package]]
 name = "opsdesk-realtime"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
+ "aerlyn-wire",
  "anyhow",
  "opsdesk-client-core",
  "opsdesk-net",
- "opsdesk-proto",
  "opsdesk-service",
  "quinn",
  "tokio",
@@ -4680,12 +4685,12 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-service"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
+ "aerlyn-wire",
  "base64 0.23.1",
  "opsdesk-client-core",
  "opsdesk-net",
- "opsdesk-proto",
  "quinn",
  "rcgen",
  "rustls",
@@ -4699,7 +4704,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-ui"
-version = "0.1.0"
+version = "0.5.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

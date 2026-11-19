@@ -62,7 +62,7 @@ target/m3_av1.mp4   ftyp=4 moov=66866   mdat=67 av01=67255
 复现：
 
 ```powershell
-cd D:\dev_ai\opsdesk
+cd D:\dev_ai\aerlyn
 cargo run -p opsdesk-media --bin mf_encode
 ```
 

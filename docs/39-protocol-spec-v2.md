@@ -1,4 +1,4 @@
-# opsdesk 协议规格 v2（唯一权威）
+# aerlyn 协议规格 v2（唯一权威）
 
 ```yaml
 type: protocol-spec
@@ -9,7 +9,7 @@ supersedes: 代码里没有 v1 规格文档；v1 的行为基线见附录 A
 related:
   - docs/36-ui-requirements-spec.md      # UI 规范（本协议要满足它的 P-0…P-11）
   - docs/38-protocol-vs-landesk.md       # 与 LDesk 的逐条对照与取舍依据
-  - docs/35-opsdesk-vs-landesk-gap.md    # 现状与差距
+  - docs/35-aerlyn-vs-landesk-gap.md    # 现状与差距
 ```
 
 **一句话**：**QUIC 首选、TCP 兜底**，一套消息两种承载；控制 / 输入 / 画面 / 文件各占一条**流**；
@@ -120,10 +120,10 @@ channel 3     ：[u8 kind][...]
 
 | ALPN | 含义 | 帧外壳 |
 |---|---|---|
-| `opsdesk/2` | v2 over QUIC | 流内 `[u32 len][payload]` |
-| `opsdesk/2-tcp` | v2 over TCP（兜底） | `OPSD2\n` + TLS + `[u8 ch][u32 len][payload]` |
+| `aerlyn/2` | v2 over QUIC | 流内 `[u32 len][payload]` |
+| `aerlyn/2-tcp` | v2 over TCP（兜底） | `OPSD2\n` + TLS + `[u8 ch][u32 len][payload]` |
 
-- 升 v3 时把 `opsdesk/3` 排在最前；老服务端只认 `opsdesk/2` 会自动落回。
+- 升 v3 时把 `aerlyn/3` 排在最前；老服务端只认 `aerlyn/2` 会自动落回。
 
 ### 3.2 能力位 `caps`（`u64`）
 
@@ -685,7 +685,7 @@ pub trait ChannelIo {
 | 2026-11-15 | 字段 | `Welcome::Ok` 加 `proto_version/caps/host_fp_short` | 同上 | 双向兼容 | — |
 | 2026-11-15 | 字段 | `PutStart` 加 `dir/conflict`；`Entry` 加 `mtime_ms`；`Accepted` 加 `skipped/final_name/error` | 见 §6.4 | 兼容（缺省=旧行为） | — |
 | 2026-11-15 | 消息 | 新增 `Ping/Pong/Bye/Mkdir/GetStart/GetChunk/GetEnd/Displays`、`InputEvent::KeyText` | 见 §6 | 依赖 P-0 容错 | — |
-| 2026-11-15 | **承载** | **QUIC 首选 + TCP 兜底**；ALPN `opsdesk/2` / `opsdesk/2-tcp`；TCP 魔数 `OPSD2\n` | 见 §2.1/§3.1 | **破版本（承载层）**，v1 明文需 `--legacy-tcp` | — |
+| 2026-11-15 | **承载** | **QUIC 首选 + TCP 兜底**；ALPN `aerlyn/2` / `aerlyn/2-tcp`；TCP 魔数 `OPSD2\n` | 见 §2.1/§3.1 | **破版本（承载层）**，v1 明文需 `--legacy-tcp` | — |
 | 2026-11-15 | 安全 | TLS 1.3 自签证书 + 客户端 TOFU；**禁 0-RTT 与会话恢复** | 见 §3.4 | 破版本 | — |
 | 2026-11-15 | 消息 | `Welcome::Ok` 加 `session_id/token/token_ttl_s`；新增 `ChannelHello/ChannelWelcome` | 见 §4.2 | 新增字段兼容；新消息依赖 P-0 | — |
 | 2026-11-15 | caps | 新增 bit11 `QUIC` | 见 §3.2 | 新增位兼容 | — |

@@ -1,14 +1,14 @@
 > 📌 **本文是过程记录，权威入口是 [34-final-handoff.md](34-final-handoff.md)。**
 > 结论已并入 34；本文保留推理过程与当时的证据。
 
-# opsdesk 交接总览（第 52 轮，最后更新）
+# aerlyn 交接总览（第 52 轮，最后更新）
 
 > **这份是唯一权威入口。** 其他文档若与本文冲突，以本文为准。
 > 目标读者：接手这个项目的工程师，或下一个 agent 会话。
 
 ## 一、这是什么
 
-`opsdesk` 是给约 200 台静态 IP 的 Windows 工控机做局域网运维的控制台：
+`aerlyn` 是给约 200 台静态 IP 的 Windows 工控机做局域网运维的控制台：
 **批量分发文件**为主，**远程会话**为辅。
 无账号体系、无中继、无注册中心；**权限完全由服务端按公钥绑定的角色裁决**。
 
@@ -75,8 +75,8 @@ cargo test  -p opsdesk-ui --features ui --lib      # 171 passed
 ## 六、验收模式（键鼠链路专用，默认关闭）
 
 ```powershell
-$env:OPSDESK_HOOK_FORCE = "1"     # 跳过"前台窗口属于本进程"的判定
-$env:OPSDESK_MENU_DEMO  = "host:0:0:open"   # 直接开会话窗口
+$env:AERLYN_HOOK_FORCE = "1"     # 跳过"前台窗口属于本进程"的判定
+$env:AERLYN_MENU_DEMO  = "host:0:0:open"   # 直接开会话窗口
 ```
 
 原因：自动化拿不到会话窗口句柄（`MainWindowHandle` 为 0、`EnumWindows` 也查不到本进程可见窗口），

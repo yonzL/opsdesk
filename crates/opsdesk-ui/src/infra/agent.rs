@@ -675,7 +675,7 @@ mod tests {
         (welcome, s, reader)
     }
     fn cfg(name: &str) -> AgentConfig {
-        let inbox = std::env::temp_dir().join(format!("opsdesk-agent-{name}-{}", std::process::id()));
+        let inbox = std::env::temp_dir().join(format!("aerlyn-agent-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&inbox);
         AgentConfig {
             keys: BoundKeys {

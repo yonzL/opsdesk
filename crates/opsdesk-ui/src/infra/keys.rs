@@ -221,7 +221,7 @@ mod tests {
 
     #[test]
     fn save_and_load_from_disk() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-keys-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-keys-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("ctrl.key");
         let k = KeyPair::generate();

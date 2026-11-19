@@ -3,7 +3,7 @@
 //! 载荷只包含 Header.rects 按顺序列出的矩形像素，不携带整帧；
 //! 每行像素按 `w * 4` 字节连续存储。所有矩形必须在源图边界内。
 
-use opsdesk_proto::media::{Rect, MAX_RECTS};
+use aerlyn_wire::media::{Rect, MAX_RECTS};
 
 pub const MAX_RAW_BYTES: usize = 16 << 20;
 

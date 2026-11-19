@@ -3,7 +3,7 @@ type: protocol-comparison
 status: draft
 date: 2026-11-16
 targets:
-  - docs/41-protocol-spec-v3.md     # opsdesk V3（draft）
+  - docs/41-protocol-spec-v3.md     # aerlyn V3（draft）
   - RustDesk 1.5.1                  # D:\dev_ai\_upstream\rustdesk
 related:
   - docs/40-protocol-review-v2.md

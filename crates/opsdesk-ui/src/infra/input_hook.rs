@@ -111,7 +111,7 @@ mod imp {
             last_ry: STATE.get().map(|s| s.last_ry.load(Ordering::Relaxed)).unwrap_or(i32::MIN),
         }
     }
-    /// 验收开关：`OPSDESK_HOOK_FORCE=1` 时跳过前台判定。**启动时读一次，回调里只读原子量。**
+    /// 验收开关：`AERLYN_HOOK_FORCE=1` 时跳过前台判定。**启动时读一次，回调里只读原子量。**
     static FORCE: AtomicBool = AtomicBool::new(false);
 
     fn state() -> Option<&'static State> {
@@ -166,7 +166,7 @@ mod imp {
             return None; // 还没测到画面区
         }
         // 前台判定：不在本进程窗口上时不转发（避免把本机操作灌到远端）；
-        // OPSDESK_HOOK_FORCE=1 只跳过这条判定，**不改变基准**。
+        // AERLYN_HOOK_FORCE=1 只跳过这条判定，**不改变基准**。
         if !FORCE.load(Ordering::Relaxed) {
             let hwnd: HWND = GetForegroundWindow();
             if hwnd.is_invalid() {
@@ -262,7 +262,7 @@ mod imp {
 
     /// 在独立线程里装钩子并跑消息循环（低层钩子要求装它的线程有消息循环）。
     pub fn install(tx: Sender<HookEvent>) -> Result<(), String> {
-        let force = std::env::var("OPSDESK_HOOK_FORCE")
+        let force = std::env::var("AERLYN_HOOK_FORCE")
             .map(|v| v == "1")
             .unwrap_or(false);
         FORCE.store(force, Ordering::Relaxed);
@@ -286,7 +286,7 @@ mod imp {
             .map_err(|_| "input hook 已经装过了".to_string())?;
 
         std::thread::Builder::new()
-            .name("opsdesk-input-hook".into())
+            .name("aerlyn-input-hook".into())
             .spawn(move || unsafe {
                 // 低层钩子的回调在本进程内：hMod 必须为 NULL
                 let mouse = SetWindowsHookExW(WH_MOUSE_LL, Some(mouse_proc), None, 0);

@@ -1,6 +1,6 @@
 //! 文件平面的真实读写：顺序读源、按块发、顺序落盘、SHA-256 校验。
 //!
-//! 窗口/credit 仍由 `opsdesk_proto::FileSendWindow`/`FileRecvWindow` 决定；本模块只负责
+//! 窗口/credit 仍由 `aerlyn_wire::FileSendWindow`/`FileRecvWindow` 决定；本模块只负责
 //! 把窗口给出的 `(offset,len)` 变成真实文件 I/O，并在 `FileEnd` 处校验整文件摘要。
 //! 支持原始块、zstd 块，以及从已校验的连续前缀断点续传；乱序落盘由后续会话层补齐。
 
@@ -11,8 +11,8 @@ use std::io::{self, Read, Seek, SeekFrom, Write};
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicU64, Ordering};
 
-use opsdesk_proto::payload::MAX_FILE_CHUNK;
-use opsdesk_proto::{
+use aerlyn_wire::payload::MAX_FILE_CHUNK;
+use aerlyn_wire::{
     validate_file_accept, FileAccept, FileAck, FileBitmap, FileChunk, FileChunkZstd,
     FileChunkZstdPayload, FileEnd, FileRecvWindow, FileSendWindow, FileSparseRecvWindow,
     FileSparseSendWindow, FileWindowConfig, TransferError,
@@ -20,6 +20,16 @@ use opsdesk_proto::{
 use sha2::{Digest, Sha256};
 
 static TEMP_COUNTER: AtomicU64 = AtomicU64::new(1);
+
+/// zstd 压缩收益阈值：压缩后体积必须小于原块的 90% 才发压缩块。
+pub const ZSTD_MIN_RATIO_PERCENT: u32 = 90;
+
+/// 自适应发送器选出的块：压缩收益不足时回退原始块。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum FileChunkPayload {
+    Raw(FileChunk),
+    Zstd(FileChunkZstdPayload),
+}
 
 #[derive(Debug)]
 pub enum FileStreamError {
@@ -179,6 +189,7 @@ impl FileDigestIndex {
             block_sha256: self.block_sha256.iter().map(|hash| hash.to_vec()).collect(),
             final_name: None,
             error: None,
+            extensions: Vec::new(),
         })
     }
 }
@@ -314,6 +325,39 @@ impl FileSendStream {
             },
             data: compressed,
         }))
+    }
+
+    /// 取下一块，按 `ZSTD_MIN_RATIO_PERCENT` 判定压缩是否有收益：
+    /// 压缩后 `< 90%` 才返回 `Zstd`，否则返回原始 `Raw`。
+    pub fn next_chunk_adaptive(
+        &mut self,
+        level: i32,
+    ) -> Result<Option<FileChunkPayload>, FileStreamError> {
+        if !(1..=22).contains(&level) {
+            return Err(FileStreamError::BadZstdLevel(level));
+        }
+        let Some((offset, data)) = self.read_next_block()? else {
+            return Ok(None);
+        };
+        let uncompressed_len = data.len();
+        let compressed = zstd::bulk::compress(&data, level)?;
+        if compressed.len() > MAX_FILE_CHUNK {
+            return Err(FileStreamError::CompressedTooLarge {
+                len: compressed.len(),
+            });
+        }
+        let compressed_len = compressed.len();
+        if compressed_len * 100 < uncompressed_len * ZSTD_MIN_RATIO_PERCENT as usize {
+            Ok(Some(FileChunkPayload::Zstd(FileChunkZstdPayload {
+                header: FileChunkZstd {
+                    offset,
+                    uncompressed_len: uncompressed_len as u32,
+                },
+                data: compressed,
+            })))
+        } else {
+            Ok(Some(FileChunkPayload::Raw(FileChunk { offset, data })))
+        }
     }
 
     pub fn on_ack(&mut self, ack: FileAck) -> Result<(), FileStreamError> {
@@ -495,9 +539,7 @@ impl FileRecvSink {
             });
         }
         self.file.sync_all()?;
-        if self.final_path.exists() {
-            fs::remove_file(&self.final_path)?;
-        }
+        // 直接 rename 覆盖目标；先删后改名会留下目标缺失窗口，崩溃时丢旧文件。
         fs::rename(&self.temp_path, &self.final_path)?;
         self.committed = true;
         Ok(self.final_path.clone())
@@ -684,9 +726,7 @@ impl FileSparseRecvSink {
             });
         }
         self.file.sync_all()?;
-        if self.final_path.exists() {
-            fs::remove_file(&self.final_path)?;
-        }
+        // 直接 rename 覆盖目标；先删后改名会留下目标缺失窗口，崩溃时丢旧文件。
         fs::rename(&self.temp_path, &self.final_path)?;
         self.committed = true;
         Ok(self.final_path.clone())
@@ -711,7 +751,7 @@ mod tests {
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
-        std::env::temp_dir().join(format!("opsdesk-{tag}-{}-{n}.bin", std::process::id()))
+        std::env::temp_dir().join(format!("aerlyn-{tag}-{}-{n}.bin", std::process::id()))
     }
 
     fn pattern(len: usize) -> Vec<u8> {
@@ -793,6 +833,69 @@ mod tests {
         assert_eq!(fs::read(&dst).unwrap(), data);
         let _ = fs::remove_file(src);
         let _ = fs::remove_file(dst);
+    }
+
+    #[test]
+    fn finish_replaces_existing_destination() {
+        let src = temp_path("replace-src");
+        let dst = temp_path("replace-dst");
+        let data = pattern(256 * 1024 + 7);
+        fs::write(&src, &data).unwrap();
+        fs::write(&dst, b"old-content").unwrap();
+
+        let mut send = FileSendStream::open(&src, 64 << 10, 4).unwrap();
+        let mut recv = FileRecvSink::create(&dst, data.len() as u64, 64 << 10, 4).unwrap();
+        while let Some(chunk) = send.next_chunk().unwrap() {
+            let ack = recv.accept(&chunk).unwrap();
+            send.on_ack(ack).unwrap();
+        }
+        let end = send.finish().unwrap();
+        let path = recv.finish(end).unwrap();
+
+        assert_eq!(path, dst);
+        assert_eq!(fs::read(&dst).unwrap(), data);
+        let _ = fs::remove_file(src);
+        let _ = fs::remove_file(dst);
+    }
+
+    #[test]
+    fn adaptive_chunk_uses_zstd_when_compression_clears_ratio() {
+        let src = temp_path("adaptive-zstd");
+        let data = vec![b'A'; 256 * 1024];
+        fs::write(&src, &data).unwrap();
+
+        let mut send = FileSendStream::open(&src, 64 << 10, 4).unwrap();
+        let payload = send.next_chunk_adaptive(3).unwrap().unwrap();
+        match payload {
+            FileChunkPayload::Zstd(chunk) => {
+                assert_eq!(chunk.header.uncompressed_len, 64 << 10);
+                assert!(chunk.data.len() * 100 < (64 << 10) * ZSTD_MIN_RATIO_PERCENT as usize);
+            }
+            FileChunkPayload::Raw(_) => panic!("compressible block should use zstd"),
+        }
+        let _ = fs::remove_file(src);
+    }
+
+    #[test]
+    fn adaptive_chunk_falls_back_to_raw_when_compression_is_poor() {
+        let src = temp_path("adaptive-raw");
+        let mut data = vec![0u8; 256 * 1024];
+        let mut x = 0x1234_5678u32;
+        for byte in &mut data {
+            x ^= x << 13;
+            x ^= x >> 17;
+            x ^= x << 5;
+            *byte = x as u8;
+        }
+        fs::write(&src, &data).unwrap();
+
+        let mut send = FileSendStream::open(&src, 64 << 10, 4).unwrap();
+        let payload = send.next_chunk_adaptive(3).unwrap().unwrap();
+        match payload {
+            FileChunkPayload::Raw(chunk) => assert_eq!(chunk.data, data[..64 << 10]),
+            FileChunkPayload::Zstd(_) => panic!("incompressible block should stay raw"),
+        }
+        let _ = fs::remove_file(src);
     }
 
     #[test]
@@ -893,7 +996,7 @@ mod tests {
         assert!(accept.block_sha256.iter().all(|hash| hash.len() == 32));
 
         let config = FileWindowConfig::with_block(index.size, index.block_size, 8).unwrap();
-        let bitmap = opsdesk_proto::validate_file_accept(&accept, &config).unwrap();
+        let bitmap = aerlyn_wire::validate_file_accept(&accept, &config).unwrap();
         assert_eq!(bitmap.count(), 1);
         assert_eq!(bitmap.first_missing(), Some(1));
 

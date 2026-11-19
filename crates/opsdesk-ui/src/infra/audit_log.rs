@@ -133,7 +133,7 @@ mod tests {
     }
 
     fn tmp(name: &str) -> PathBuf {
-        let d = std::env::temp_dir().join(format!("opsdesk-audit-{name}-{}", std::process::id()));
+        let d = std::env::temp_dir().join(format!("aerlyn-audit-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&d);
         d
     }

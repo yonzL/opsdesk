@@ -136,7 +136,7 @@ mod tests {
 
     #[test]
     fn save_and_load_with_readable_chinese() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-keys2-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-keys2-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("keys.json");
 

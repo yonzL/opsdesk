@@ -3,7 +3,7 @@ name = "opsdesk-ui"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "opsdesk 控制台界面"
+description = "aerlyn 控制台界面"
 
 [features]
 default = []

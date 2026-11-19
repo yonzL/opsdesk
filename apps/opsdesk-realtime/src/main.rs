@@ -19,7 +19,7 @@ use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::{
     client_endpoint_with_ca, server_endpoint_from_pem_on, sync_conn::QuicConnection,
 };
-use opsdesk_proto::{
+use aerlyn_wire::{
     bit_depth, chroma, type_id, AudioFmt, AudioFrame, AudioHeader, AudioPacket, AudioRed,
     ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, MediaHeader, PlaneEvent,
     ServerConfig, Signer, StreamEnd, StreamHello, Verifier, VideoConfig,
@@ -48,8 +48,7 @@ impl Verifier for FakeVerifier {
 fn service_config(_width: u16, _height: u16, _fps: u8, _kbps: u32) -> ServiceConfig {
     ServiceConfig {
         handshake: ServerConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             host_fp: vec![9; 32],
             nonce: vec![1; 32],
             caps: 0x3,
@@ -75,8 +74,7 @@ fn service_config(_width: u16, _height: u16, _fps: u8, _kbps: u32) -> ServiceCon
 fn client_config(_width: u16, _height: u16, fps: u8, kbps: u32) -> ClientConfig {
     ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -519,7 +517,7 @@ fn run_client(args: &[String]) -> Result<()> {
         .parse()
         .context("--addr")?;
     let ca = arg_value(args, "--ca").unwrap_or_else(|| "certs/ca.crt".into());
-    let server_name = arg_value(args, "--server-name").unwrap_or_else(|| "opsdesk.test".into());
+    let server_name = arg_value(args, "--server-name").unwrap_or_else(|| "aerlyn.test".into());
     let ffmpeg = arg_value(args, "--ffmpeg").unwrap_or_else(|| DEFAULT_FFMPEG.into());
     let seconds = arg_u64(args, "--seconds", 30)?;
     let width = arg_u16(args, "--width", 1920)?;
@@ -601,7 +599,7 @@ fn run_client(args: &[String]) -> Result<()> {
     while Instant::now() < deadline {
         match session.recv() {
             Ok(PlaneEvent::Frame(frame)) => {
-                if frame.channel == opsdesk_proto::CH_AUDIO
+                if frame.channel == aerlyn_wire::CH_AUDIO
                     && frame.type_id == type_id::audio::AUDIO_FRAME
                 {
                     audio_seen += 1;

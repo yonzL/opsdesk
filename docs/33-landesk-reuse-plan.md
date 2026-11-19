@@ -1,7 +1,7 @@
 > 📌 **本文是过程记录，权威入口是 [34-final-handoff.md](34-final-handoff.md)。**
 > 结论已并入 34；本文保留推理过程与当时的证据。
 
-# LDesk 调研汇总与 opsdesk 改造计划
+# LDesk 调研汇总与 aerlyn 改造计划
 
 > 来历：2026-11-15 用户要求「组织点 subagent 去调研 LDesk」。
 > 4 份原始报告在 `docs/research/`（全部只读 LDesk，结论逐条带 `文件:行` 证据）：
@@ -41,14 +41,14 @@
 
 | # | 问题 | 后果 |
 |---|---|---|
-| I1 | `OPSDESK_HOOK_FORCE=1` 只跳过 pid 判定，**仍用 `GetForegroundWindow()` 的矩形** | 自动化时前台是别的程序 → 坐标是用别人窗口算的，**第 51 轮那条 `x=2438 y=1089` 是假绿** |
+| I1 | `AERLYN_HOOK_FORCE=1` 只跳过 pid 判定，**仍用 `GetForegroundWindow()` 的矩形** | 自动化时前台是别的程序 → 坐标是用别人窗口算的，**第 51 轮那条 `x=2438 y=1089` 是假绿** |
 | I2 | 钩子侧整窗等比 vs `map_to_remote` 带 letterbox | 同一次点击走两条路径会落到不同远端像素 |
 | I3 | 注入侧用 `SM_CXSCREEN` 且无 `MOUSEEVENTF_VIRTUALDESK` | 多显示器必然偏（LDesk 用 `SM_CXVIRTUALSCREEN` + `VIRTUALDESK`） |
 
 ### 修法（下一轮直接做）
 
 1. 会话窗口打开后，把**自己窗口的屏幕矩形**写进 hook 的 `State`（`AtomicI32`×4），
-   回调只用它；`OPSDESK_HOOK_FORCE` 的语义改成"不做前台判定"，**基准永远是我们自己的窗口**。
+   回调只用它；`AERLYN_HOOK_FORCE` 的语义改成"不做前台判定"，**基准永远是我们自己的窗口**。
 2. **只保留一套坐标口径**：屏幕点减窗口原点 → 交给 `map_to_remote`（rect + letterbox + HUD）。
 3. `infra/input.rs` 补 `MOUSEEVENTF_VIRTUALDESK` + `SM_CXVIRTUALSCREEN/CYVIRTUALSCREEN`。
 4. 可借 LDesk 的注入诊断：`sent==0` → `legacy_inject` 兜底 → 仍失败打全维诊断
@@ -59,7 +59,7 @@
 
 `research/landesk-video.md` 的关键结论：
 
-| 主题 | LDesk 做法 | 对 opsdesk |
+| 主题 | LDesk 做法 | 对 aerlyn |
 |---|---|---|
 | 通道语义 | `img(Arc<RenderImage>)`，**RenderImage 是 BGRA 语义，绝不能 swap**（实测把红桌面显示成蓝的） | ⚠️ 我们用 JPEG，解码出来是 **RGBA** → 换成 RenderImage 时**必须 swizzle 一次**，别照抄"永不 swizzle" |
 | 帧调度 | 队列深度 2、**满了 `try_send` 直接丢**；UI 每 16ms `try_recv` **排空只留最新** | 抄。我们现在是"250ms 同步取一帧"，阻塞 UI |
@@ -87,7 +87,7 @@ P0（不换编码器就能拿）：
   消息层指纹校验是空的；**没有应用层挑战应答**。
 - ❗ 权限：`SessionRole` 只被 log（`:570`）、`HelloAck.policy` 硬编码 true（`:554-558`）、
   全链路无 role/caps 拒绝分支；`ldesk-host::Session::accepts_input` 有单测但**未接线**。
-  → **这块反向抄 opsdesk**：`agent.rs:161-195` 逐请求强制 + 单测覆盖，是两边里唯一真正生效的。
+  → **这块反向抄 aerlyn**：`agent.rs:161-195` 逐请求强制 + 单测覆盖，是两边里唯一真正生效的。
 - 续传：`.part` + `.meta`(size+sha) + 128 KiB 分片 + 按 offset 写 + 收完比 size/sha 才 rename。
   我们只做了 `.part`，**缺 `.meta`** → 同名不同文件会续出永久 sha 不符的坏文件（P0）。
 - 心跳：Ping 1s + 10s 无 Pong 判死；我们**没有定时 Ping**（P0）。
@@ -99,7 +99,7 @@ P0（不换编码器就能拿）：
 HUD 是一条拼好的字符串、多窗口=多进程且**单例/上限代码里未找到**、
 主题跟随/尺寸记忆/实际大小三项**全部未找到**。
 
-对照 opsdesk 已经更好的地方（**回归时不要退化**）：
+对照 aerlyn 已经更好的地方（**回归时不要退化**）：
 - 工具条用官方 `Button` + `.tooltip()`
 - 单例 + ≤4 会话窗口
 - 主题三态跟随系统

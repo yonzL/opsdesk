@@ -1,5 +1,5 @@
 //! 本机偏好（全局状态）：设置窗口通过官方 `Settings` 组件直接读写这里，
-//! 每次改动都会落盘到 `opsdesk.json`。
+//! 每次改动都会落盘到 `aerlyn.json`。
 //!
 //! 为什么用 `Global`：`SettingField::dropdown(options, get, set)` 的取值/设值
 //! 闭包签名是 `Fn(&App) -> T` / `Fn(T, &mut App)`，只能访问 App 级状态。
@@ -115,10 +115,10 @@ mod tests {
 
     #[test]
     fn save_writes_through_to_config_file() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-prefs-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-prefs-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
-        let path = dir.join("opsdesk.json");
+        let path = dir.join("aerlyn.json");
 
         let mut p = Prefs::default();
         p.config_path = path.clone();

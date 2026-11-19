@@ -1,4 +1,4 @@
-//! `opsdesk/4-tcp`：rustls + TCP 上跑完整握手/协商。
+//! `aerlyn/4-tcp`：rustls + TCP 上跑完整握手/协商。
 //!
 //! QUIC 仍是默认传输；这里验证 TCP 降级线的分帧与 ALPN 不是纸面契约。
 
@@ -8,11 +8,11 @@ use std::thread;
 
 use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::tcp_conn::{TcpConnection, TcpProfile};
-use opsdesk_proto::{
-    bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
-    ServerConfig, Signer, Verifier, VideoConfig,
-};
 use opsdesk_service::{HostSession, ServiceConfig};
+use aerlyn_wire::{
+    bit_depth, chroma, AudioFmt, ClientConfig as HandshakeClientConfig, Codec, CodecCap,
+    CodecConfig, ServerConfig, Signer, Verifier, VideoConfig,
+};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -31,8 +31,7 @@ impl Verifier for FakeVerifier {
 fn service_cfg() -> ServiceConfig {
     ServiceConfig {
         handshake: ServerConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             host_fp: vec![9; 32],
             nonce: vec![1; 32],
             caps: 0x3,
@@ -58,8 +57,7 @@ fn service_cfg() -> ServiceConfig {
 fn client_cfg() -> ClientConfig {
     ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -71,8 +69,8 @@ fn client_cfg() -> ClientConfig {
             req_id: 1,
             display: 0,
             codec_pref: vec![Codec::H264.id()],
-            max_fps: 15,
-            max_kbps: TcpProfile::MAX_VIDEO_KBPS,
+            max_fps: 60,
+            max_kbps: 8_000,
             ..VideoConfig::default()
         },
     }
@@ -93,14 +91,14 @@ fn tls_pair() -> (
         .with_no_client_auth()
         .with_single_cert(vec![cert.clone()], key)
         .unwrap();
-    server.alpn_protocols = vec![b"opsdesk/4-tcp".to_vec()];
+    server.alpn_protocols = vec![b"aerlyn/4-tcp".to_vec()];
 
     let mut roots = rustls::RootCertStore::empty();
     roots.add(cert.clone()).unwrap();
     let mut client = rustls::ClientConfig::builder()
         .with_root_certificates(roots)
         .with_no_client_auth();
-    client.alpn_protocols = vec![b"opsdesk/4-tcp".to_vec()];
+    client.alpn_protocols = vec![b"aerlyn/4-tcp".to_vec()];
     (server, client, cert)
 }
 
@@ -119,6 +117,20 @@ fn tcp_tls_runs_full_handshake_and_negotiation() {
         let mut host = HostSession::accept(conn, &service_cfg(), &FakeVerifier).unwrap();
         assert_eq!(host.session.session_id, 42);
         assert_eq!(host.selected.codec, Codec::H264);
+        assert!(host.tcp);
+        assert_eq!(host.selected.max_fps, 15);
+        assert_eq!(host.selected.max_kbps, 4_000);
+        assert!(host
+            .send_video_datagram(1, 0, true, Codec::H264, &[0u8; 64])
+            .is_err());
+        assert!(host
+            .send_audio_fmt(&AudioFmt {
+                codec: 1,
+                rate: 48_000,
+                channels: 2,
+                frame_ms: 20,
+            })
+            .is_err());
         // 让客户端完成 connect 后的首帧读取，避免 drop 时 TLS 还没 flush。
         std::thread::sleep(std::time::Duration::from_millis(50));
         let _ = host.io.close();
@@ -146,8 +158,8 @@ fn tcp_tls_runs_full_handshake_and_negotiation() {
         .conn
         .alpn_protocol()
         .map(|p| p.to_vec());
-    assert_eq!(alpn.as_deref(), Some(b"opsdesk/4-tcp".as_ref()));
-    println!("CLIENT_HUD transport=TCP alpn=opsdesk/4-tcp max_fps=15 max_kbps=4000");
+    assert_eq!(alpn.as_deref(), Some(b"aerlyn/4-tcp".as_ref()));
+    println!("CLIENT_HUD transport=TCP alpn=aerlyn/4-tcp max_fps=15 max_kbps=4000");
     server_thread.join().unwrap();
 }
 

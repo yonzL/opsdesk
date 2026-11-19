@@ -141,9 +141,9 @@ format!(
 | 客户端 `SessionRequest.display_id` 恒为 0；`desired_fps`/`bitrate` 也是写死 20/4000 | `ldesk-transport/src/lib.rs:1527-1539` |
 | 能力位定义了 `MULTI_MONITOR`（bit3），但**没有任何实现使用它** | `ldesk-proto/src/lib.rs:29-30`；全仓无 `caps::MULTI_MONITOR` 的使用点 |
 | 需求侧是"要做的"（V7：切换当前屏；S4：单屏/所有屏），实现 **❌ 未找到** | `docs/02-requirements.md:187`、`docs/25-decisions.md:29`、`docs/26-session-ui-baseline.md:12/26` |
-| 对比：**opsdesk 反而已经有** `EnumDisplayMonitors` + 包围盒/单屏选择（见第四节） | `crates/opsdesk-ui/src/infra/screen.rs:14-41`、`:144-198` |
+| 对比：**aerlyn 反而已经有** `EnumDisplayMonitors` + 包围盒/单屏选择（见第四节） | `crates/opsdesk-ui/src/infra/screen.rs:14-41`、`:144-198` |
 
-> 结论：这一项 LDesk 是**需求有、代码没有**。给 opsdesk 的建议恰恰相反——把已有的选择器接进新的"推流会话"里，而不是照抄 LDesk。
+> 结论：这一项 LDesk 是**需求有、代码没有**。给 aerlyn 的建议恰恰相反——把已有的选择器接进新的"推流会话"里，而不是照抄 LDesk。
 
 ### 2.7 问题 7：有没有"首帧必须 IDR"这类坑的注释？
 
@@ -539,39 +539,39 @@ Some(Ctl::Pong(p)) => {
 
 ---
 
-## 四、与 opsdesk 现状差异
+## 四、与 aerlyn 现状差异
 
-opsdesk 现状（读码确认）：**GDI `BitBlt`+`CAPTUREBLT` → JPEG q70 → 一次请求/一次响应（拉模型）→ 落 `.jpg` 临时文件 → `img(path)` 渲染**。
+aerlyn 现状（读码确认）：**GDI `BitBlt`+`CAPTUREBLT` → JPEG q70 → 一次请求/一次响应（拉模型）→ 落 `.jpg` 临时文件 → `img(path)` 渲染**。
 
-| 维度 | LDesk | opsdesk 现状 | 证据 |
+| 维度 | LDesk | aerlyn 现状 | 证据 |
 |---|---|---|---|
-| 采集 | DXGI Desktop Duplication 主 + GDI 兜底；静屏 500ms 保活 | 只有 GDI `BitBlt`；`CAPTUREBLT` 抓分层窗口；**每帧新建/释放 DC+Bitmap**（`CreateCompatibleBitmap` + `GetDIBits`，多一次全量拷贝） | LDesk `capture/dxgi.rs`、`capture/pipeline.rs:139-163`；opsdesk `infra/screen.rs:62-131` |
-| DPI | 启动即 `PMv2` | ❌ 没有 `SetProcessDpiAwarenessContext`（全仓未找到） | LDesk `capture/gdi.rs:16-21`；opsdesk `infra/screen.rs` 无相关调用 |
-| 编码 | MF H.264 硬编优先，4 Mbps，GOP 20，NV12，SPS/PPS 随关键帧 | JPEG q70（`Request::Frame`），另有一条 q85 截图路径 | LDesk `encode/mf.rs`；opsdesk `infra/agent.rs:381-395`、`:357-363` |
-| 传输模型 | 服务端**推**：单向 QUIC 流 20fps，`VideoMsg` 信封 + `seq/keyframe` + `ForceIdr` | 客户端**拉**：`Request::Frame{monitor}` → 响应裸帧；250ms 一轮 ≈ 4 fps | LDesk `ldesk-transport/src/lib.rs:696-778`；opsdesk `infra/client.rs:222-234`、`window/session/mod.rs:408-432` |
-| 分片/上限 | 整帧一条消息，上限 16 MiB | `write_frame_pixels` 裸帧（宽/高 + payload），无 `seq`、无关键帧概念 | LDesk `ldesk-proto/src/lib.rs:46`；opsdesk `infra/wire.rs`（`write_frame_pixels`/`read_frame_pixels`） |
-| 丢帧/背压 | 采集侧队列深 2，满即丢；UI 16ms 只取最新 | 无队列：同步请求/响应，慢就整条链路慢；`refresh_frame` 阻塞在 UI 定时器里 | LDesk `capture/pipeline.rs:29-32/238-243`、`session_window.rs:437-462`；opsdesk `window/session/mod.rs:434-460` |
-| 渲染 | `img(Arc<RenderImage>)`，BGRA 直通，**不 swizzle** | `img(path)` 读**磁盘 JPEG**，靠"文件名带 `jpg.len()`"强制重解码 | LDesk `session_window.rs:140-148/217-227/315-318`；opsdesk `window/session/mod.rs:447-453/707-719` |
-| 通道顺序 | BGRA（`nv12_to_bgra` 输出直接用） | 走 JPEG，解码器内部 RGB，**不涉及 swizzle**，但也就没有"零拷贝"可能 | LDesk `session_window.rs:315-318`；opsdesk `infra/screen.rs:204-226` |
-| HUD 项 | 采集后端 / 编解码 / 帧率 / 码率 / RTT | 分辨率 / 帧率 / 码率(MB/s) / RTT / 服务端判定角色；**无采集后端、无编解码器** | LDesk `session_window.rs:176-179`；opsdesk `window/session/mod.rs:605-669` |
-| 帧率算法 | 1 秒窗口计数（被控端）/ 1 秒窗口（客户端 UI） | `1.0 / dt`，dt = 单帧抓取耗时 → 是"帧间隔倒数"，抖动大且不代表真实帧率 | LDesk `session_window.rs:162-171`；opsdesk `window/session/mod.rs:442-457` |
-| 码率单位 | Mbps（`bytes_sent × 8 / secs / 1e6`） | MB/s（`jpg.len()/1MiB / dt`）——**量纲不同，别直接对比数字** | LDesk `session_window.rs:177-178`；opsdesk `window/session/mod.rs:643/458` |
-| RTT | 1 Hz Ping/Pong，取 seq 匹配样本，p50 落报告 | 握手 `rtt()` + 一次 Ping，只取一次值 | LDesk `transport/lib.rs:1776-1813`；opsdesk `window/session/mod.rs:177/214` |
-| 多显示器 | ❌ 未实现（硬编码 1920×1080 单屏） | ✅ 已有 `EnumDisplayMonitors` + 包围盒/单屏 `region_for` | LDesk `transport/lib.rs:859-869`；opsdesk `infra/screen.rs:14-41/144-198` |
-| 首帧 IDR | 会话建立即 `request_keyframe()`，静屏也兑现；SPS/PPS 随关键帧前置 | 无此概念（JPEG 每帧自包含，天然无 IDR 问题） | LDesk `transport/lib.rs:587-594`、`capture/pipeline.rs:192-198`；opsdesk 无 |
+| 采集 | DXGI Desktop Duplication 主 + GDI 兜底；静屏 500ms 保活 | 只有 GDI `BitBlt`；`CAPTUREBLT` 抓分层窗口；**每帧新建/释放 DC+Bitmap**（`CreateCompatibleBitmap` + `GetDIBits`，多一次全量拷贝） | LDesk `capture/dxgi.rs`、`capture/pipeline.rs:139-163`；aerlyn `infra/screen.rs:62-131` |
+| DPI | 启动即 `PMv2` | ❌ 没有 `SetProcessDpiAwarenessContext`（全仓未找到） | LDesk `capture/gdi.rs:16-21`；aerlyn `infra/screen.rs` 无相关调用 |
+| 编码 | MF H.264 硬编优先，4 Mbps，GOP 20，NV12，SPS/PPS 随关键帧 | JPEG q70（`Request::Frame`），另有一条 q85 截图路径 | LDesk `encode/mf.rs`；aerlyn `infra/agent.rs:381-395`、`:357-363` |
+| 传输模型 | 服务端**推**：单向 QUIC 流 20fps，`VideoMsg` 信封 + `seq/keyframe` + `ForceIdr` | 客户端**拉**：`Request::Frame{monitor}` → 响应裸帧；250ms 一轮 ≈ 4 fps | LDesk `ldesk-transport/src/lib.rs:696-778`；aerlyn `infra/client.rs:222-234`、`window/session/mod.rs:408-432` |
+| 分片/上限 | 整帧一条消息，上限 16 MiB | `write_frame_pixels` 裸帧（宽/高 + payload），无 `seq`、无关键帧概念 | LDesk `ldesk-proto/src/lib.rs:46`；aerlyn `infra/wire.rs`（`write_frame_pixels`/`read_frame_pixels`） |
+| 丢帧/背压 | 采集侧队列深 2，满即丢；UI 16ms 只取最新 | 无队列：同步请求/响应，慢就整条链路慢；`refresh_frame` 阻塞在 UI 定时器里 | LDesk `capture/pipeline.rs:29-32/238-243`、`session_window.rs:437-462`；aerlyn `window/session/mod.rs:434-460` |
+| 渲染 | `img(Arc<RenderImage>)`，BGRA 直通，**不 swizzle** | `img(path)` 读**磁盘 JPEG**，靠"文件名带 `jpg.len()`"强制重解码 | LDesk `session_window.rs:140-148/217-227/315-318`；aerlyn `window/session/mod.rs:447-453/707-719` |
+| 通道顺序 | BGRA（`nv12_to_bgra` 输出直接用） | 走 JPEG，解码器内部 RGB，**不涉及 swizzle**，但也就没有"零拷贝"可能 | LDesk `session_window.rs:315-318`；aerlyn `infra/screen.rs:204-226` |
+| HUD 项 | 采集后端 / 编解码 / 帧率 / 码率 / RTT | 分辨率 / 帧率 / 码率(MB/s) / RTT / 服务端判定角色；**无采集后端、无编解码器** | LDesk `session_window.rs:176-179`；aerlyn `window/session/mod.rs:605-669` |
+| 帧率算法 | 1 秒窗口计数（被控端）/ 1 秒窗口（客户端 UI） | `1.0 / dt`，dt = 单帧抓取耗时 → 是"帧间隔倒数"，抖动大且不代表真实帧率 | LDesk `session_window.rs:162-171`；aerlyn `window/session/mod.rs:442-457` |
+| 码率单位 | Mbps（`bytes_sent × 8 / secs / 1e6`） | MB/s（`jpg.len()/1MiB / dt`）——**量纲不同，别直接对比数字** | LDesk `session_window.rs:177-178`；aerlyn `window/session/mod.rs:643/458` |
+| RTT | 1 Hz Ping/Pong，取 seq 匹配样本，p50 落报告 | 握手 `rtt()` + 一次 Ping，只取一次值 | LDesk `transport/lib.rs:1776-1813`；aerlyn `window/session/mod.rs:177/214` |
+| 多显示器 | ❌ 未实现（硬编码 1920×1080 单屏） | ✅ 已有 `EnumDisplayMonitors` + 包围盒/单屏 `region_for` | LDesk `transport/lib.rs:859-869`；aerlyn `infra/screen.rs:14-41/144-198` |
+| 首帧 IDR | 会话建立即 `request_keyframe()`，静屏也兑现；SPS/PPS 随关键帧前置 | 无此概念（JPEG 每帧自包含，天然无 IDR 问题） | LDesk `transport/lib.rs:587-594`、`capture/pipeline.rs:192-198`；aerlyn 无 |
 
-> 顺带一处 opsdesk 文档与代码不一致：`infra/screen.rs:7-8` 注释写"已知限制：只抓主屏"，但 `capture_selected` 已支持 0=所有屏 / n=指定屏（`screen.rs:188-198`）。改这轮的时候顺手把注释改对。
+> 顺带一处 aerlyn 文档与代码不一致：`infra/screen.rs:7-8` 注释写"已知限制：只抓主屏"，但 `capture_selected` 已支持 0=所有屏 / n=指定屏（`screen.rs:188-198`）。改这轮的时候顺手把注释改对。
 
 ---
 
-## 五、给 opsdesk 的改造建议（按性价比排序）
+## 五、给 aerlyn 的改造建议（按性价比排序）
 
 ### P0：不换编码器就能拿到的确定性收益
 
 1. **把 250ms 拉模型改成 16ms UI 轮询 + "只取最新"。**
    现状 `refresh_frame()` 在 UI 定时器里同步阻塞（`window/session/mod.rs:434-460`），一次网络往返就卡住整帧 UI。改成"一个后台线程/任务持续取帧 → `std::sync::mpsc` 通道 → UI 每 16ms `try_recv` 排空只留最后一帧 + `cx.notify()`"（照 `session_window.rs:437-462`）。**收益：UI 不再被网络抖动拖住，帧率上限从 4fps 抬到"网络能到多少就是多少"。成本：一处。**
 2. **`img(path)` → `img(Arc<RenderImage>)`，去掉磁盘中转。**
-   现在每帧 `std::fs::write` + `rename`（`window/session/mod.rs:447-453`）既写盘又靠 `jpg.len()` 当版本号（**两帧同大小就命中缓存、画面不动**）。改成 `image::load_from_memory(&jpg)` → `ImageBuffer` → `RenderImage::new([Frame::new(buf)])` 直接喂 `img()`。**收益：去掉每帧两次磁盘 IO + 修掉"同大小帧不刷新"的 bug。** 注意 `RenderImage` 是 **BGRA 语义**（`gpui-pre-0.3.12/src/assets.rs:42`）：如果走 `image` 解码拿到的是 RGBA，**必须且只能在这里 swizzle 一次**——这是 opsdesk 独有的一步，LDesk 因为是 NV12→BGRA 所以不需要。
+   现在每帧 `std::fs::write` + `rename`（`window/session/mod.rs:447-453`）既写盘又靠 `jpg.len()` 当版本号（**两帧同大小就命中缓存、画面不动**）。改成 `image::load_from_memory(&jpg)` → `ImageBuffer` → `RenderImage::new([Frame::new(buf)])` 直接喂 `img()`。**收益：去掉每帧两次磁盘 IO + 修掉"同大小帧不刷新"的 bug。** 注意 `RenderImage` 是 **BGRA 语义**（`gpui-pre-0.3.12/src/assets.rs:42`）：如果走 `image` 解码拿到的是 RGBA，**必须且只能在这里 swizzle 一次**——这是 aerlyn 独有的一步，LDesk 因为是 NV12→BGRA 所以不需要。
 3. **HUD 补两项"采集后端 / 编解码器"，并把帧率改成窗口计数。**
    在 `Response`/`frame` 协议里各加一个字段（或复用一帧元数据头）：`backend: "GDI"`（后续 `DXGI(...)`）、`codec: "JPEG-q70"`/`"H264"`；帧率改成 `frames_since / 1s` 而不是 `1.0/dt`；码率改 Mbps 并标注单位。**收益：HUD 不再"猜"，且与 LDesk 的口径一致，后续换成 H.264 时 HUD 一行不用改。成本：低。**
 
@@ -581,7 +581,7 @@ opsdesk 现状（读码确认）：**GDI `BitBlt`+`CAPTUREBLT` → JPEG q70 → 
    现在每帧 `CreateCompatibleDC`/`CreateCompatibleBitmap`/`GetDIBits`/`Delete*`（`screen.rs:62-131`），每帧额外一次全量拷贝 + 上下翻转风险。照 `capture/gdi.rs:46-123`：`GetDC(NULL)` 一次、`CreateDIBSection`（`biHeight = -h`，top-down，像素直接是 BGRA）一次、之后每帧只 `BitBlt` + `GdiFlush()`。**收益：LDesk 实测 GDI 采集 26.8ms/帧 → 复用后是"上 DXGI 的主要理由"，这一步至少砍掉 DC/位图创建开销。另加 DPI 感知，否则 150% 缩放下抓到的是 1707×1067 的虚拟化画面（`docs/09-m2-pipeline-report.md:54`）。成本：中低，纯替换 `capture_region` 的 Windows 实现。**
 5. **加 DXGI 采集后端（可开关，失败回退现有 GDI）。**
    直接把 `capture/dxgi.rs` 整体搬过来：`DuplicateOutput1(B8G8R8A8_UNORM)` → 失败 `DuplicateOutput`；`WAIT_TIMEOUT`/`LastPresentTime==0`/`AccumulatedFrames==0` 都当"无变化"；`ACCESS_LOST` → 重建；**先 `Unmap` 再 `ReleaseFrame`**；`RowPitch` 逐行拷。**必须同时补两条 LDesk 没做好的事**：① 分辨率变化后**重建编码/下游缓冲**（LDesk 的 `pipeline` 在这里有 stale `w/h` 隐患，见 2.2 表最后一行）；② 静屏 500ms 用缓存帧保活（`pipeline.rs:192-215`），否则"静屏没帧"会让新接入的客户端一直黑屏。**收益：采集 26.8ms → 个位数 ms，20fps 才有余量。成本：高（新文件 ~270 行 + 一份真机验证）。**
-6. **多显示器切换接进推流会话（opsdesk 已经领先，别丢）。**
+6. **多显示器切换接进推流会话（aerlyn 已经领先，别丢）。**
    `region_for` / `EnumDisplayMonitors` 已有（`screen.rs:14-41/144-198`），只需把 `monitor_selector()`（`window/session/mod.rs:400-406`）在**会话建立时**传给 agent，并在切换时重建采集器 + 重置帧尺寸。**顺带把 `screen.rs:7-8` 那条过期注释改对。**
 
 ### P2：换掉 JPEG 这条链路（收益最大、代价也最大）
@@ -593,7 +593,7 @@ opsdesk 现状（读码确认）：**GDI `BitBlt`+`CAPTUREBLT` → JPEG q70 → 
    ④ 客户端 `decode/mf.rs` + `nv12_to_bgra` → `RenderImage`。
    **必须一并抄的三条坑**：**首帧必须 IDR**（会话建立即 `request_keyframe()`，别等 2 秒后的 ForceIdr）；**SPS/PPS 前置到每个关键帧**（否则码流不能独立解码）；**静屏也兑现关键帧请求**（LDesk 实测不这么做会 4.3 秒恢复）。**收益：1080p 从 JPEG 的 ~200–500 KB/帧降到十几 KB/帧，20fps 才真正可行。成本：最高，建议单独立项。**
 8. **`RenderImage` 复用纪律（若走 P2，这条会立刻变成硬约束）。**
-   LDesk 产品代码每帧新建 `RenderImage`（`session_window.rs:144`），而其 M0 实测结论是"新建 → 新 `ImageId` → atlas 永久留 8.3MB tile → 1.5GB/s、13 秒 22GB"（`docs/03-m0-report.md:81-90`、`docs/02-requirements.md:183`）。opsdesk 现在每帧 `img(path)` 由 gpui 自己管缓存，反而躲过了这个雷。**改 `RenderImage` 之前先把"固定 2–3 张图环形复用 + `drop_image`"一起设计，并加一条 10 分钟 RSS 压测断言。**
+   LDesk 产品代码每帧新建 `RenderImage`（`session_window.rs:144`），而其 M0 实测结论是"新建 → 新 `ImageId` → atlas 永久留 8.3MB tile → 1.5GB/s、13 秒 22GB"（`docs/03-m0-report.md:81-90`、`docs/02-requirements.md:183`）。aerlyn 现在每帧 `img(path)` 由 gpui 自己管缓存，反而躲过了这个雷。**改 `RenderImage` 之前先把"固定 2–3 张图环形复用 + `drop_image`"一起设计，并加一条 10 分钟 RSS 压测断言。**
 9. **别抄的地方**：LDesk 的多显示器（未实现）、TCP 兜底的 `ForceIdr`（只计数不生效，`tcp.rs:212-214`）、`VideoConfig` 里硬编码的 `1920x1080`（`transport/lib.rs:656-663`，与真实分辨率不符，HUD 分辨率不可信）。
 
 ---
@@ -605,4 +605,4 @@ opsdesk 现状（读码确认）：**GDI `BitBlt`+`CAPTUREBLT` → JPEG q70 → 
 - 标注 `🟡 需真机验证` 的两条：DXGI 分辨率变化后 pipeline 的 stale `w/h`；每帧新建 `RenderImage` 的长跑内存。
 - `❌ 未找到`：多显示器切换实现、应用层帧分片、动态分辨率/码率自适应、服务端对 `QualitySet` 的处理。
 - LDesk 不是 git 仓库（`git status` 报 not a repository），因此"只读"以"未执行任何写操作"为准。
-- 第四节的 opsdesk 行号取自本轮取证时刻；`crates/opsdesk-ui/src/window/session/mod.rs` 正被其他人改动，引用前请以函数名（`refresh_frame` / `start_streaming` / `monitor_selector`）定位。
+- 第四节的 aerlyn 行号取自本轮取证时刻；`crates/opsdesk-ui/src/window/session/mod.rs` 正被其他人改动，引用前请以函数名（`refresh_frame` / `start_streaming` / `monitor_selector`）定位。

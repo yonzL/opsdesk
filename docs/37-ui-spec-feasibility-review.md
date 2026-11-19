@@ -43,7 +43,7 @@
 | UI-23 单例 ≤4 | A | 已在 |
 | UI-24 断线态 + 重连 | **D** | 需 `Ping`（也可先用 read timeout 兜底） |
 | UI-25 `rgb(0x` 归零 / TitleBar 无 `.bg()` | A | 1 处 `rgb(0x`，3 处 `.bg()` |
-| UI-26 设置三项真生效 | A | `opsdesk.json` 读写已有 |
+| UI-26 设置三项真生效 | A | `aerlyn.json` 读写已有 |
 | UI-27 审计真实时间戳 | A | 本地 `chrono`/`SystemTime` 格式化即可（当前是拼死的当天零点） |
 | UI-28 窗口尺寸+位置记忆 | A | `Bounds::new(origin, size)`（`geometry.rs:785`）+ `WindowBounds::Windowed(Bounds)`（`platform.rs:2759`） |
 | UI-29 官方 `StatusBar` | A | `status_bar.rs:32,41,51,57` |
@@ -210,7 +210,7 @@ image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
 | `WindowOptions` 只有 `is_minimizable`，**没有 `is_maximizable`** | `gpui-pre/platform.rs:2660` |
 
 **结论**：保留系统三键。想删"最大化"只能不用 `TitleBar` 自绘，而 LDesk 实测自绘会与系统三键**重复绘制、右端被挤爆**
-（`docs/research/landesk-ui.md` 附录 A 第 11 条）。规范据此写成 `左：计算机名·opsDesk / 右：[设置] + 三键`。
+（`docs/research/landesk-ui.md` 附录 A 第 11 条）。规范据此写成 `左：计算机名·Aerlyn / 右：[设置] + 三键`。
 
 ### 8.2 两栏传输：**协议里没有下载**（新增 P-10）
 

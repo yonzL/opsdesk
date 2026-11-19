@@ -1,13 +1,13 @@
 # LDesk 键鼠输入链路考古报告（只读）
 
 - 目标仓库：`D:\dev_ai\LDesk`（Rust + gpui-kit 0.9.1 的远程桌面实现）
-- 对照仓库：`D:\dev_ai\opsdesk`（本报告写作时 opsdesk 侧正在被并行修改，见 §四 快照时间）
+- 对照仓库：`D:\dev_ai\aerlyn`（本报告写作时 aerlyn 侧正在被并行修改，见 §四 快照时间）
 - 方法：只读取，未编译、未修改 LDesk 任何文件；行号均按 `read` 工具（1-based）核对
 - 快照时间：2026-11-15 12:53–12:56（+08:00）
   - LDesk 侧文件：`crates/ldesk-ui/src/input_hook.rs`(166 行)、`session_window.rs`(580 行)、
     `crates/ldesk-host/src/inject/win.rs`(445 行)、`crates/ldesk-transport/src/lib.rs`(1912 行)、
     `crates/ldesk-proto/src/lib.rs`(792 行)、`apps/ldesk-service/src/main.rs`(405 行)
-  - opsdesk 侧文件：`crates/opsdesk-ui/src/infra/input_hook.rs`（mtime 12:52:49）、
+  - aerlyn 侧文件：`crates/opsdesk-ui/src/infra/input_hook.rs`（mtime 12:52:49）、
     `crates/opsdesk-ui/src/window/session/mod.rs`（mtime 12:54:28，**写作期间仍在变**）
 
 ---
@@ -70,7 +70,7 @@
 > 这与 `docs/12-m3-progress.md:314-322`（当时 agent 侧确实收到 `inject pointer 1913,1201`）矛盾，
 > 判定为后续把 `session_window` 重构成"每 16ms 取最新帧"（`session_window.rs:437-461`）时**丢掉了这次调用**。
 
-### Q3 前台判定怎么做？有没有 `OPSDESK_HOOK_FORCE` 等价物？
+### Q3 前台判定怎么做？有没有 `AERLYN_HOOK_FORCE` 等价物？
 
 | # | 问题 | 结论 | 证据 |
 |---|---|---|---|
@@ -78,14 +78,14 @@
 | 3.2 | pid 何时取 | `install()` 里取一次，存进 `State.pid`，之后不再刷新 | `input_hook.rs:128-130` |
 | 3.3 | 前台为空时 | `hwnd.0.is_null()` → 丢弃（`mouse`）；键盘侧 `fg.0.is_null()` 时 pid 保持 0，自然不等于本进程 → 丢弃 | `input_hook.rs:61-63`、`111-116` |
 | 3.4 | 是否吞掉本机输入 | 不吞：无论是否命中都 `CallNextHookEx`，返回值不拦截 → 本机照常操作 | `input_hook.rs:104,123` |
-| 3.5 | `OPSDESK_HOOK_FORCE` 等价物 | **未找到**。LDesk 全仓环境变量仅 6 个：`CE_FORCE_SOFTWARE / COMPUTERNAME / LDESK_COLLAPSE_DEMO / LDESK_EDIT_DEMO / LDESK_MENU_DEMO / LDESK_NO_DESKTOP_SWITCH / PROBE_MODE`，无钩子强制开关 | grep `env::var("...")` 全量枚举；`LDESK_NO_DESKTOP_SWITCH` 见 `inject/win.rs:262`（用途完全不同：关掉"切桌面重试"） |
+| 3.5 | `AERLYN_HOOK_FORCE` 等价物 | **未找到**。LDesk 全仓环境变量仅 6 个：`CE_FORCE_SOFTWARE / COMPUTERNAME / LDESK_COLLAPSE_DEMO / LDESK_EDIT_DEMO / LDESK_MENU_DEMO / LDESK_NO_DESKTOP_SWITCH / PROBE_MODE`，无钩子强制开关 | grep `env::var("...")` 全量枚举；`LDESK_NO_DESKTOP_SWITCH` 见 `inject/win.rs:262`（用途完全不同：关掉"切桌面重试"） |
 | 3.6 | 最接近的验收开关（另一侧） | 客户端验收靠 CLI 旁路：`--click x,y` / `--pointer` / `--run` 直接写 `PointerEvent/KeyEvent`，绕开 UI | `apps/ldesk-client/src/main.rs:333`（`send_click`）；`transport/lib.rs:1593-1654`（发送实现） |
 
 ### Q4 低层钩子回调里允许做什么？超时注释？通道有界吗？
 
 | # | 问题 | 结论 | 证据 |
 |---|---|---|---|
-| 4.1 | 超时相关注释 | **未找到**。LDesk 的 `input_hook.rs` 没有 LowLevelHooksTimeout/300ms 之类的说明（这是 opsdesk 自己模块注释里的断言） | grep `timeout/超时/300ms` 于 `crates/ldesk-ui/src/input_hook.rs`：0 命中 |
+| 4.1 | 超时相关注释 | **未找到**。LDesk 的 `input_hook.rs` 没有 LowLevelHooksTimeout/300ms 之类的说明（这是 aerlyn 自己模块注释里的断言） | grep `timeout/超时/300ms` 于 `crates/ldesk-ui/src/input_hook.rs`：0 命中 |
 | 4.2 | 回调实际做了什么 | 只做：`STATE.get()`、`lparam` 强制转型读结构体、`GetForegroundWindow`、`GetWindowThreadProcessId`、`GetWindowRect`、`tx.send`。**无日志、无 `env::var`、无文件/网络 IO、无锁** | `input_hook.rs:82-103`、`108-122` |
 | 4.3 | 通道类型 | `std::sync::mpsc::channel()` → **无界**（`Sender`，`send` 不阻塞） | `session_window.rs:255`；`input_hook.rs:10`（`use std::sync::mpsc::Sender`） |
 | 4.4 | 下游通道 | 无界 tokio 通道：`tokio::sync::mpsc::unbounded_channel::<UiInput>()` | `session_window.rs:252` |
@@ -611,46 +611,46 @@ impl ldesk_transport::InputSink for WinInputSink {
 
 ---
 
-## 四、与 opsdesk 现状的差异表
+## 四、与 aerlyn 现状的差异表
 
-> **快照声明**：opsdesk 侧 `window/session/mod.rs` 在我写作期间被并行修改了两次
+> **快照声明**：aerlyn 侧 `window/session/mod.rs` 在我写作期间被并行修改了两次
 > （12:54:28 → 12:55:15，`hook_layout/FrameLayout` 那版被改掉，换成直接的 `set_remote_size` 调用）。
-> 下表 opsdesk 行号取自 **12:56 快照**，并且每行都附**符号锚点**（`fn` 名 / 标识符），
+> 下表 aerlyn 行号取自 **12:56 快照**，并且每行都附**符号锚点**（`fn` 名 / 标识符），
 > 行号漂移时请用锚点搜索，不要盲信数字。LDesk 侧行号不受影响（我未改动、也无人并行改）。
 
-| 维度 | LDesk（证据） | opsdesk 现状（证据） | 差异判定 |
+| 维度 | LDesk（证据） | aerlyn 现状（证据） | 差异判定 |
 |---|---|---|---|
 | 采集方式 | `WH_MOUSE_LL`/`WH_KEYBOARD_LL`，专线程消息循环，`hMod=NULL, thread=0`（`input_hook.rs:134-135,148-153`） | 同结构（锚点 `pub fn install`，`infra/input_hook.rs:171-197`） | ✅ 已对齐 |
-| 模块门控 | `#[cfg(feature="ui")]` 才编译（`ldesk-ui/src/lib.rs:22-25`） | 无 feature 门控，常态编译 | ➖ 无需对齐（opsdesk 是单一 UI 应用） |
-| 前台判定 | pid 比对（`input_hook.rs:60-68,111-116`） | pid 比对 **+ `OPSDESK_HOOK_FORCE` 跳过**（锚点 `static FORCE`，`infra/input_hook.rs:52-53,83,138,154-157`） | ⭐ opsdesk 超出 LDesk（LDesk 无等价开关，见 Q3.5） |
+| 模块门控 | `#[cfg(feature="ui")]` 才编译（`ldesk-ui/src/lib.rs:22-25`） | 无 feature 门控，常态编译 | ➖ 无需对齐（aerlyn 是单一 UI 应用） |
+| 前台判定 | pid 比对（`input_hook.rs:60-68,111-116`） | pid 比对 **+ `AERLYN_HOOK_FORCE` 跳过**（锚点 `static FORCE`，`infra/input_hook.rs:52-53,83,138,154-157`） | ⭐ aerlyn 超出 LDesk（LDesk 无等价开关，见 Q3.5） |
 | FORCE 下的坐标 | — | FORCE 只是跳过 pid 检查，后面仍用 **`GetForegroundWindow()` 的 rect**（`infra/input_hook.rs:77-94`） | ⚠️ **缺陷**（12:56 快照仍成立）：前台不是本窗口时取的是别人的矩形 → FORCE 验收数据不可信 |
 | 坐标口径（钩子路径） | `GetWindowRect` 整窗等比，不扣 HUD、不看 letterbox（`input_hook.rs:70,76-77`） | 同口径（锚点 `unsafe fn map_point`，`infra/input_hook.rs:86-94`），注释自认"想更准换 GetClientRect+扣 HUD"（`input_hook.rs:15-17`） | ⚠️ 同源同缺陷 |
 | 坐标口径（gpui 路径） | `to_remote()` 有 letterbox+HUD，但**死代码**（`session_window.rs:71-96`，无调用） | `map_to_remote()` **在用**：等比+居中+扣 letterbox，且带画面区 rect 原点（锚点 `fn map_to_remote`，`session/mod.rs:360-396`） | ❗ **同一窗口两套口径**：hook 走整窗等比 vs gpui 走 rect+letterbox，同一像素会得到两个远端坐标 |
-| 远端尺寸注入 | `set_remote_size()`（`input_hook.rs:46`）**全仓无调用点** → `map_point` 恒 `None`（`input_hook.rs:57-59`） | **已接线**：`refresh_frame()` 里 `crate::infra::input_hook::set_remote_size(w, h)`（锚点 `set_remote_size(`，`session/mod.rs:453`），紧跟 `frame_size` 赋值（`451`） | ⭐ opsdesk 优于 LDesk（12:54 那版曾同样断链，已修） |
+| 远端尺寸注入 | `set_remote_size()`（`input_hook.rs:46`）**全仓无调用点** → `map_point` 恒 `None`（`input_hook.rs:57-59`） | **已接线**：`refresh_frame()` 里 `crate::infra::input_hook::set_remote_size(w, h)`（锚点 `set_remote_size(`，`session/mod.rs:453`），紧跟 `frame_size` 赋值（`451`） | ⭐ aerlyn 优于 LDesk（12:54 那版曾同样断链，已修） |
 | 通道 | 无界 `std::sync::mpsc::channel` + 无界 tokio 通道（`session_window.rs:252,255`） | 同：无界 `std::sync::mpsc::channel`（锚点 `let (tx, rx) = std::sync::mpsc::channel()`，`session/mod.rs:324`） | ✅ 一致（但见 §五 P1：需要合并策略） |
-| 发送路径 | 复用会话连接：`input_channel` 进 `connect()` 的 `select!`（`session_window.rs:252,364`；`transport/lib.rs:1757-1774`） | **独立第二条 socket**：`WireClient::connect` 新连接 + `Arc<Mutex<Option<WireClient>>>`（锚点 `fn ensure_input_conn`，`session/mod.rs:296-320` 建连、`329-358` drain），注释称共用 socket 会串帧 | 🔀 架构不同（opsdesk 更解耦，但多一条连接/多一份鉴权开销） |
-| 键盘字段 | vk + `scancode:0` + `unicode:0` + `modifiers:0`（`session_window.rs:272`；`transport/lib.rs:1770`） | 协议更窄：`InputEvent::Key { vk: u16, down }`（`infra/wire.rs:59`），连 scancode/unicode/modifiers 字段都没有 | ⚠️ opsdesk 更弱，中文/IME 无路径 |
-| 键盘 down 判定 | `down = (wparam == WM_KEYDOWN)`（`input_hook.rs:118`） | `let down = w == WM_KEYDOWN || w == WM_KEYUP;` 然后 send 用 `down: w == WM_KEYDOWN`（`infra/input_hook.rs:141,144`）—— 多一个恒真/误导的死变量 | ⚠️ opsdesk 有小瑕疵（不影响行为，但易被误改） |
-| 滚轮/中键 | 两者都未采集（`input_hook.rs:24-29,87-101`） | opsdesk 协议**已有** `Wheel { delta, x, y }`（`infra/wire.rs:57`），但 hook 不产生 → 未接线 | ⚠️ opsdesk 有协议位、无采集 |
+| 发送路径 | 复用会话连接：`input_channel` 进 `connect()` 的 `select!`（`session_window.rs:252,364`；`transport/lib.rs:1757-1774`） | **独立第二条 socket**：`WireClient::connect` 新连接 + `Arc<Mutex<Option<WireClient>>>`（锚点 `fn ensure_input_conn`，`session/mod.rs:296-320` 建连、`329-358` drain），注释称共用 socket 会串帧 | 🔀 架构不同（aerlyn 更解耦，但多一条连接/多一份鉴权开销） |
+| 键盘字段 | vk + `scancode:0` + `unicode:0` + `modifiers:0`（`session_window.rs:272`；`transport/lib.rs:1770`） | 协议更窄：`InputEvent::Key { vk: u16, down }`（`infra/wire.rs:59`），连 scancode/unicode/modifiers 字段都没有 | ⚠️ aerlyn 更弱，中文/IME 无路径 |
+| 键盘 down 判定 | `down = (wparam == WM_KEYDOWN)`（`input_hook.rs:118`） | `let down = w == WM_KEYDOWN || w == WM_KEYUP;` 然后 send 用 `down: w == WM_KEYDOWN`（`infra/input_hook.rs:141,144`）—— 多一个恒真/误导的死变量 | ⚠️ aerlyn 有小瑕疵（不影响行为，但易被误改） |
+| 滚轮/中键 | 两者都未采集（`input_hook.rs:24-29,87-101`） | aerlyn 协议**已有** `Wheel { delta, x, y }`（`infra/wire.rs:57`），但 hook 不产生 → 未接线 | ⚠️ aerlyn 有协议位、无采集 |
 | 按键编号 | `1=左 2=右`（`input_hook.rs:95`） | hook 侧 `button-1` 转成 `0=左 1=右`（锚点 `button.saturating_sub(1)`，`session/mod.rs:340-341`） | ✅ 适配正确，但两套编号并存易错，建议在协议注释里钉死 |
 | 注入侧归一化 | `SM_CXVIRTUALSCREEN` + `MOUSEEVENTF_VIRTUALDESK`（`inject/win.rs:84-93,237-247`） | `SM_CXSCREEN`（主屏）且**没有 `MOUSEEVENTF_VIRTUALDESK`**，除数用 `w-1`（`infra/input.rs:20-33`） | ❗ **多屏必偏**：第二屏起坐标会被压回主屏范围 |
 | 注入失败处理 | `sent==0` → `legacy_inject`（`mouse_event`/`keybd_event`）→ 仍失败才报错；每次注入打全维诊断日志（`inject/win.rs:162-181`） | **有** `sent==0` 判断并返回 `Err("SendInput 返回 0（桌面会话不可用？）")`（锚点 `pub fn inject`，`infra/input.rs:99-102`）；但**无 legacy 兜底、无桌面切换、无诊断日志**（`infra/input.rs:70-104` 全文） | ⚠️ 半覆盖：错误能上去，排障信息与兜底缺失（按 3.12/3.13 补） |
 | 队列 | 有界 `sync_channel(64)` + `try_send`（`inject/win.rs:33-48`；`main.rs:300`） | **无排队层**：`inject(ev)` 是同步函数，直接在调用线程 `SendInput`（`infra/input.rs:70-104`，全文 174 行无 channel/线程） | ⚠️ 建议照搬有界队列 + 专用注入线程（否则调用方被 `SendInput` 阻塞） |
-| Ctrl+Alt+Del(SAS) | **未找到**任何 SAS 支持（`SendSAS` 全仓 0 命中），只能靠 vk 序列近似 | 有 `pub fn send_cad()`：用 `inject` 发 Ctrl+Alt+Delete 的 vk 序列，注释明确写"普通桌面进程无法直接注入 SAS，真实实现要 `SendSAS`，需 winsta0\\\\Winlogon 上下文"（`infra/input.rs:115-132`） | ⭐ opsdesk 已有近似实现 + 正确 TODO；LDesk 连近似都没有 |
-| 权限闸门 | `accepts_input()` 定义但注入分发处未调用（`ldesk-host/src/lib.rs:100-103`；`transport/lib.rs:796-807`） | opsdesk 客户端侧 `can_control()` 先拦（锚点 `fn can_control`，`session/mod.rs:469` 调用、`511-514` 定义），服务端另有权限层（不在本次范围） | ⭐ opsdesk 前端拦截更早 |
-| 验收开关 | 无钩子强制开关；靠 CLI `--click/--pointer/--run` 旁路（`transport/lib.rs:1593-1654`；`apps/ldesk-client/src/main.rs:333`） | `OPSDESK_HOOK_FORCE=1`（`infra/input_hook.rs:52-53,154-157`） | ⭐ opsdesk 有该能力，但需按上表的 FORCE 缺陷修 rect 来源 |
+| Ctrl+Alt+Del(SAS) | **未找到**任何 SAS 支持（`SendSAS` 全仓 0 命中），只能靠 vk 序列近似 | 有 `pub fn send_cad()`：用 `inject` 发 Ctrl+Alt+Delete 的 vk 序列，注释明确写"普通桌面进程无法直接注入 SAS，真实实现要 `SendSAS`，需 winsta0\\\\Winlogon 上下文"（`infra/input.rs:115-132`） | ⭐ aerlyn 已有近似实现 + 正确 TODO；LDesk 连近似都没有 |
+| 权限闸门 | `accepts_input()` 定义但注入分发处未调用（`ldesk-host/src/lib.rs:100-103`；`transport/lib.rs:796-807`） | aerlyn 客户端侧 `can_control()` 先拦（锚点 `fn can_control`，`session/mod.rs:469` 调用、`511-514` 定义），服务端另有权限层（不在本次范围） | ⭐ aerlyn 前端拦截更早 |
+| 验收开关 | 无钩子强制开关；靠 CLI `--click/--pointer/--run` 旁路（`transport/lib.rs:1593-1654`；`apps/ldesk-client/src/main.rs:333`） | `AERLYN_HOOK_FORCE=1`（`infra/input_hook.rs:52-53,154-157`） | ⭐ aerlyn 有该能力，但需按上表的 FORCE 缺陷修 rect 来源 |
 
 ---
 
-## 五、给 opsdesk 的改造建议（按优先级）
+## 五、给 aerlyn 的改造建议（按优先级）
 
-### P0-1 先把链路接通：远端尺寸必须真的写进去（opsdesk 已补，LDesk 仍缺）
+### P0-1 先把链路接通：远端尺寸必须真的写进去（aerlyn 已补，LDesk 仍缺）
 
 - **LDesk 是断的**：`set_remote_size`（`input_hook.rs:46`）**全仓无调用点** → `map_point` 在 `input_hook.rs:57-59` 恒返回 `None`，
   鼠标事件一个都发不出去，且没有任何报错（症状："钩子装好了、键盘有反应、鼠标完全没反应"）。
-- **opsdesk 已接线**（12:56 快照）：`refresh_frame()` 里 `crate::infra::input_hook::set_remote_size(w, h)`
+- **aerlyn 已接线**（12:56 快照）：`refresh_frame()` 里 `crate::infra::input_hook::set_remote_size(w, h)`
   （锚点 `set_remote_size(`，`session/mod.rs:453`，紧跟 `self.frame_size = Some((w, h))`）。
-  → 这一条对 opsdesk 只需**加守护**，不需要再实现：
+  → 这一条对 aerlyn 只需**加守护**，不需要再实现：
   1. 启动日志/自检断言：装钩子后 N 秒内若 `remote_w==0`，打 warning（"钩子已装但远端尺寸未知，鼠标事件会被静默丢弃"）；
   2. 给 `set_remote_size` 写单测：`(0,0)` 时 `map_point` 必须返回 `None`，`(1920,1080)` 时能算出坐标（把 §一.3 那个坑钉死在测试里）；
   3. 若将来实现多显示器/缩放切换，注意 `refresh_frame` 只在取帧成功分支里调用（`session/mod.rs:445-456`），
@@ -660,9 +660,9 @@ impl ldesk_transport::InputSink for WinInputSink {
 ### P0-2 统一坐标口径：一个换算函数，两处调用者
 
 - LDesk 的教训是**两套口径并存**（`input_hook.rs:76-77` 整窗等比 vs `session_window.rs:71-96` letterbox 换算，后者死代码），
-  opsdesk 现在把同样的分裂继承了下来（`infra/input_hook.rs:86-94` 整窗 `GetWindowRect` vs `session/mod.rs:360-396` rect+letterbox）。
+  aerlyn 现在把同样的分裂继承了下来（`infra/input_hook.rs:86-94` 整窗 `GetWindowRect` vs `session/mod.rs:360-396` rect+letterbox）。
 - 动作：
-  1. 保留 opsdesk 已有的 `map_to_remote(pos, rect, remote)`（锚点 `fn map_to_remote`，`session/mod.rs:360-396`，已正确扣 letterbox 与 rect 原点）；
+  1. 保留 aerlyn 已有的 `map_to_remote(pos, rect, remote)`（锚点 `fn map_to_remote`，`session/mod.rs:360-396`，已正确扣 letterbox 与 rect 原点）；
   2. 钩子回调需要的输入不是"窗口坐标 + 窗口矩形"，而是"窗口坐标 + **画面区矩形**"：让 gpui 侧把
      `Bounds<Pixels>`（画面区，canvas 绘制时记录）通过新增 setter 写进 `infra/input_hook.rs` 的静态槽
      （`AtomicI32 x0/y0/w/h` 或 `Mutex<Option<Bounds>>`，回调里只读原子量，见 P0-4）；
@@ -678,23 +678,23 @@ impl ldesk_transport::InputSink for WinInputSink {
 - 动作：
   1. `keyboard_proc` 里按 `wparam` 分四类：`WM_KEYDOWN/WM_KEYUP/WM_SYSKEYDOWN/WM_SYSKEYUP`，
      `down = matches!(w, WM_KEYDOWN|WM_SYSKEYDOWN)`；`extended` 取 `KBDLLHOOKSTRUCT.flags & LLKHF_EXTENDED`（区分左右 Ctrl/Alt、方向键与小键盘）；
-  2. 修饰键**不要采样**，用「按序下发 + 被控端状态机」即可，但协议字段要填：protobuf 侧 opsdesk 需扩 `InputEvent::Key`
+  2. 修饰键**不要采样**，用「按序下发 + 被控端状态机」即可，但协议字段要填：protobuf 侧 aerlyn 需扩 `InputEvent::Key`
      到 `{ vk, scancode, unicode, modifiers, down }`（LDesk `proto/lib.rs:387-399` 已有 5 字段可抄）；
   3. 中文输入走 unicode：钩子只能给 vk，需在 **drain 线程**（非回调）里用 `ToUnicodeEx`/`MapVirtualKey` 补齐 scancode+unicode，
      注入端照抄 `inject/win.rs:143-148` 的 `KEYEVENTF_UNICODE` 分支；
   4. 滚轮/中键：`WM_MOUSEWHEEL`（`MSLLHOOKSTRUCT.mouseData` 取高 16 位有符号 delta）、`WM_MBUTTONDOWN/UP`、`WM_XBUTTON*`，
-     `HookEvent` 增 `Wheel { x, y, delta }`，接到 opsdesk 已有但未使用的 `InputEvent::Wheel`（`infra/wire.rs:57`）。
+     `HookEvent` 增 `Wheel { x, y, delta }`，接到 aerlyn 已有但未使用的 `InputEvent::Wheel`（`infra/wire.rs:57`）。
 - 判据：Alt+Tab/Alt+F4 在被控端行为正确；滚轮能滚动被控端窗口；中文在记事本里能落字。
 
 ### P0-4 回调硬约束：写进代码结构，而不是写进注释
 
-- LDesk 的做法是"未言明但遵守"（回调内无日志/env/IO，`input_hook.rs:82-123`），opsdesk 只是把约束写在注释里（`infra/input_hook.rs:9-13`）。
+- LDesk 的做法是"未言明但遵守"（回调内无日志/env/IO，`input_hook.rs:82-123`），aerlyn 只是把约束写在注释里（`infra/input_hook.rs:9-13`）。
 - 动作：
   1. 回调函数保持 `#[inline(never)]` 的"三件事"结构（读静原子 → 算 → `send`），并给注释钉住
      Windows `LowLevelHooksTimeout` 语义（LDesk 无此注释，属**新增知识**，不是照搬）；
   2. 把 `log!`/`tracing!`/`env::var` 从回调里物理移除（现在已满足，加 `#[deny]` 式评审规则）；
   3. 安装阶段（非回调）打印 `installed + force + layout` 状态，便于验收；
-  4. `hMod` 必须 `NULL`（进程内回调）——opsdesk 已照抄（`infra/input_hook.rs:170-172`）。
+  4. `hMod` 必须 `NULL`（进程内回调）——aerlyn 已照抄（`infra/input_hook.rs:170-172`）。
 
 ### P1-1 输入队列要有界 + 移动合并（LDesk 完全没有）
 
@@ -703,10 +703,10 @@ impl ldesk_transport::InputSink for WinInputSink {
 - 动作：
   1. 客户端 drain 线程做 **Move 合并**：连续 `Move` 只保留最后一条（与视频"只取最新帧"同策略，LDesk 视频侧 `session_window.rs:437-451` 就是这个思路）；
   2. 服务端把队列拆两条：`move`（可丢弃/合并）与 `button/key`（有界但优先、不丢）；
-  3. `Injector::send` 的 `Err` 不要 `let _ =` 吞掉（opsdesk 与 LDesk 都是 `let _ =`，`main.rs:309/319/329/331`），至少计数并在 HUD 显示丢弃数。
+  3. `Injector::send` 的 `Err` 不要 `let _ =` 吞掉（aerlyn 与 LDesk 都是 `let _ =`，`main.rs:309/319/329/331`），至少计数并在 HUD 显示丢弃数。
 - 判据：移动鼠标画圈 10s，点击命中率 100%，HUD 丢弃计数为 0。
 
-### P1-2 修复 `OPSDESK_HOOK_FORCE` 的矩形来源
+### P1-2 修复 `AERLYN_HOOK_FORCE` 的矩形来源
 
 - 现在 FORCE 只跳过 pid 检查（`infra/input_hook.rs:83,138`），rect 仍取 `GetForegroundWindow()`（第 77、87 行），
   前台是别的进程时算出来的坐标属于别人窗口 → 验收数据假绿。
@@ -714,16 +714,16 @@ impl ldesk_transport::InputSink for WinInputSink {
 
 ### P1-3 注入侧对齐 LDesk（多屏 + 兜底 + 诊断）
 
-- opsdesk 现在用 `SM_CXSCREEN` 且无 `MOUSEEVENTF_VIRTUALDESK`（`infra/input.rs:20-33`）→ 多屏偏移。
+- aerlyn 现在用 `SM_CXSCREEN` 且无 `MOUSEEVENTF_VIRTUALDESK`（`infra/input.rs:20-33`）→ 多屏偏移。
 - 动作：照抄 `virtual_screen_size()`（`inject/win.rs:237-247`）+ 三标志位（第 93 行）；
   照抄 `sent==0 → legacy_inject` 与全维日志（第 162-181 行，诊断函数 327-437）；
   有界队列 `sync_channel(64)` + `try_send`（第 33-48 行）；
   桌面切换保留"先直连、失败才切"，访问掩码 `0x1|0x80|0x100`（第 279-281 行）。
-- 注：opsdesk 已有 `sent==0` 检查并返回错误（`infra/input.rs:99-102`），所以这一条是**加厚**而不是从零补。
+- 注：aerlyn 已有 `sent==0` 检查并返回错误（`infra/input.rs:99-102`），所以这一条是**加厚**而不是从零补。
 
 ### P1-4 Ctrl+Alt+Del：把近似方案标清楚，别让它冒充 SAS
 
-- LDesk **完全没有** SAS（`SendSAS` 全仓 0 命中）；opsdesk 有 `send_cad()` 用 vk 序列近似，注释已经写明
+- LDesk **完全没有** SAS（`SendSAS` 全仓 0 命中）；aerlyn 有 `send_cad()` 用 vk 序列近似，注释已经写明
   "普通桌面进程无法直接注入 SAS，真实实现要 `SendSAS`，需 `winsta0\Winlogon` 上下文"（`infra/input.rs:115-132`）。
 - 动作：
   1. 保留近似实现，但**在 UI 上明确标注**"近似注入"（现在 `session/mod.rs` 的按钮文案是"待协议接入"，与实现对不上——要么接上 `send_cad`，要么把实现标为实验性）；
@@ -742,13 +742,13 @@ impl ldesk_transport::InputSink for WinInputSink {
 
 - LDesk 定义了 `accepts_input()` 却在分发处未调用（`ldesk-host/src/lib.rs:100-103` vs `transport/lib.rs:796-807`），
   一旦客户端被攻破或协议被重放，`force_view_only` 形同虚设。
-- 动作：opsdesk 在 `agent`/会话分发处显式判 `intent == Control && policy 允许`，拒绝时回错误码而不只是丢事件。
+- 动作：aerlyn 在 `agent`/会话分发处显式判 `intent == Control && policy 允许`，拒绝时回错误码而不只是丢事件。
 
 ### P2-3 测试与 CI
 
 - `input_hook` 位于 LDesk 的 `feature = "ui"` 之后（`ldesk-ui/src/lib.rs:22-25`），常规 `cargo build` 不编译 → 输入链路长期无 CI 覆盖，
   这正是 `set_remote_size` 丢调用能活下来的原因。
-- 动作：opsdesk 给输入链路加三类测试：
+- 动作：aerlyn 给输入链路加三类测试：
   1. 纯逻辑单测：`screen→window→remote` 换算（含 letterbox、负坐标、clamp 边界）；
   2. 事件映射单测：`WM_* → HookEvent → InputEvent`（含 SysKey、滚轮 delta 符号、button 编号 1/2 vs 0/1）；
   3. 端到端脚本：`--inject-selftest` 式自检（照抄 `apps/ldesk-service/src/main.rs:99-121`：主线程注入 vs 注入线程注入，比对 `cursor_pos`，
@@ -760,12 +760,12 @@ impl ldesk_transport::InputSink for WinInputSink {
 
 | 查询 | 结果 |
 |---|---|
-| 低层钩子超时（`LowLevelHooksTimeout`/300ms）相关注释 | LDesk 全仓无（opsdesk 注释里的断言无 LDesk 出处） |
+| 低层钩子超时（`LowLevelHooksTimeout`/300ms）相关注释 | LDesk 全仓无（aerlyn 注释里的断言无 LDesk 出处） |
 | `SendSAS` / Ctrl+Alt+Del 注入 | LDesk 全仓 0 命中；`force_view_only` 之外的 SAS 支持也不存在 |
 | 客户端 DPI 处理（`SetProcessDpiAwareness*`/`GetDpiFor*`） | `ldesk-ui` 0 命中；只有被控端采集 `capture/gdi.rs:17-20`、`pipeline.rs:133-136` |
 | 输入节流/批量/合并 | 无（视频有"只取最新帧" `session_window.rs:437-451`，输入无对应实现） |
 | 客户端滚轮采集中键采集 | 无（`input_hook.rs` 内 `WHEEL/MBUTTON` 0 命中） |
 | 修饰键采样（`GetKeyState`） | 无；`modifiers` 恒 0（`transport/lib.rs:1770`） |
 | `MapVirtualKey`/扫描码转换 | 全仓 0 命中 |
-| `set_remote_size` 调用点（**仅 LDesk**） | LDesk 全仓 0 次（定义于 `input_hook.rs:46`）→ 见 §一.3；opsdesk 已有 1 次（`session/mod.rs:453`） |
+| `set_remote_size` 调用点（**仅 LDesk**） | LDesk 全仓 0 次（定义于 `input_hook.rs:46`）→ 见 §一.3；aerlyn 已有 1 次（`session/mod.rs:453`） |
 | `to_remote` 调用点 | 全仓 0（定义于 `session_window.rs:71`）→ 见 §二 2.7 |

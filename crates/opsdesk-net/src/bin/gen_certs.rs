@@ -21,20 +21,20 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     ca_params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
     ca_params
         .distinguished_name
-        .push(DnType::CommonName, "opsdesk test CA");
+        .push(DnType::CommonName, "aerlyn test CA");
     ca_params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
     let ca_key = KeyPair::generate()?;
     let ca_cert = ca_params.self_signed(&ca_key)?;
 
-    // Server: SNI 用 opsdesk.test；也接受 localhost / 127.0.0.1
+    // Server: SNI 用 aerlyn.test；也接受 localhost / 127.0.0.1
     let mut server_params = CertificateParams::new(vec![
-        "opsdesk.test".into(),
+        "aerlyn.test".into(),
         "localhost".into(),
         "127.0.0.1".into(),
     ])?;
     server_params
         .distinguished_name
-        .push(DnType::CommonName, "opsdesk test server");
+        .push(DnType::CommonName, "aerlyn test server");
     server_params.is_ca = IsCa::NoCa;
     server_params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
     server_params.extended_key_usages = vec![ExtendedKeyUsagePurpose::ServerAuth];

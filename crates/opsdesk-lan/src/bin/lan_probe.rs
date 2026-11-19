@@ -1,6 +1,6 @@
 //! 真实 LAN 探针：同一程序可作服务端或客户端。
 //!
-//! 只依赖公开的 `opsdesk_proto` / `opsdesk-*` API，不绕过协议层。
+//! 只依赖公开的 `aerlyn_wire` / `aerlyn-*` API，不绕过协议层。
 //! 服务端完成握手、视频协商后打印 `SERVER_READY`，并回显收到的帧类型；
 //! 客户端完成握手后发 `Ping`，等到 `Pong` 打印 `PONG` 后退出。
 
@@ -12,15 +12,15 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{anyhow, bail, Context, Result};
 use opsdesk_client_core::{ClientConfig, ClientResumeState, ClientSession};
-use opsdesk_net::plane_conn::PlaneConnection;
+use opsdesk_net::plane_conn::{PlaneConnection, DEFAULT_MULTISTREAM};
 use opsdesk_net::reconnect::{run_with_reconnect, ReconnectPolicy};
 use opsdesk_net::sync_conn::QuicConnection;
 use opsdesk_net::{client_endpoint_with_ca, server_endpoint_from_pem_on};
-use opsdesk_proto::{
+use aerlyn_wire::{
     bit_depth, chroma, type_id, ClientConfig as HandshakeClientConfig, Codec, CodecCap,
     CodecConfig, Connection, ControlMessage, FileAck, FileChunk, FileChunkZstdPayload, FileEnd,
     Ping, PlaneEvent, ResumeSnapshot, SelectedCodec, ServerConfig, Session, Signer, TicketStore,
-    Verifier, VideoConfig, CH_FILE,
+    Verifier, VideoConfig, CH_FILE, CH_VIDEO,
 };
 use opsdesk_service::{AdmissionLimiter, FileRecvSink, FileSendStream, HostSession, ServiceConfig};
 use tokio::runtime::{Builder, Handle};
@@ -87,8 +87,7 @@ impl Verifier for FakeVerifier {
 fn service_config() -> ServiceConfig {
     ServiceConfig {
         handshake: ServerConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             host_fp: vec![9; 32],
             nonce: vec![1; 32],
             caps: 0x3,
@@ -114,8 +113,7 @@ fn service_config() -> ServiceConfig {
 fn client_config() -> ClientConfig {
     ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -189,6 +187,9 @@ fn serve_conn(
         host.session.session_id,
         host.selected.codec.id()
     );
+    if host.send_video(1, 0, true, &[0u8; 1024]).is_ok() {
+        println!("SERVER_VIDEO_SENT frame_id=1 bytes=1024");
+    }
 
     loop {
         match host.recv() {
@@ -351,7 +352,7 @@ fn run_server(args: &[String]) -> Result<()> {
         .unwrap_or_else(|| "3".into())
         .parse()
         .context("--level")?;
-    let multi = args.iter().any(|a| a == "--multistream");
+    let multi = multi_enabled(args);
     if out.is_some() != size.is_some() {
         bail!("--out and --size must be used together");
     }
@@ -424,7 +425,7 @@ fn connect_transport(
         .parse()
         .context("--addr")?;
     let ca = arg_value(args, "--ca").unwrap_or_else(|| "certs/ca.crt".into());
-    let server_name = arg_value(args, "--server-name").unwrap_or_else(|| "opsdesk.test".into());
+    let server_name = arg_value(args, "--server-name").unwrap_or_else(|| "aerlyn.test".into());
 
     let runtime = Builder::new_multi_thread()
         .worker_threads(2)
@@ -439,7 +440,7 @@ fn connect_transport(
             .context("QUIC handshake")?;
         Ok::<_, anyhow::Error>((endpoint, conn))
     })?;
-    let multi = args.iter().any(|a| a == "--multistream");
+    let multi = multi_enabled(args);
     println!(
         "CLIENT_QUIC remote={} mode={}",
         conn.remote_address(),
@@ -470,7 +471,16 @@ fn connect_client(
     Ok((runtime, endpoint, client))
 }
 
-fn ping_session(client: &mut ClientSession<Transport>) -> Result<()> {
+fn run_probe(args: &[String]) -> Result<()> {
+    let (_runtime, _endpoint, client) = connect_client(args)?;
+    println!(
+        "PROBE version={} session_id={} codec={}",
+        client.session.version, client.session.session_id, client.ready.codec
+    );
+    Ok(())
+}
+
+fn ping_session(client: &mut ClientSession<Transport>, started: Instant) -> Result<()> {
     client
         .send_control(&ControlMessage::Ping(Ping {
             seq: 7,
@@ -488,12 +498,20 @@ fn ping_session(client: &mut ClientSession<Transport>) -> Result<()> {
                 println!("CLIENT_CONTROL {}", control_name(&msg));
             }
             PlaneEvent::Frame(frame) => {
-                println!(
-                    "CLIENT_FRAME channel={} type={} bytes={}",
-                    frame.channel,
-                    frame.type_id,
-                    frame.payload.len()
-                );
+                if frame.channel == CH_VIDEO && frame.type_id == type_id::video::VIDEO_FRAME {
+                    println!(
+                        "CLIENT_VIDEO first_video_us={} bytes={}",
+                        started.elapsed().as_micros(),
+                        frame.payload.len()
+                    );
+                } else {
+                    println!(
+                        "CLIENT_FRAME channel={} type={} bytes={}",
+                        frame.channel,
+                        frame.type_id,
+                        frame.payload.len()
+                    );
+                }
             }
         }
     }
@@ -516,6 +534,7 @@ fn run_client(args: &[String]) -> Result<()> {
         if attempt > 1 {
             println!("CLIENT_RECONNECT_ATTEMPT {attempt}");
         }
+        let started = Instant::now();
         let (runtime, endpoint, transport) =
             connect_transport(args).map_err(|e| io::Error::other(format!("{e:#}")))?;
         let mut client = match resume_state.clone() {
@@ -534,7 +553,8 @@ fn run_client(args: &[String]) -> Result<()> {
             "CLIENT_READY session_id={} codec={} {}x{}",
             client.session.session_id, client.ready.codec, client.ready.width, client.ready.height
         );
-        let result = ping_session(&mut client);
+        println!("CLIENT_TIMING ready_us={}", started.elapsed().as_micros());
+        let result = ping_session(&mut client, started);
         resume_state = Some(client.resume_state());
         let result = if drop_first && attempt == 1 && result.is_ok() {
             let _ = client.io.close();
@@ -699,6 +719,13 @@ fn control_name(msg: &ControlMessage) -> &'static str {
     }
 }
 
+fn multi_enabled(args: &[String]) -> bool {
+    if args.iter().any(|a| a == "--multistream") {
+        return true;
+    }
+    DEFAULT_MULTISTREAM && !args.iter().any(|a| a == "--single-stream")
+}
+
 fn arg_value(args: &[String], name: &str) -> Option<String> {
     args.windows(2)
         .find(|pair| pair[0] == name)
@@ -710,8 +737,9 @@ fn main() -> Result<()> {
     match args.first().map(String::as_str) {
         Some("server") => run_server(&args),
         Some("client") => run_client(&args),
+        Some("probe") => run_probe(&args),
         Some("send-file") => run_send_file(&args),
         Some("recv-file") => run_recv_file(&args),
-        _ => bail!("usage: lan_probe server|client|send-file|recv-file [--bind ADDR] [--addr ADDR] [--cert FILE] [--key FILE] [--ca FILE] [--out FILE --size N] [--source FILE] [--path FILE] [--multistream]"),
+        _ => bail!("usage: lan_probe server|client|probe|send-file|recv-file [--bind ADDR] [--addr ADDR] [--cert FILE] [--key FILE] [--ca FILE] [--out FILE --size N] [--source FILE] [--path FILE] [--single-stream]"),
     }
 }

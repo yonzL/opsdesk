@@ -59,7 +59,7 @@ mod tests {
 
     #[test]
     fn file_and_bytes_agree_across_chunk_boundary() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-hash-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-hash-{}", std::process::id()));
         let _ = std::fs::create_dir_all(&dir);
         let path = dir.join("blob.bin");
         // 故意跨过 1 MiB 分块边界，验证分块计算不丢字节

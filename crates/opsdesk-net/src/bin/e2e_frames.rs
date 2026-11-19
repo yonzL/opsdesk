@@ -5,12 +5,12 @@
 
 use std::time::Instant;
 
-use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{
     client_endpoint_with_ca, client_handshake, read_msg, server_endpoint_from_pem_on,
     server_handshake, write_msg,
 };
-use opsdesk_proto::{Codec, MediaHeader};
+use aerlyn_wire::{Codec, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 
 const FRAMES: u32 = 120;
@@ -68,7 +68,7 @@ async fn run_client() -> Result<()> {
     let endpoint = client_endpoint_with_ca("certs/ca.crt")?;
     let conn = tokio::time::timeout(
         std::time::Duration::from_secs(5),
-        endpoint.connect(ADDR.parse()?, "opsdesk.test")?,
+        endpoint.connect(ADDR.parse()?, "aerlyn.test")?,
     )
     .await
     .context("connect timeout")??;

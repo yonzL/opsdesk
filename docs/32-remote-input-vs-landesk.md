@@ -1,10 +1,10 @@
 > 📌 **本文是过程记录，权威入口是 [34-final-handoff.md](34-final-handoff.md)。**
 > 结论已并入 34；本文保留推理过程与当时的证据。
 
-# 远程输入：LDesk 的成熟做法 vs 我们在 opsdesk 里的自研路线
+# 远程输入：LDesk 的成熟做法 vs 我们在 aerlyn 里的自研路线
 
 > 来历：2026-11-15 用户指出「远程桌面 landesk/LDesk 都是成熟的」。
-> 本文是**源码核对结果**，用来决定 opsdesk 的远程会话到底该怎么接。
+> 本文是**源码核对结果**，用来决定 aerlyn 的远程会话到底该怎么接。
 > 结论在最后一节，前面的证据都可回溯到 `D:\dev_ai\landesk` 的具体文件。
 
 ## 一、LDesk 怎么做（源码证据）
@@ -20,9 +20,9 @@
 
 **要点：LDesk 客户端完全没有低层钩子**。它靠 UI 事件 + 一个显式的画布坐标系对象做换算。
 
-## 二、我们（opsdesk）怎么做的
+## 二、我们（aerlyn）怎么做的
 
-| 环节 | opsdesk 现状 |
+| 环节 | aerlyn 现状 |
 |---|---|
 | 协议 | JSON 帧：`Request::InputFire { ev: InputEvent }`，坐标=远端绝对像素（与 LDesk 同口径） |
 | 客户端采集 | **`WH_MOUSE_LL` / `WH_KEYBOARD_LL` 低层钩子**（独立线程 + try_send + worker 线程） |
@@ -41,7 +41,7 @@
 
 **结论：我们的路线更绕，且已经被证明脆弱。**
 
-## 四、opsdesk 自研路线的现状（截至第 53 轮）
+## 四、aerlyn 自研路线的现状（截至第 53 轮）
 
 已验证可用：
 - 协议与注入：`--input-probe --x 640 --y 400 --click` → 被控端日志坐标精确、光标落点准确；
@@ -62,9 +62,9 @@
   不能用窗口尺寸估算——这正是我们前几轮精度卡住的原因；
 - 收益：删掉整条钩子链（钩子线程、通道、前台判定、DPI 处理），代码量减半，稳定性提升。
 
-**备选 B：opsdesk 不做远程会话，直接对接 LDesk。**
+**备选 B：aerlyn 不做远程会话，直接对接 LDesk。**
 
-- opsdesk 只保留"批量分发 + 通讯录 + 审计"，远程会话调用 LDesk 客户端打开指定主机；
+- aerlyn 只保留"批量分发 + 通讯录 + 审计"，远程会话调用 LDesk 客户端打开指定主机；
 - 需要 LDesk 提供"按 IP/ID 打开会话"的接口，否则要在中间加一层转发。
 
 **不推荐：继续磨低层钩子。** 三轮实测已经把它的脆弱性暴露得很清楚，
@@ -162,7 +162,7 @@ unsafe extern "system" fn mouse_proc(code, wparam, lparam) -> LRESULT {
 
 ### 4. **我们的"验收数据"是假绿（这条最要紧）**
 
-`OPSDESK_HOOK_FORCE=1` 只跳过 pid 判定，但**仍然拿 `GetForegroundWindow()` 的矩形**做基准。
+`AERLYN_HOOK_FORCE=1` 只跳过 pid 判定，但**仍然拿 `GetForegroundWindow()` 的矩形**做基准。
 自动化时前台是别的程序（DSH），于是：
 - 坐标是用**别人窗口的矩形**算出来的，数字看着合理，实际毫无意义；
 - 第 51 轮记录的 `inject pointer x=2438 y=1089` 就是这么来的，**不能作为"精度已通"的证据**。
@@ -179,7 +179,7 @@ unsafe extern "system" fn mouse_proc(code, wparam, lparam) -> LRESULT {
 2. **只保留一套坐标口径**：以 `map_to_remote`（rect + letterbox + HUD）为准，
    钩子侧把屏幕坐标减掉窗口原点后，交给同一个函数换算。
 3. **注入侧补 `MOUSEEVENTF_VIRTUALDESK` + 虚拟屏尺寸**，多屏才不会偏。
-4. `OPSDESK_HOOK_FORCE` 的语义改成"不做前台判定"，而不是"换基准"——基准永远是我们自己的窗口。
+4. `AERLYN_HOOK_FORCE` 的语义改成"不做前台判定"，而不是"换基准"——基准永远是我们自己的窗口。
 
 ## 附：LDesk 其他可借鉴/不可借鉴的点（详见 research 报告）
 

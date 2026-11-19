@@ -7,11 +7,11 @@ use std::time::{Duration, Instant};
 use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::sync_conn::QuicConnection;
 use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_proto::{
+use opsdesk_service::{BandwidthBudget, HostSession, ServiceConfig};
+use aerlyn_wire::{
     bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     MediaHeader, PlaneEvent, ServerConfig, Signer, Verifier, VideoConfig,
 };
-use opsdesk_service::{BandwidthBudget, HostSession, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -30,8 +30,7 @@ impl Verifier for FakeVerifier {
 fn service_config() -> ServiceConfig {
     ServiceConfig {
         handshake: ServerConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             host_fp: vec![9; 32],
             nonce: vec![1; 32],
             caps: 0x3,
@@ -57,8 +56,7 @@ fn service_config() -> ServiceConfig {
 fn client_config() -> ClientConfig {
     ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -147,7 +145,7 @@ async fn four_concurrent_quic_sessions_share_aggregate_bandwidth() {
             let mut frames = 0usize;
             while Instant::now() < deadline {
                 match session.recv() {
-                    Ok(PlaneEvent::Frame(frame)) if frame.channel == opsdesk_proto::CH_VIDEO => {
+                    Ok(PlaneEvent::Frame(frame)) if frame.channel == aerlyn_wire::CH_VIDEO => {
                         let header = MediaHeader::decode(&frame.payload).unwrap();
                         assert_eq!(header.codec_id, Codec::H264.id());
                         assert!(header.key());

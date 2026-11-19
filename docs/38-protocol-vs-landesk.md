@@ -1,7 +1,7 @@
-# 协议对照：opsdesk vs LDesk（第 62 轮）
+# 协议对照：aerlyn vs LDesk（第 62 轮）
 
 > 问题：我们的协议相对 LDesk 变了多少？LDesk 第一步就是设计协议，我们现在追它的协议值不值？
-> 方法：只读对比 `D:\dev_ai\opsdesk\crates\opsdesk-ui\src\infra\wire.rs`（269 行）与
+> 方法：只读对比 `D:\dev_ai\aerlyn\crates\opsdesk-ui\src\infra\wire.rs`（269 行）与
 > `D:\dev_ai\LDesk\crates\ldesk-proto\src\lib.rs`（792 行）+ `ldesk-transport`。
 > 每条带 `文件:行`。
 
@@ -9,7 +9,7 @@
 
 ## 0. 四条结论
 
-1. **线格式 100% 换掉了**：LDesk = protobuf(prost) + QUIC/TLS 三流；opsdesk = JSON + 明文 TCP 双连接。
+1. **线格式 100% 换掉了**：LDesk = protobuf(prost) + QUIC/TLS 三流；aerlyn = JSON + 明文 TCP 双连接。
    两者**没有一个字节**兼容，但这不是浪费——`docs/27` 当时就写了"搬思路不搬实现"。
 2. **消息模型约 2/3 同构**：控制/视频/文件三平面、挑战应答、`.part` 续传、冲突三档、单屏/所有屏，
    我们都有对应物；**缺 6 类消息**（版本号、caps、Ping/Pong、Bye/Reject 枚举、FileAccept、mtime）。
@@ -24,7 +24,7 @@
 
 ## 1. 逐层对照
 
-| 维度 | LDesk | opsdesk | 变了吗 |
+| 维度 | LDesk | aerlyn | 变了吗 |
 |---|---|---|---|
 | 编解码 | protobuf（prost derive，`proto/lib.rs:195-254`） | JSON（serde）+ `u32 BE` 长度前缀（`wire.rs:120-132`） | **全换** |
 | 帧上限 | 16 MiB，先判长度再分配（`proto/lib.rs:46,86`） | 32 MiB（`wire.rs:14`） | 数值改 |
@@ -50,7 +50,7 @@
 
 ## 2. 消息级映射
 
-| LDesk 消息 | opsdesk 对应 | 状态 |
+| LDesk 消息 | aerlyn 对应 | 状态 |
 |---|---|---|
 | `Hello{proto_version,client_id,codecs,max_fps,platform,caps}` | `Hello` + `Challenge` + `Auth`（`wire.rs:18-38`） | 拆分方式不同；**没有 version/caps/codecs** |
 | `HelloAck{host_fingerprint,displays,policy,caps,alpn}` | `Welcome::Ok{control}`（`wire.rs:40-47`） | 我们只回"是不是控制" |

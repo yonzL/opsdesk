@@ -38,7 +38,7 @@ impl Render for RootPlaceholder {
                 gpui_component::TitleBar::new()
                     .bg(cx.theme().title_bar)
                     .text_color(cx.theme().foreground)
-                    .child("opsdesk"),
+                    .child("aerlyn"),
             )
             .child(
                 gpui_component::v_flex()

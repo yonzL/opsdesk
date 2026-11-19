@@ -40,12 +40,12 @@
 ```
 apps/
   opsdesk-client/        控制台（GUI + CLI 子命令）
-  opsdesk-agent/         被控端（SCM 服务 + 会话 agent）
+  aerlyn-agent/         被控端（SCM 服务 + 会话 agent）
 crates/
-  opsdesk-proto/         帧与消息
-  opsdesk-transport/     连接、收发、断点续传
-  opsdesk-crypto/        密钥、签名、指纹
-  opsdesk-agent-core/    采集、输入注入、文件落盘
+  aerlyn-wire/         帧与消息
+  aerlyn-transport/     连接、收发、断点续传
+  aerlyn-crypto/        密钥、签名、指纹
+  aerlyn-agent-core/    采集、输入注入、文件落盘
   opsdesk-ui/            界面
     app.rs               入口：init + 主题 + 打开窗口
     state/               book.rs / reach.rs / push.rs / session.rs（纯状态，可单测）
@@ -93,7 +93,7 @@ crates/
 
 ## 8. 命名与迁移
 
-- 新仓库名建议见对话结论（`opsdesk` 系列 crate 前缀随之替换）；
+- 新仓库名建议见对话结论（`aerlyn` 系列 crate 前缀随之替换）；
 - 迁移方式：**新仓库从干净骨架起步**，按 §2 的表**逐模块搬**（先 proto/transport/crypto，再 agent，再 UI），
   每搬一块补一次构建+测试；**不要整体复制旧仓库**，否则 1444 行的 `book_window.rs` 会跟着过来。
 - 旧仓库 `LDesk` 保留为"参考实现"，重构期间它仍是可用的发布基线。

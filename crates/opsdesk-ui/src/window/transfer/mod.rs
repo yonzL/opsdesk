@@ -165,7 +165,7 @@ impl TransferWindow {
             addr,
             key_path,
             connected: false,
-            auto_connect: std::env::var("OPSDESK_AUTOCONNECT").is_ok(),
+            auto_connect: std::env::var("AERLYN_AUTOCONNECT").is_ok(),
             connect_started: false,
             rename_input,
             queue: Arc::new(Mutex::new(TransferQueue::new())),

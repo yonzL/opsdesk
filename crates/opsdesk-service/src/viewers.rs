@@ -6,7 +6,7 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use opsdesk_proto::{Codec, FrameAck};
+use aerlyn_wire::{Codec, FrameAck};
 
 pub type ViewerId = u64;
 
@@ -189,6 +189,19 @@ pub struct SharedVideoPlan {
     pub codec: Codec,
 }
 
+/// One encoded frame plus the viewers that may receive it.
+///
+/// The payload is produced once and shared by all recipients. Per-viewer
+/// ledgers still decide independently whether a viewer gets this frame.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SharedVideoFrame {
+    pub frame_id: u32,
+    pub key: bool,
+    pub pts_us: u64,
+    pub payload: std::sync::Arc<[u8]>,
+    pub recipients: Vec<ViewerId>,
+}
+
 /// A set of independent viewer ledgers plus the shared encoder plan.
 #[derive(Debug, Default)]
 pub struct ViewerSet {
@@ -248,6 +261,39 @@ impl ViewerSet {
         selected
     }
 
+    /// Encode one frame and select its recipients.
+    ///
+    /// `encode` is called at most once, even when several viewers receive the
+    /// same frame. A paused/empty viewer set skips encoding entirely.
+    pub fn encode_and_select<F, E>(
+        &mut self,
+        frame_id: u32,
+        key: bool,
+        pts_us: u64,
+        now_us: u64,
+        encode: F,
+    ) -> Result<Option<SharedVideoFrame>, E>
+    where
+        F: FnOnce(&SharedVideoPlan) -> Result<Vec<u8>, E>,
+    {
+        let Some(plan) = self.plan() else {
+            return Ok(None);
+        };
+        let payload = encode(&plan)?;
+        let bytes = payload.len() as u64;
+        let recipients = self.tick(frame_id, key, bytes, now_us);
+        if recipients.is_empty() {
+            return Ok(None);
+        }
+        Ok(Some(SharedVideoFrame {
+            frame_id,
+            key,
+            pts_us,
+            payload: std::sync::Arc::from(payload),
+            recipients,
+        }))
+    }
+
     /// Merge live viewers into shared encoder parameters:
     /// highest fps, highest bitrate, strictest resolution, active codec first.
     pub fn plan(&self) -> Option<SharedVideoPlan> {
@@ -294,6 +340,27 @@ mod tests {
             queue_depth: 0,
             dropped: 0,
         }
+    }
+
+    #[test]
+    fn shared_encoder_runs_once_for_four_viewers() {
+        let mut set = ViewerSet::new();
+        for id in 1..=4 {
+            set.insert(ViewerConfig::new(id, id == 1, 60, 8_000).with_window(1 << 20));
+        }
+        let mut calls = 0;
+        let frame = set
+            .encode_and_select(1, true, 1_000, 0, |plan| {
+                calls += 1;
+                assert_eq!(plan.codec, Codec::H264);
+                assert_eq!((plan.width, plan.height), (1920, 1080));
+                Ok::<_, ()>(vec![7; 4_096])
+            })
+            .unwrap()
+            .expect("four live viewers should receive the frame");
+        assert_eq!(calls, 1, "shared encoder must run exactly once");
+        assert_eq!(frame.recipients.len(), 4);
+        assert_eq!(&*frame.payload, &vec![7; 4_096][..]);
     }
 
     #[test]

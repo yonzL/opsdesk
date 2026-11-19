@@ -1,8 +1,8 @@
-# opsdesk 最终交接（第 59 轮）
+# aerlyn 最终交接（第 59 轮）
 
 > ⚠ **第 60 轮已按代码复核本文件的能力表**：其中"通讯录右键菜单 / 两栏传输上传下载与多选 /
 > 推送窗口并发 / HUD 帧率码率为真值 / 监视模式"等 10 条与代码不符。
-> 冲突时以 [`35-opsdesk-vs-landesk-gap.md`](35-opsdesk-vs-landesk-gap.md) 第 7 节为准。
+> 冲突时以 [`35-aerlyn-vs-landesk-gap.md`](35-aerlyn-vs-landesk-gap.md) 第 7 节为准。
 
 > **这是唯一权威入口。** 其他文档与本文冲突时，以本文为准。
 > 目标读者：接手这个项目的工程师，或下一个 agent 会话。
@@ -10,7 +10,7 @@
 
 ## 一、这是什么
 
-`opsdesk`：给约 200 台**静态 IP Windows 工控机**做局域网运维的控制台。
+`aerlyn`：给约 200 台**静态 IP Windows 工控机**做局域网运维的控制台。
 **批量文件分发为主，远程会话为辅**。无账号体系、无中继、无注册中心；
 **权限完全由被控端按公钥绑定的角色裁决**。
 
@@ -71,7 +71,7 @@
 # 1. 被控端（干跑：只记录坐标，不动光标，避免反馈环）
 .\opsdesk-client.exe --agent-serve --control-key ctrl.key --inbox inbox --port 21118 --no-inject
 # 2. 控制器（验收模式：跳过"前台是本进程"的判定；基准仍是自己的画面区）
-$env:OPSDESK_HOOK_FORCE = "1"; $env:OPSDESK_MENU_DEMO = "host:0:0:open"
+$env:AERLYN_HOOK_FORCE = "1"; $env:AERLYN_MENU_DEMO = "host:0:0:open"
 .\opsdesk-client.exe
 # 3. 断言（在 pwsh 里跑；PowerShell 5.1 会因 UTF-8 解析失败）
 & .\scripts\_calib-input.ps1
@@ -143,7 +143,7 @@ CLI：`--ui --push --agent-serve --perm-check --keygen --frame-probe --put-probe
 
 | 文档 | 状态 |
 |---|---|
-| `35-opsdesk-vs-landesk-gap.md` | **接手基线**（第 60 轮）：以代码复核本文能力表，含 LDesk 差距与 P0 顺序 |
+| `35-aerlyn-vs-landesk-gap.md` | **接手基线**（第 60 轮）：以代码复核本文能力表，含 LDesk 差距与 P0 顺序 |
 | `34-final-handoff.md`（本文） | 能力表**部分过时**，按 35 第 7 节读 |
 | `31-handoff.md` / `32-…-landesk.md` / `33-landesk-reuse-plan.md` | 过程记录（结论已并入本文） |
 | `research/landesk-{input,video,proto,ui}.md` | LDesk 只读调研原始报告（约 1900 行，逐条带行号） |

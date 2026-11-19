@@ -65,7 +65,7 @@ target/codec-bench/1080p-cpu/results.jsonl
 - 本节是合成帧/文件基线，不是实时会话；实时链路见 §4.1，两者不要混为同一口径。
 - 是软件编码；本机 ffmpeg 的 `h264_mf`/`hevc_mf`/`av1_mf` 未进入本表。硬件 H.264 实时链路见 §4.1.1（`h264_mf` 对照）与 §4.1.2（`h264_amf`，59.1 fps 窗口 present）。
 - 短片段 ABR 码率会偏离目标（VP8 尤其明显），kbps 只作参考，不作为码控质量结论。
-- T18 已满足：五编码软件基线均 ≥60 fps 编码、≥560 fps 解码；H.264 软件实时 59.2 fps，AMF 硬件实时 59.1 fps，`max_fps=30` 时 29.3–29.4 fps。五编码会话内切换属于 T16，VM 交互桌面抓屏属于环境缺口，均不计入 T18。
+- T18 已满足：五编码软件基线均 ≥60 fps 编码、≥560 fps 解码；H.264 软件实时 59.2 fps，AMF 硬件实时 59.1 fps，`max_fps=30` 时 29.3–29.4 fps。五编码会话内切换属于 T16；VM 交互控制台已能抓屏但仅 18.8 fps，瓶颈是虚拟 CPU/软件编码，不计入 T18。
 
 ## 4. 对 T18 的意义
 
@@ -78,7 +78,7 @@ target/codec-bench/1080p-cpu/results.jsonl
 - 硬件 H.264 `h264_amf` 同链路 10 秒 1080p60 达 capture/encode 60.4、decode 59.3、present 59.1 fps，复跑 59.3/59.1，预热 201–214 ms；
 - `max_fps=30` 时 host 29.4、client present 29.3 fps，实际 fps 不超过上限。
 
-T18 判据是“五编码各自 1080p60 ≥30 fps，硬编可用时 ≥55 fps，实际 fps ≤ `max_fps`”。上述证据已满足 T18，矩阵将 T18 置绿；会话内五编码协商/切换属于 T16，仍是黄项，不在 T18 判据内。真实 DXGI 抓屏与 VM 交互桌面抓屏仍是独立缺口。
+T18 判据是“五编码各自 1080p60 ≥30 fps，硬编可用时 ≥55 fps，实际 fps ≤ `max_fps`”。上述证据已满足 T18，矩阵将 T18 置绿；会话内五编码协商/切换属于 T16，仍是黄项，不在 T18 判据内。真实 DXGI 抓屏仍未接；VM 交互控制台抓屏已验证，18.8 fps 属软件/CPU 限制。
 
 ## 4.1 实时链路（本地，2026-11-18）
 
@@ -92,7 +92,7 @@ cargo run -p opsdesk-realtime --offline -- host \
 
 # 终端 2
 cargo run -p opsdesk-realtime --offline -- client \
-  --addr 127.0.0.1:9481 --ca certs/ca.crt --server-name opsdesk.test \
+  --addr 127.0.0.1:9481 --ca certs/ca.crt --server-name aerlyn.test \
   --seconds 30 --width 1920 --height 1080 --fps 60 --bitrate 8000 \
   --present window
 ```
@@ -112,7 +112,7 @@ CLIENT_PRESENT frames=595 sink=win32-window dropped=0 first_present_ms=966 prese
 - 发送端每 AU 加 36B `MediaHeader`，经真实 QUIC/`HostSession::send_video` 发送；接收端持久 ffmpeg `-flags low_delay` 解码为 BGRA。
 - 595/595 帧解码并推进 Win32 窗口，`first_frame_ms=105`、窗口 present 59.2 fps、无丢帧；`first_present_ms=966` 从 presenter 线程启动算起，包含 ffmpeg 解码进程启动。这是当前最强的实时链路证据。
 - 6 秒重复：host 354 帧 / client 354/354 解码，capture/encode 58.9、decode 58.9 fps，StreamEnd 干净退出。
-- T18 已由软件/AMF 硬件 H.264 实时链路与五编码基线满足；真实窗口 present 已接通（Win32 DIB + `SetDIBitsToDevice`），但仍是 GDI 路径、不是交换链。五编码会话内切换属于 T16；VM LAN 抓屏仍受 gdigrab error 5 限制，属于环境缺口。
+- T18 已由软件/AMF 硬件 H.264 实时链路与五编码基线满足；真实窗口 present 已接通（Win32 DIB + `SetDIBitsToDevice`），但仍是 GDI 路径、不是交换链。五编码会话内切换属于 T16；VM 交互控制台已能抓屏（见 §4.1.3），18.8 fps 是 VM 软件编码/CPU 限制，不再是 SSH 会话的 error 5 环境缺口。
 
 ### 4.1.1 硬件 H.264 本地链路（2026-11-18）
 
@@ -127,7 +127,7 @@ cargo run -p opsdesk-realtime --offline -- host \\
 
 # 终端 2
 cargo run -p opsdesk-realtime --offline -- client \\
-  --addr 127.0.0.1:9484 --ca certs/ca.crt --server-name opsdesk.test \\
+  --addr 127.0.0.1:9484 --ca certs/ca.crt --server-name aerlyn.test \\
   --seconds 30 --width 1920 --height 1080 --fps 60 --bitrate 8000 \\
   --present window
 ```
@@ -157,7 +157,7 @@ target/debug/opsdesk-realtime.exe host \\
 
 # client
 target/debug/opsdesk-realtime.exe client \\
-  --addr 127.0.0.1:9497 --ca certs/ca.crt --server-name opsdesk.test \\
+  --addr 127.0.0.1:9497 --ca certs/ca.crt --server-name aerlyn.test \\
   --seconds 30 --present window
 ```
 
@@ -186,7 +186,28 @@ CLIENT_STREAM rx_frames=294 decoded_frames=294 rx_fps=29.5 decode_fps=29.5
 CLIENT_PRESENT frames=294 sink=win32-window dropped=0 present_fps=29.3
 ```
 
-T18 已满足：五编码软件基线均 ≥60 fps 编码、≥560 fps 解码；H.264 软件实时 59.2 fps、AMF 硬件实时 59.1 fps（复跑 59.1–59.3），均高于硬编 ≥55 fps 门槛；`max_fps=30` 时实际 29.3–29.4 fps，不超过上限。T16 的会话内五编码切换、VM 交互桌面抓屏仍分别留在 T16/环境缺口，不再作为 T18 的阻塞项。
+T18 已满足：五编码软件基线均 ≥60 fps 编码、≥560 fps 解码；H.264 软件实时 59.2 fps、AMF 硬件实时 59.1 fps（复跑 59.1–59.3），均高于硬编 ≥55 fps 门槛；`max_fps=30` 时实际 29.3–29.4 fps，不超过上限。T16 的会话内五编码切换仍留在 T16；VM 交互控制台实时链路已在 §4.1.3 验证（18.8 fps，软件编码/CPU 限制），不再作为 T18 的环境缺口。
+
+### 4.1.3 VM 交互控制台实时链路（2026-11-19）
+
+此前通过 SSH 启动 VM host 时，`gdigrab` 报 `Failed to capture image (error 5)`；根因是 SSH 会话没有交互桌面。用 VirtualBox 控制台登录 `Admin` 后，`gdigrab` 可以正常抓取 1024×768 桌面：
+
+```text
+ffmpeg -f gdigrab -framerate 30 -i desktop -t 2 -c:v libx264 -preset ultrafast -f h264 vm_gdigrab.h264
+frame= 60 fps=30 ... video:359KiB
+```
+
+VM host（192.168.78.134:9473，旧 2026-11-18 构建）→ 宿主 client：
+
+```text
+HOST_STREAM frames=377 key_frames=13 bytes=7223123 elapsed_ms=20016 capture_fps=18.8 encode_fps=18.8
+CLIENT_READY codec=0 1920x1080 max_fps=60
+CLIENT_STREAM rx_frames=377 rx_bytes=7223123 decoded_frames=377 decoded_bytes=3126988800 \
+  first_frame_ms=39 elapsed_ms=19750 rx_fps=19.1 decode_fps=19.1
+CLIENT_PRESENT frames=377 sink=win32-window dropped=0 first_present_ms=2817 present_ms=19994 present_fps=18.9
+```
+
+这是真实的 VM 交互桌面 → gdigrab → libx264 → QUIC → 宿主解码/窗口 present 链路；60 帧/19 fps 的瓶颈是 VM 软件编码与虚拟 CPU，不是抓屏权限。VM 仅作 LAN 功能验证，不改变宿主 T18 的 59.2 fps 证据；VM 上运行的是 2026-11-18 01:35 构建的 4.7 MB 二进制，未包含后续 `max_fps`/音频改动。
 
 ## 4.2 音频链路（本地，2026-11-18）
 

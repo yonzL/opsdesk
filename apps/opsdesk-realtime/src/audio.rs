@@ -11,7 +11,7 @@ use std::thread;
 use std::time::{Duration, Instant};
 
 use anyhow::{anyhow, bail, Context, Result};
-use opsdesk_proto::{AudioPacket, AudioRed, JitterBuffer, AUDIO_RATE, MAX_RED_PACKETS};
+use aerlyn_wire::{AudioPacket, AudioRed, JitterBuffer, AUDIO_RATE, MAX_RED_PACKETS};
 
 const PT: u8 = 97;
 const SSRC: u32 = 0x4f50_5344;
@@ -208,7 +208,7 @@ impl AudioEngine {
             format!(
                 "v=0\n\
                  o=- 0 0 IN IP4 127.0.0.1\n\
-                 s=opsdesk\n\
+                 s=aerlyn\n\
                  c=IN IP4 127.0.0.1\n\
                  t=0 0\n\
                  m=audio {port} RTP/AVP {PT}\n\

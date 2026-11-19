@@ -6,7 +6,7 @@ target: docs/45-protocol-spec-v4.md
 related:
   - docs/41-protocol-spec-v3.md
   - docs/44-v3-vs-rustdesk-vnc-rdp.md
-  - crates/opsdesk-proto/
+  - crates/aerlyn-wire/
 ---
 
 # V4 实施计划（直连场景胜出或持平 Airhand）
@@ -20,22 +20,22 @@ related:
 |---|---|
 | V4 五编码矩阵、协商/回落、CodecConfig、质量档、注册表 | draft（`docs/45`） |
 | V3 直连 QUIC/通道/会话/文件/剪贴板/输入/光标/音频 继承 | draft（`docs/41`） |
-| `opsdesk-proto`：Codec 枚举、CodecCap、`select_codec`、36B 帧头、质量档 | **完成** |
-| `opsdesk-proto` 参考重写：`SupportedEncoding/Decoding`（RustDesk 形状）、`QualitySettings`（Airhand 形状）、`MediaHeader::decode_any`、extradata 校验 | **完成，33 tests** |
+| `aerlyn-wire`：Codec 枚举、CodecCap、`select_codec`、36B 帧头、质量档 | **完成** |
+| `aerlyn-wire` 参考重写：`SupportedEncoding/Decoding`（RustDesk 形状）、`QualitySettings`（Airhand 形状）、`MediaHeader::decode_any`、extradata 校验 | **完成，33 tests** |
 | **M1.5 控制面闭环**：VideoConfig/VideoReady/CodecConfig/VideoAdjusted/DecodeError/FrameAck JSON 编解码、未知 type 容错、5 个端到端模拟测试 | **完成，45 tests** |
-| **M1.6 service/client 地基**：`opsdesk-service` + `opsdesk-client-core` 依赖 opsdesk-proto；内存回环握手 → VideoConfig → VideoReady → CodecConfig → 媒体头 → FrameAck | **完成，68 tests** |
+| **M1.6 service/client 地基**：`opsdesk-service` + `opsdesk-client-core` 依赖 aerlyn-wire；内存回环握手 → VideoConfig → VideoReady → CodecConfig → 媒体头 → FrameAck | **完成，68 tests** |
 | **M1.7 协议库扩展**：完整 control 消息（25 类）、二进制 plane 固定头、`SessionMachine` 方向/状态机、错误码只增不改；service/client 已接状态机 | **完成，79 unit + 5 flow + 1 loopback = 85 tests** |
 | **0.4 版本策略**：当前 `0.4-dev` 可改线格式；库全平面完成 + T1–T22 达标 + 审计无漂移 + 用户批准后冻结 V4 | **已写入 docs/45 §0.0 / D-V4-19，见 docs/51** |
-| `cargo test -p opsdesk-proto` | 通过 |
+| `cargo test -p aerlyn-wire` | 通过 |
 
 ## 1. 里程碑
 
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | **M0 规格** | V4 §0–§9、注册表、T18–T22、一致性档 | 评审通过；表格/链接自检 |
-| **M1 纯逻辑** | 编码注册/协商/回落/帧头/质量档；参考 RustDesk/Airhand 重写 | `cargo test -p opsdesk-proto` 33 tests 全绿（已达成） |
+| **M1 纯逻辑** | 编码注册/协商/回落/帧头/质量档；参考 RustDesk/Airhand 重写 | `cargo test -p aerlyn-wire` 33 tests 全绿（已达成） |
 | **M1.5 控制面** | VideoConfig/VideoReady/CodecConfig/VideoAdjusted/DecodeError/FrameAck + 未知 type 容错 | 45 tests 全绿（已达成） |
-| **M1.6 service/client 地基** | `opsdesk-service` + `opsdesk-client-core` 依赖 opsdesk-proto；内存回环跑通握手/视频协商/帧 ack | 68 tests 全绿（已达成） |
+| **M1.6 service/client 地基** | `opsdesk-service` + `opsdesk-client-core` 依赖 aerlyn-wire；内存回环跑通握手/视频协商/帧 ack | 68 tests 全绿（已达成） |
 | **M2 传输骨架** | quinn + TLS1.3 + control/input/video/feedback 四平面；T3 file 流；重连/证书拒绝 | **loopback + VPS 真机通过（docs/48）**；未做丢包注入/应用层签名 |
 | **M3 H.264 + AV1** | 抓屏 DXGI、MF/ NVENC 硬编、解码、CodecConfig、会话内切换 | **编码基线 + 抓屏/解码通过（docs/49/50）**：H.264 338 fps、AV1 206.5 fps；H.264 10 s e2e 69.1；CodecConfig/会话内切换未接 |
 | **M4 五编码** | VP9/VP8（libvpx）、H.265、4:4:4/10-bit、LOSSLESS | T18/T19 全绿；T22 RAW 兜底 |
@@ -46,7 +46,7 @@ related:
 
 | crate/模块 | 任务 |
 |---|---|
-| `opsdesk-proto` | 已实现；后续加 codec 配置二进制、真实 ed25519 适配、fuzz |
+| `aerlyn-wire` | 已实现；后续加 codec 配置二进制、真实 ed25519 适配、fuzz |
 | `opsdesk-service` | 已实现协议核心：握手 + VideoConfig/Ready + CodecConfig + 媒体头 + FrameAck；后续接抓屏/编码/QUIC |
 | `opsdesk-client-core` | 已实现协议核心：握手 + 视频协商 + 帧 ack；后续接解码/渲染/QUIC |
 | `opsdesk-net` | **已实现 M2 传输验证**：quinn/TLS1.3/ALPN、四平面 + file 流、T1–T5 传输级测试、VPS 真机；后续 async `Connection` 适配 |
@@ -77,9 +77,9 @@ related:
 ## 5. 当前可复现
 
 ```powershell
-cd D:\dev_ai\opsdesk
-cargo test -p opsdesk-proto -p opsdesk-service -p opsdesk-net
-# opsdesk-proto: 62 unit + 5 flow = 67
+cd D:\dev_ai\aerlyn
+cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-net
+# aerlyn-wire: 62 unit + 5 flow = 67
 # opsdesk-service: 1 loopback
 # opsdesk-net: 1 M2 transport (T1–T5)
 # 合计 69 passed; 0 failed

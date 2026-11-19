@@ -8,7 +8,7 @@ use std::env;
 use std::path::{Path, PathBuf};
 use std::process::ExitCode;
 
-use opsdesk_proto::Codec;
+use aerlyn_wire::Codec;
 use opsdesk_codec::{
     synthetic_frames, EncoderConfig, FfmpegDecoder, FfmpegEncoder, FfmpegProbe, VideoDecoder,
     VideoEncoder,

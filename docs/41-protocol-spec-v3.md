@@ -1,7 +1,7 @@
 ---
-id: opsdesk-protocol-v3
+id: aerlyn-wirecol-v3
 type: architecture-design
-title: opsdesk 协议 V3（高性能通用远程桌面协议）
+title: aerlyn 协议 V3（高性能通用远程桌面协议）
 status: draft                 # 待你评审；V4（五编码）设计稿见 docs/45，批准后本文转 deprecated
 date: 2026-11-16
 version: 3.0                  # wire 上 proto_version = 300（major*100+minor）
@@ -13,7 +13,7 @@ references:
 tags: [protocol, quic, datagram, remote-desktop, h264]
 ---
 
-# opsdesk 协议 V3
+# aerlyn 协议 V3
 
 > **一句话**：控制面继续用可读 JSON，**媒体 / 输入 / 文件面全部二进制**；可靠流负责"必须到"，
 > QUIC DATAGRAM 负责"晚了没用"；每一帧都有 `frame_id / pts / ack`，每个 SLO 都有字段支撑。
@@ -104,7 +104,7 @@ V3 解决 v2 评审（[`40-protocol-review-v2.md`](40-protocol-review-v2.md)）�
 
 ### 4.1 QUIC（首选）
 
-- QUIC v1 + TLS 1.3，ALPN：`opsdesk/3`。
+- QUIC v1 + TLS 1.3，ALPN：`aerlyn/3`。
 - **只做直连**：客户端解析/输入 host 的 `IP:port` 后直接建 QUIC；没有 rendezvous、STUN/TURN、relay、打洞。连接失败就是失败，不做承载切换（唯一例外是 QUIC→TCP 的直连兜底，§4.2）。
 - **QUIC 1-RTT + TLS 1.3**；不使用 0-RTT（输入有重放风险）；重连走 `ResumeTicket`（§9.3）。
 - **DATAGRAM 扩展（RFC 9221）必须开启**（参数见下表），应用载荷 ≤ 1100 B。
@@ -127,7 +127,7 @@ V3 解决 v2 评审（[`40-protocol-review-v2.md`](40-protocol-review-v2.md)）�
 
 ### 4.2 TCP 降级 profile
 
-- ALPN：`opsdesk/3-tcp`；魔数 `OPSD3\n` + TLS 1.3 + `[u8 channel][u32 len][payload]`。
+- ALPN：`aerlyn/3-tcp`；魔数 `OPSD3\n` + TLS 1.3 + `[u8 channel][u32 len][payload]`。
 - **明确降级契约**（不是"性能受限"四个字）：
 
 | 平面 | TCP 上限 |
@@ -152,13 +152,13 @@ V3 解决 v2 评审（[`40-protocol-review-v2.md`](40-protocol-review-v2.md)）�
 - `proto_version: u16 = major*100 + minor`；本版 **300**。
 - **ALPN 决定外壳与 major**；`Hello.proto_version` 决定消息语义的 minor。
 - 规则（单一真源，全部写死）：
-  1. ALPN 只带 major（`opsdesk/3`），**不带 minor**；合法 `proto_version` 集 = `{300}`（次版 301 递增）；
+  1. ALPN 只带 major（`aerlyn/3`），**不带 minor**；合法 `proto_version` 集 = `{300}`（次版 301 递增）；
   2. `Hello.proto_version` 的 major 必须等于 ALPN major，否则 `UnsupportedVersion`；
   3. `effective = min(hello_minor, host_max_minor)`，再量化到合法集（`host_max_minor` = 本端已实现的最大 minor，本版为 0）；
   4. `Hello.proto_version` **必填**，缺失 → `ProtocolError`；
   5. host 在 `Welcome.proto_version` **回写** `effective`，客户端必须采用；
   6. minor 高于本端 → 按 `min` 降级继续，不拒绝；ALPN major 无交集 = TLS 握手失败，**没有线上错误码**，客户端文案固定为"协议版本不兼容"，不得写成"网络超时"。
-- v2 线（ALPN `opsdesk/2`、`opsdesk/2-tcp`）只由 §22 的适配器处理，**不与 V3 混用**。
+- v2 线（ALPN `aerlyn/2`、`aerlyn/2-tcp`）只由 §22 的适配器处理，**不与 V3 混用**。
 
 ---
 
@@ -280,7 +280,7 @@ dgrm : [u8 kind][u8 flags][u16 len][payload]        len ≤ 1100
 
 ```
 client                                             host
-  ── TLS 1.3（ALPN opsdesk/3）────────────────────▶
+  ── TLS 1.3（ALPN aerlyn/3）────────────────────▶
   ── Hello{proto_version, public_b64, actor_host,
            caps, caps_required, caps_ext, share,
            client_nonce} ──────────────────────────▶
@@ -662,7 +662,7 @@ H: FileDone{task_id, ok, size, error_code?}
 
 ## 20. 安全
 
-- TLS 1.3 only（`protocol_versions = [TLS13]`，不协商 1.2）；ALPN `opsdesk/3` / `opsdesk/3-tcp`。
+- TLS 1.3 only（`protocol_versions = [TLS13]`，不协商 1.2）；ALPN `aerlyn/3` / `aerlyn/3-tcp`。
 - 证书：host/client 各一张自签 ed25519，有效期 **2 年**，SPKI pin；到期/轮换需显式 `--repin`。
 - 身份：§9.2 签名；`host_fp` 必须等于本次 TLS 证书 SPKI。
 - token：§9.3；重放表保留 60 s。
@@ -691,7 +691,7 @@ H: FileDone{task_id, ok, size, error_code?}
 
 ## 22. 与 v2 的迁移
 
-- **双栈**：host 可同时监听 `opsdesk/3`、`opsdesk/3-tcp`、`opsdesk/2`、`opsdesk/2-tcp`。
+- **双栈**：host 可同时监听 `aerlyn/3`、`aerlyn/3-tcp`、`aerlyn/2`、`aerlyn/2-tcp`。
 - **v2 适配器**：把 v2 的 JSON `Request/Response` 映射到 V3 内部服务；v2 客户端得到 ch2 JPEG（走 V3 编码器，q=70）与 v2 四通道语义；**不把 v2 消息混进 V3 连接**。
 - **v1**：不支持（v2 已用 `--legacy-tcp` 过渡）；V3 起删除明文路径。
 - **证书/身份**：`keys.json` 不变；首次启动生成新的 V3 TLS 证书，客户端需重新 TOFU（一次显式确认）。

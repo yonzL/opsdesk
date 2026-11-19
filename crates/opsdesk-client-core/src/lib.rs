@@ -1,27 +1,31 @@
-//! opsdesk-client 的协议核心：基于 opsdesk_proto 完成握手、VideoConfig、VideoReady、
+//! opsdesk-client 的协议核心：基于 aerlyn_wire 完成握手、VideoConfig、VideoReady、
 //! CodecConfig，并提供常驻 `ClientSession` 收发 control 与六个数据平面。
 //! UI/渲染/解码器不在本 crate 范围。
 
 use std::io;
 
+pub mod heartbeat;
 pub mod watchdog;
 
+pub use heartbeat::{Heartbeat, HeartbeatAction, DEFAULT_INTERVAL_MS, DEFAULT_MAX_MISSES};
 pub use watchdog::{
     run_session_with_watchdog, run_with_watchdog, SessionRunError, WatchdogError, WatchdogPolicy,
     WatchdogSession,
 };
 
-use opsdesk_proto::{
+use aerlyn_wire::{
     channel, client_handshake, client_resume,
     data::{ClipAck, CursorPos, FileAck, InputBatch, InputError, InputEvent},
     payload::{AudioFrame, ClipData, FileChunk, FileChunkZstdPayload, PayloadError},
     plane::type_id,
     plane_message::PlaneMessage,
     ClientConfig as HandshakeClientConfig, CodecConfig, Connection, ControlMessage,
-    DecodedPlaneEvent, FileEnd, FileResumeHint, FrameAck, HandshakeError, MachineError, MediaError,
-    MediaHeader, NetReport, PlaneEvent, PlaneIo, RequestKeyframe, Role, Session, SessionMachine,
-    Side, Signer, SliceNack, StreamEnd, StreamHello, VideoConfig, VideoReady, CH_AUDIO,
-    CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
+    DecodedPlaneEvent, FileEnd, FileResumeHint, FragmentError, FrameAck, HandshakeError,
+    MachineError, MediaError, MediaHeader, NetReport, PlaneEvent, PlaneIo, Pong, ReassembledFrame,
+    RequestKeyframe, Role, Session, SessionMachine, Side, Signer, SliceNack, SliceRecovery,
+    StreamEnd, StreamHello, VideoConfig, VideoDatagram, VideoDatagramError, VideoDatagramFrame,
+    VideoDatagramReassembler, VideoReady, VideoReassembler, CH_AUDIO, CH_CLIPBOARD, CH_CURSOR,
+    CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
 
 pub struct ClientConfig {
@@ -47,6 +51,8 @@ pub enum ClientError {
     Machine(MachineError),
     Input(InputError),
     Payload(PayloadError),
+    Fragment(FragmentError),
+    VideoDatagram(VideoDatagramError),
     Protocol(String),
 }
 
@@ -75,9 +81,20 @@ impl From<InputError> for ClientError {
         Self::Input(e)
     }
 }
+impl From<FragmentError> for ClientError {
+    fn from(e: FragmentError) -> Self {
+        Self::Fragment(e)
+    }
+}
 impl From<PayloadError> for ClientError {
     fn from(e: PayloadError) -> Self {
         Self::Payload(e)
+    }
+}
+
+impl From<VideoDatagramError> for ClientError {
+    fn from(e: VideoDatagramError) -> Self {
+        Self::VideoDatagram(e)
     }
 }
 
@@ -132,6 +149,7 @@ pub fn connect<C: Connection>(
         0,
         &ack.encode(),
     )?;
+    conn.flush()?;
 
     Ok(Connected {
         session,
@@ -161,6 +179,8 @@ pub struct ClientSession<C: Connection> {
     pub ready: VideoReady,
     pub codec_config: CodecConfig,
     pub io: PlaneIo<C>,
+    /// 默认可靠视频路径的缺片恢复状态；收帧时自动 NACK/20 ms 请求关键帧。
+    pub recovery: SliceRecovery,
 }
 
 impl<C: Connection> ClientSession<C> {
@@ -195,6 +215,7 @@ impl<C: Connection> ClientSession<C> {
             ready: ready.expect("ready set"),
             codec_config: codec_config.expect("codec config set"),
             io,
+            recovery: SliceRecovery::new(),
         })
     }
 
@@ -217,6 +238,7 @@ impl<C: Connection> ClientSession<C> {
             ready,
             codec_config,
             io,
+            recovery: SliceRecovery::new(),
         })
     }
 
@@ -244,6 +266,7 @@ impl<C: Connection> ClientSession<C> {
                     ready,
                     codec_config,
                     io,
+                    recovery: SliceRecovery::new(),
                 })
             }
             Err(HandshakeError::ResumeDenied(_)) => Self::connect(conn, cfg, signer),
@@ -284,6 +307,41 @@ impl<C: Connection> ClientSession<C> {
     pub fn send_control(&mut self, msg: &ControlMessage) -> Result<(), ClientError> {
         self.io.send_control(msg)?;
         Ok(())
+    }
+
+    /// Drive the R3 heartbeat; returns the ping sequence when one was sent.
+    pub fn heartbeat_poll(
+        &mut self,
+        heartbeat: &mut Heartbeat,
+        now_ms: u64,
+    ) -> Result<Option<u32>, ClientError> {
+        match heartbeat.poll(now_ms) {
+            HeartbeatAction::Idle => Ok(None),
+            HeartbeatAction::SendPing(ping) => {
+                let seq = ping.seq;
+                self.send_control(&ControlMessage::Ping(ping))?;
+                Ok(Some(seq))
+            }
+            HeartbeatAction::Dead { misses, last_seq } => Err(ClientError::Protocol(format!(
+                "heartbeat timeout after {misses} misses (last seq {last_seq:?})"
+            ))),
+        }
+    }
+
+    /// Feed a received pong back into the heartbeat monitor.
+    pub fn heartbeat_on_pong(
+        &mut self,
+        heartbeat: &mut Heartbeat,
+        pong: &Pong,
+        now_ms: u64,
+    ) -> bool {
+        let matched = heartbeat.on_pong(pong, now_ms);
+        if matched {
+            if let Some(rtt_ms) = heartbeat.last_rtt_ms() {
+                self.io.machine_mut().sample_rtt(rtt_ms);
+            }
+        }
+        matched
     }
 
     pub fn send_frame(
@@ -375,6 +433,21 @@ impl<C: Connection> ClientSession<C> {
         self.send_frame(CH_AUDIO, type_id::audio::AUDIO_FRAME, 0, &body)
     }
 
+    /// 通过 QUIC DATAGRAM 发送一个音频帧（不重传，RED/jitter 由上层负责）。
+    pub fn send_audio_datagram(&mut self, frame: &AudioFrame) -> Result<(), ClientError> {
+        let body = frame.encode()?;
+        self.io.send_datagram(&body)?;
+        Ok(())
+    }
+
+    /// 接收一个音频 DATAGRAM；没有可读 datagram 时返回 None。
+    pub fn recv_audio_datagram(&mut self) -> Result<Option<AudioFrame>, ClientError> {
+        let Some(body) = self.io.recv_datagram()? else {
+            return Ok(None);
+        };
+        Ok(Some(AudioFrame::decode(&body)?))
+    }
+
     pub fn send_stream_hello(&mut self, hello: &StreamHello) -> Result<(), ClientError> {
         self.send_frame(CH_VIDEO, type_id::video::STREAM_HELLO, 0, &hello.encode())
     }
@@ -403,6 +476,34 @@ impl<C: Connection> ClientSession<C> {
 
     pub fn request_keyframe(&mut self, request: &RequestKeyframe) -> Result<(), ClientError> {
         self.send_control(&ControlMessage::RequestKeyframe(*request))
+    }
+
+    /// 记录缺片并在首次发现时发送 `SliceNack`。
+    pub fn observe_slice_recovery(
+        &mut self,
+        recovery: &mut SliceRecovery,
+        frame_id: u32,
+        missing_bitmap: u64,
+        now_ms: u64,
+    ) -> Result<Option<SliceNack>, ClientError> {
+        let nack = recovery.observe(frame_id, missing_bitmap, now_ms);
+        if let Some(nack) = &nack {
+            self.send_slice_nack(nack)?;
+        }
+        Ok(nack)
+    }
+
+    /// 20 ms 仍未补齐时发送一次 `RequestKeyframe`。
+    pub fn poll_slice_recovery(
+        &mut self,
+        recovery: &mut SliceRecovery,
+        now_ms: u64,
+    ) -> Result<Option<RequestKeyframe>, ClientError> {
+        let request = recovery.poll(now_ms);
+        if let Some(request) = &request {
+            self.request_keyframe(request)?;
+        }
+        Ok(request)
     }
 
     /// 接收一个原始（未压缩）文件流，把每个块交给 `accept` 并回 `FileAck`。
@@ -526,6 +627,19 @@ impl<C: Connection> ClientSession<C> {
 
     pub fn recv(&mut self) -> Result<PlaneEvent, ClientError> {
         let event = self.io.recv()?;
+        self.post_recv(event)
+    }
+
+    /// 带超时接收；超时返回 `ClientError::Io(WouldBlock)`。
+    pub fn recv_timeout(
+        &mut self,
+        timeout: std::time::Duration,
+    ) -> Result<PlaneEvent, ClientError> {
+        let event = self.io.recv_timeout(timeout)?;
+        self.post_recv(event)
+    }
+
+    fn post_recv(&mut self, event: PlaneEvent) -> Result<PlaneEvent, ClientError> {
         if let PlaneEvent::Frame(frame) = &event {
             if frame.channel == CH_VIDEO && frame.type_id == type_id::video::VIDEO_FRAME {
                 if let Ok(header) = MediaHeader::decode(&frame.payload) {
@@ -536,6 +650,58 @@ impl<C: Connection> ClientSession<C> {
         Ok(event)
     }
 
+    /// 收一个完整的视频帧；控制消息/其它平面帧在循环中跳过。
+    /// 同一 `frame_id` 的切片由调用方持有的 `VideoReassembler` 重组。
+    pub fn recv_video_frame(
+        &mut self,
+        reassembler: &mut VideoReassembler,
+    ) -> Result<Option<ReassembledFrame>, ClientError> {
+        loop {
+            let now_ms = aerlyn_wire::timeouts::unix_ms();
+            if let Some(request) = self.recovery.poll(now_ms) {
+                self.request_keyframe(&request)?;
+            }
+            match self.recv()? {
+                PlaneEvent::Control(_) => {}
+                PlaneEvent::Frame(frame) => {
+                    if frame.channel != CH_VIDEO || frame.type_id != type_id::video::VIDEO_FRAME {
+                        continue;
+                    }
+                    let header = MediaHeader::decode(&frame.payload)?;
+                    let hdr_len = header.hdr_len();
+                    if hdr_len > frame.payload.len() {
+                        return Err(ClientError::Protocol(
+                            "video header exceeds frame payload".into(),
+                        ));
+                    }
+                    if let Some(done) = reassembler.push(&header, &frame.payload[hdr_len..])? {
+                        self.recovery.complete(header.frame_id);
+                        return Ok(Some(done));
+                    }
+                    let missing = reassembler.missing_bitmap();
+                    if let Some(nack) = self.recovery.observe(header.frame_id, missing, now_ms) {
+                        self.send_slice_nack(&nack)?;
+                    }
+                }
+            }
+        }
+    }
+
+    /// 收一个视频 DATAGRAM 并尝试重组；没有完整帧时返回 None。
+    ///
+    /// 视频 datagram 与可靠视频流是两条路径；调用方应循环拉取，直到
+    /// 重组器返回完整帧或本轮 datagram 读空。
+    pub fn recv_video_datagram(
+        &mut self,
+        reassembler: &mut VideoDatagramReassembler,
+    ) -> Result<Option<VideoDatagramFrame>, ClientError> {
+        let Some(bytes) = self.io.recv_datagram()? else {
+            return Ok(None);
+        };
+        let datagram = VideoDatagram::decode(&bytes)?;
+        Ok(reassembler.push(datagram)?)
+    }
+
     pub fn recv_decoded(&mut self) -> Result<DecodedPlaneEvent, ClientError> {
         match self.recv()? {
             PlaneEvent::Control(msg) => Ok(DecodedPlaneEvent::Control(msg)),
@@ -544,4 +710,18 @@ impl<C: Connection> ClientSession<C> {
                 .map_err(|e| ClientError::Protocol(e.to_string())),
         }
     }
+}
+
+/// 默认多流入口：在同一个 QUIC 连接上打开 8 条按平面 bidi 流，再跑完整会话。
+///
+/// 单流兼容仍用 [`connect`]；本函数只是把 [`opsdesk_net::plane_conn::PlaneConnection`]
+/// 接到同一套握手/协商/六平面编排上。
+pub fn connect_multistream(
+    conn: quinn::Connection,
+    handle: tokio::runtime::Handle,
+    cfg: &ClientConfig,
+    signer: &dyn Signer,
+) -> Result<Connected, ClientError> {
+    let plane = opsdesk_net::plane_conn::PlaneConnection::open(conn, handle)?;
+    connect(plane, cfg, signer)
 }

@@ -1,12 +1,12 @@
 //! VPS 客户端：握手 + 四平面 + 视频/文件吞吐。
 //!
-//! `m2_client --full --server 192.129.220.76:4433 --name opsdesk.test --ca certs/ca.crt --file-mb 16`
+//! `m2_client --full --server 192.129.220.76:4433 --name aerlyn.test --ca certs/ca.crt --file-mb 16`
 
 use std::time::{Duration, Instant};
 
-use anyhow::{Context, Result};
 use opsdesk_net::{client_endpoint_with_ca, client_handshake, read_msg, write_msg};
-use opsdesk_proto::{FrameAck, InputBatch, InputEvent, MediaHeader};
+use aerlyn_wire::{FrameAck, InputBatch, InputEvent, MediaHeader};
+use anyhow::{Context, Result};
 use serde_json::json;
 
 const INPUT_BATCHES: usize = 1000;
@@ -15,7 +15,7 @@ const VIDEO_FRAMES: u32 = 120;
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut server = "192.129.220.76:4433".to_owned();
-    let mut name = "opsdesk.test".to_owned();
+    let mut name = "aerlyn.test".to_owned();
     let mut ca = "certs/ca.crt".to_owned();
     let mut full = false;
     let mut file_mb = 16usize;

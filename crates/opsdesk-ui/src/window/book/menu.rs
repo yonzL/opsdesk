@@ -187,7 +187,7 @@ impl GroupMenuItem {
 /// 见 `gpui-pre-0.3.12/src/action.rs:25-41`）。`no_json` 免掉序列化绑定
 /// （`derive_action.rs:121-128`）：这些动作只由菜单直接派发，不从 keymap JSON 建。
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
-#[action(namespace = opsdesk_book, no_json)]
+#[action(namespace = aerlyn_book, no_json)]
 pub struct GroupAction {
     /// 组下标（`BookView::groups` 的 0 基下标）。
     pub group: usize,
@@ -249,7 +249,7 @@ impl HostMenuItem {
 
 /// 主机菜单被点中的动作：带上组下标与主机下标。
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
-#[action(namespace = opsdesk_book, no_json)]
+#[action(namespace = aerlyn_book, no_json)]
 pub struct HostAction {
     /// 组下标。
     pub group: usize,
@@ -295,7 +295,7 @@ impl BlankMenuItem {
 /// 空白处菜单被点中的动作（没有下标：作用于「最后一个分组 / 整本通讯录」，
 /// 具体落点由 `apply_menu` 决定，见 `book_window.rs:483-512`）。
 #[derive(Clone, Debug, PartialEq, Eq, Action)]
-#[action(namespace = opsdesk_book, no_json)]
+#[action(namespace = aerlyn_book, no_json)]
 pub struct BlankAction {
     /// 点了哪一项。
     pub item: BlankMenuItem,

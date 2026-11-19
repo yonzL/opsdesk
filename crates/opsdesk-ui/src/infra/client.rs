@@ -310,7 +310,7 @@ mod tests {
     use crate::infra::agent::{serve_once, AgentConfig, BoundKeys};
 
     fn keys(name: &str) -> (KeyPair, std::path::PathBuf) {
-        let dir = std::env::temp_dir().join(format!("opsdesk-cli-{name}-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-cli-{name}-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
@@ -324,7 +324,7 @@ mod tests {
     #[test]
     fn signed_handshake_reports_control_and_rtt() {
         let (ctrl, key_path) = keys("ok");
-        let inbox = std::env::temp_dir().join(format!("opsdesk-cli-inbox-{}", std::process::id()));
+        let inbox = std::env::temp_dir().join(format!("aerlyn-cli-inbox-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&inbox);
         let cfg = AgentConfig {
             keys: BoundKeys {
@@ -376,7 +376,7 @@ mod tests {
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
         seed[0] = 11;
         let mon = KeyPair::from_seed(&seed);
-        let dir = std::env::temp_dir().join(format!("opsdesk-cli-mon-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-cli-mon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mon_path = dir.join("mon.key");
@@ -412,7 +412,7 @@ mod tests {
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
         seed[0] = 21;
         let mon = KeyPair::from_seed(&seed);
-        let dir = std::env::temp_dir().join(format!("opsdesk-frame-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-frame-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mon_path = dir.join("mon.key");
@@ -507,7 +507,7 @@ mod tests {
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
         seed[0] = 31;
         let mon = KeyPair::from_seed(&seed);
-        let dir = std::env::temp_dir().join(format!("opsdesk-in-mon-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-in-mon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mon_path = dir.join("mon.key");
@@ -565,7 +565,7 @@ mod tests {
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
         seed[0] = 41;
         let mon = KeyPair::from_seed(&seed);
-        let dir = std::env::temp_dir().join(format!("opsdesk-monops-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-monops-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mon_path = dir.join("mon.key");
@@ -635,7 +635,7 @@ mod tests {
         let mut seed = [0u8; crate::infra::keys::SEED_LEN];
         seed[0] = 51;
         let mon = KeyPair::from_seed(&seed);
-        let dir = std::env::temp_dir().join(format!("opsdesk-rwmon-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-rwmon-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         std::fs::create_dir_all(&dir).unwrap();
         let mon_path = dir.join("mon.key");

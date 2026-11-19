@@ -101,7 +101,7 @@ mod tests {
     fn write_then_read_roundtrip() {
         let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 无桌面会话（服务上下文）时可能打不开剪贴板：允许失败，但不能 panic
-        let probe = "opsdesk-clipboard-probe";
+        let probe = "aerlyn-clipboard-probe";
         match set_text(probe) {
             Ok(()) => {
                 let got = get_text().unwrap_or_default();

@@ -147,8 +147,8 @@ fn present_thread(
         }
     }
 
-    let class_name: Vec<u16> = "OpsdeskRealtimeWindow\0".encode_utf16().collect();
-    let title: Vec<u16> = "opsdesk realtime\0".encode_utf16().collect();
+    let class_name: Vec<u16> = "AerlynRealtimeWindow\0".encode_utf16().collect();
+    let title: Vec<u16> = "aerlyn realtime\0".encode_utf16().collect();
     let hinstance = unsafe { GetModuleHandleW(null()) };
     let brush: HBRUSH = unsafe { CreateSolidBrush(0x0010_1010) };
 

@@ -1,10 +1,10 @@
-# T1–T22 验收矩阵（0.4-dev 快照）
+# T1–T22 验收矩阵（0.4.0 快照）
 
-> 快照时间：2026-11-18。协议仍是 `0.4-dev`，不是冻结的 V4。
+> 快照时间：2026-11-19。协议是 `0.4.0` 开发线；T1–T22 全绿是验收输入，不是 1.0.0 冻结结论。docs/58 仍有 D3–D9/P1 缺口，冻结需这些条款关闭后由用户明确批准。
 > 判据来源：V3 T1–T15 见 `docs/41-protocol-spec-v3.md:706-720`；V4 T16–T22 见
 > `docs/45-protocol-spec-v4.md` §6.1。
 > 状态：**绿 = 有可复现证据且满足判据；黄 = 只实现了一部分或只有局部证据；红 = 未实现/未测/不满足**。
-> 本表不允许把“设计”或“局部单测”当成达标；冻结候选的逐项证据与边界见 `docs/52-protocol-drift-audit.md`。
+> 本表不允许把“设计”或“局部单测”当成达标；逐项证据与边界见 `docs/52-protocol-drift-audit.md`，条款级缺口与收敛路线见 `docs/58`、`docs/59`。
 
 ## 1. 汇总
 
@@ -14,7 +14,7 @@
 | 黄 | 0 |
 | 红 | 0 |
 
-当前结论：**22/22 绿（T1–T22），具备冻结候选资格，但仍需用户批准后才冻结为 V4**。
+当前结论：**22/22 绿（T1–T22）**。主场景按 LAN-only 验收，P0 的 R1/R3/R4/R2 结构/回归已完成；WAN 数据只作适用性参考，不作为冻结门槛。1.0.0 冻结仍需全量回归、文档/代码审计无漂移和用户明确批准。
 
 ## 2. 矩阵
 
@@ -29,8 +29,8 @@
 | T7 | 未鉴权洪泛 | `AdmissionLimiter` 全局 64、每 IP 8、30 s 宽限；握手 control 上限 128 KiB（`read_control_msg_limit`）；`admission_state_stays_below_eight_mib` 在 Windows 采样工作集增量；`lan_probe` accept 前检查，超限回 `SERVER_ADMISSION_BUSY` | 绿 | 限流状态只保留计数器，不缓存握手消息；4 个 admission 单测 + 1 个 channel 上限单测 |
 | T8 | 4K30 | `h264_amf -hw_encoding 1 -usage ultralowlatency` 编码 3840×2160@30、2 s/60 帧：墙钟 0.521 s（约 115 fps），文件 5,292,536 B（约 21.2 Mbps）；ffmpeg 解码 60 帧墙钟 0.230 s（约 260.9 fps），`ffprobe` 60/60 帧；软件 libx264 4K30 只有 22.1 fps，不作为实时证据 | 绿 | 硬件 H.264 4K30 离线编解码已证；4K 实时会话/HUD 未接 |
 | T9 | 4 会话并发 | `four_concurrent_quic_sessions_share_aggregate_bandwidth`：4 条独立 QUIC 连接同时握手，4 个 `HostSession` 共享 `BandwidthBudget::new(8_000, 64 KiB)`；每会话先发 1 帧，再各尝试 100 帧，所有会话都收到首帧，聚合发送被预算拒绝一部分（`taken_bytes < attempted`）；预算单测覆盖 8 Mbps 补充与 64 KiB 突发上限 | 绿 | 真实 4 连接并发与共享总预算；故障注入为发送侧预算拒绝，不是公网带宽整形 |
-| T10 | TCP 降级 | `opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；`tcp_tls_runs_full_handshake_and_negotiation` 在 rustls TCP 上以 ALPN `opsdesk/4-tcp` 跑完 HostSession/ClientSession 握手与 H264/15 fps/4 Mbps 协商；`TcpProfile` 固定 256 KiB/15 fps/4 Mbps/无音频；测试输出 `CLIENT_HUD transport=TCP alpn=opsdesk/4-tcp` | 绿 | 显式 TCP 传输；UDP→TCP 自动切换未做；HUD 是控制台标记，不是桌面 overlay；无 4K |
-| T11 | 音频 200 ms 抖动 | `opsdesk-proto::audio` 的 `JitterBuffer` 目标 20–200 ms、EWMA 抖动、RED 补包与乱序/200 ms 上界单测；`opsdesk-realtime` 本地 Opus 链路：3147 个 RED 条目/984 个包播放、dropped=0、target=50 ms、max_jitter=0、p95=71 ms；无 OS 级网络抖动注入 | 绿 | 协议级抖动缓冲/RED 已达标；真实 200 ms 网络抖动与 A/V sync 开关在 T20 继续 |
+| T10 | TCP 降级 | `opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；`tcp_tls_runs_full_handshake_and_negotiation` 在 rustls TCP 上以 ALPN `aerlyn/4-tcp` 跑完 HostSession/ClientSession 握手与 H264/15 fps/4 Mbps 协商；`TcpProfile` 固定 256 KiB/15 fps/4 Mbps/无音频；测试输出 `CLIENT_HUD transport=TCP alpn=aerlyn/4-tcp` | 绿 | 显式 TCP 传输；UDP→TCP 自动切换未做；HUD 是控制台标记，不是桌面 overlay；无 4K |
+| T11 | 音频 200 ms 抖动 | `aerlyn-wire::audio` 的 `JitterBuffer` 目标 20–200 ms、EWMA 抖动、RED 补包与乱序/200 ms 上界单测；`opsdesk-realtime` 本地 Opus 链路：3147 个 RED 条目/984 个包播放、dropped=0、target=50 ms、max_jitter=0、p95=71 ms；无 OS 级网络抖动注入 | 绿 | 协议级抖动缓冲/RED 已达标；真实 200 ms 网络抖动与 A/V sync 开关在 T20 继续 |
 | T12 | v2 客户端连 V4 host | `opsdesk-service::v2::v2_accept` 读 v2 JSON Hello/Auth（proto>=2、channel 0、base64 公钥/签名），验签后回 `Welcome::Ok`，`v2_ping` 回 Pong；单测 `v2_client_handshakes_and_pings_v4_service` 覆盖握手与 Ping/Pong | 绿 | v2 控制面适配已通；v2 数据面/媒体流未接，0.4 线不承诺 |
 | T13 | `max_fps` = 30/60/0 | `HostSession::apply_video_config` + `paused`/`fps_cap`/`last_video_pts_us`：运行时 30 fps 按 pts 隔帧（16.666 ms 的帧被丢弃、34 ms 的帧发送）；`max_fps=0` 只发 `VideoReady{max_fps:0}`、不再发视频帧；恢复发 `VideoReady` 并强制下一帧 KEY，非 KEY 返回协议错误；测试 `max_fps_pauses_and_resumes_with_keyframe` 覆盖 30→0→60、暂停无帧、恢复 KEY、`frame_id` 10/12/15 | 绿 | 发送侧限帧与暂停/恢复已达标；真实编码器在 30/60 间的动态调整仍可接入实时 app |
 | T14 | 4 会话 active 切换 | `ViewerSet::switch_active` 在 4 viewer 中切换 foreground：切换后新 active 300 帧全发，旧 active 降为后台 <100 帧，`plan()` 跟随新 active codec；测试 `active_switch_moves_foreground_budget_among_four_viewers` | 绿 | 协议级调度器模拟已达标；真实 4 条 QUIC 会话与共享编码器未接线 |
@@ -46,7 +46,7 @@
 ## 3. 可复现命令
 
 ```bash
-cargo test -p opsdesk-proto -p opsdesk-service -p opsdesk-client-core --offline
+cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core --offline
 cargo test -p opsdesk-net --test sync_conn --offline
 ```
 
@@ -58,25 +58,25 @@ lan_probe server --bind 0.0.0.0:9444 --cert certs/server.crt --key certs/server.
   --out received.bin --size 307207 --zstd --level 3
 
 # 客户端
-lan_probe client --addr 192.168.99.244:9444 --ca certs/ca.crt --server-name opsdesk.test
+lan_probe client --addr 192.168.99.244:9444 --ca certs/ca.crt --server-name aerlyn.test
 lan_probe send-file --path source.bin --block 65536 --zstd --level 3
 
 # T3：本地 500 MB 多流上传（原始/zstd）
 lan_probe server --bind 127.0.0.1:9463 --cert certs/server.crt --key certs/server.key \
   --out target/t3_500m_recv.bin --size 524288000 --multistream
-lan_probe send-file --addr 127.0.0.1:9463 --ca certs/ca.crt --server-name opsdesk.test \
+lan_probe send-file --addr 127.0.0.1:9463 --ca certs/ca.crt --server-name aerlyn.test \
   --multistream --path target/t3_500m.bin --block 65536
 
 # T3：本地 500 MB 多流下载
 lan_probe server --bind 127.0.0.1:9475 --cert certs/server.crt --key certs/server.key \\
   --source target/t3_500m.bin --multistream
-lan_probe recv-file --addr 127.0.0.1:9475 --ca certs/ca.crt --server-name opsdesk.test \\
+lan_probe recv-file --addr 127.0.0.1:9475 --ca certs/ca.crt --server-name aerlyn.test \\
   --multistream --out target/t3_recv.bin --size 524288000 --block 65536
 ```
 
 ## 4. 结论
 
 当前是 **22 绿 / 0 黄 / 0 红**。T1–T22 的汇总计数已由 `spec_consistency::acceptance_matrix_counts_match_docs` 锁定；逐项证据仍需按本表复验。
-本轮只把判据、证据和缺口固定下来，避免把局部测试当成 V4 达标。
-表格行数与状态计数已由 `crates/opsdesk-proto/tests/spec_consistency.rs` 的
+本轮只把判据、证据和缺口固定下来，避免把局部测试当成 V4 达标。1.0.0 冻结审计与前置条件见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)；22/0/0 是冻结输入，不是自动批准。
+表格行数与状态计数已由 `crates/aerlyn-wire/tests/spec_consistency.rs` 的
 `acceptance_matrix_counts_match_docs` 锁定，并同步检查 docs/51、docs/52。

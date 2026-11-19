@@ -155,7 +155,7 @@ related:
 - **证据**：RFB 只把服务端版本当上限、行为绑客户端声明值（`tvnc/rfb-sconn/RfbInitializer.cpp:81-89`）；FreeRDP `MIN(server,client)` + 白名单（`frdp/libfreerdp/core/gcc.c:210-243`）；ALPN 无交集 = TLS 握手失败，应用层拿不到说话机会（`frdp/libfreerdp/core/nego.c:1304-1383`）。
 - **后果**：v3 客户端连 v2 服务端时，ALPN 落 2 而 Hello 说 3——没有条款说谁覆盖谁；滚动升级会**静默按 2 运行而 UI 以为自己是 3**，或把「连接失败」误报成网络问题。
 - **改写（§3.1/§4.2）**：写死 `effective_ver = min(alpn_ver, hello_ver)`，合法集 `{1,2}`；`Hello.proto_version` 必填；host 在 `Welcome::Ok.proto_version` 回写生效值并权威；不一致时**照 min 继续**而不是拒绝（除 ALPN 无交集）。版本探测前移到 TLS 之前，否则明写「无 code 4」。
-- **验收**：T5b —— 构造 ALPN=`opsdesk/2` + `proto_version=3`，服务端必须回 `Ok{proto_version=2}` 且后续全按 2；ALPN=`opsdesk/9` 必须连不上，客户端错误文案不得写成「网络超时」。
+- **验收**：T5b —— 构造 ALPN=`aerlyn/2` + `proto_version=3`，服务端必须回 `Ok{proto_version=2}` 且后续全按 2；ALPN=`aerlyn/9` 必须连不上，客户端错误文案不得写成「网络超时」。
 
 ### P0-07 没有 QoS 闭环：无 ack、无队列深度、无丢包/解码耗时
 
@@ -289,7 +289,7 @@ related:
 |---|---|---|---|---|
 | **A. v2.1 勘误 + 帧协议** | E-01…E-14 全部；P-0 三态读；`FrameHeader`/`FrameRequest`/`FrameAck`/`RequestKeyframe`；ch5 heartbeat；未鉴权配额；TCP 降级契约 | 改 ch2 载荷（新增通道，不欠债）；ch0 加 3 条消息 | 1080p ≥15 fps；ack 覆盖 100%；500 MB ≥99% 线效率；未知消息容忍 C4' 全绿 | 1.5–2 周 |
 | **B. v2.2 编码与交互** | `CodecCaps` + H.264 硬编 + IDR-only；脏区 + 光标通道；输入 datagram + scancode/mods/rel + `InputStatus`；剪贴板多格式；`List` 分页；块级 digest；音频 | 新增 ch4/ch5；ch0 加 6 条消息；caps 扩 | 1080p60 ≤8 Mbps；静态 ≤100 kbps；2% 丢包下输入 p95 ≤50 ms；光标 60 Hz | 2–3 周 |
-| **C. v3 通用** | `ResumeTicket`；`carrier/relay_id` 预留；多客户端 share 策略；剪贴板文件；TLV 扩展注册表；错误分层 | ch0 加字段/消息；ALPN `opsdesk/3` | 重连 ≤150 ms；中继路径消息不变；两会话共享/抢占语义可测 | 3–4 周 |
+| **C. v3 通用** | `ResumeTicket`；`carrier/relay_id` 预留；多客户端 share 策略；剪贴板文件；TLV 扩展注册表；错误分层 | ch0 加字段/消息；ALPN `aerlyn/3` | 重连 ≤150 ms；中继路径消息不变；两会话共享/抢占语义可测 | 3–4 周 |
 
 > 阶段 A 的所有条目都是「改一份还没实现的规格」的成本，不是改线上协议的成本；阶段 B 起才有真正的编码器工程。
 >
@@ -300,16 +300,16 @@ related:
 ## 8. 复现与核对
 
 ```powershell
-# 1) 只读边界：上游是源码快照（无 .git），本轮未写入；opsdesk 侧只应有 docs/ 变更
-git -C D:\dev_ai\opsdesk status --short
+# 1) 只读边界：上游是源码快照（无 .git），本轮未写入；aerlyn 侧只应有 docs/ 变更
+git -C D:\dev_ai\aerlyn status --short
 
 # 2) 关键行号抽查（本评审抽了 12 处）
 Select-String -Path C:\Users\Hugh\.cargo\registry\src\*\quinn-proto-0.11.15\src\config\transport.rs -Pattern 'receive_window: VarInt::MAX|CubicConfig::default|keep_alive_interval: None'
 Select-String -Path D:\dev_ai\_upstream\rustdesk\src\server\connection.rs -Pattern 'biased; // video has higher priority'
 Select-String -Path D:\dev_ai\_upstream\rustdesk\src\server\video_service.rs -Pattern 'timeout_millis = 3_000'
 Select-String -Path D:\dev_ai\_upstream\freerdp\libfreerdp\core\gcc.c -Pattern 'MIN\(serverVersion, clientVersion\)'
-Select-String -Path D:\dev_ai\opsdesk\crates\opsdesk-ui\src\infra\wire.rs -Pattern 'serde_json::from_slice'
-Select-String -Path D:\dev_ai\opsdesk\crates\opsdesk-ui\src\window\session\mod.rs -Pattern 'timer\(std::time::Duration::from_millis\(250\)\)'
+Select-String -Path D:\dev_ai\aerlyn\crates\opsdesk-ui\src\infra\wire.rs -Pattern 'serde_json::from_slice'
+Select-String -Path D:\dev_ai\aerlyn\crates\opsdesk-ui\src\window\session\mod.rs -Pattern 'timer\(std::time::Duration::from_millis\(250\)\)'
 
 # 3) 证据条数核对（明细 → 本评审）
 Select-String -Path docs\lessons\*.md -Pattern '^\| [A-Z][0-9]{2} \|' | Group-Object Filename | Select-Object Name,Count

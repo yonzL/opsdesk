@@ -1,4 +1,4 @@
-//! 真实 QUIC 上跑完整协议握手/协商，验证 `opsdesk_proto::Connection` 适配层。
+//! 真实 QUIC 上跑完整协议握手/协商，验证 `aerlyn_wire::Connection` 适配层。
 
 use std::net::{SocketAddr, UdpSocket};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -9,15 +9,15 @@ use std::time::{Duration, Instant};
 use opsdesk_client_core::watchdog::{
     run_session_with_watchdog, SessionRunError, WatchdogPolicy, WatchdogSession,
 };
-use opsdesk_client_core::{ClientConfig, ClientError, ClientResumeState, ClientSession};
+use opsdesk_client_core::{ClientConfig, ClientError, ClientResumeState, ClientSession, Heartbeat};
 use opsdesk_net::sync_conn::QuicConnection;
 use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_proto::{
+use opsdesk_service::{HostSession, ServiceConfig};
+use aerlyn_wire::{
     bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     ControlMessage, DecodedPlaneEvent, InputBatch, InputEvent, Ping, PlaneMessage, Pong,
     ServerConfig, Signer, TicketStore, Verifier, VideoConfig,
 };
-use opsdesk_service::{HostSession, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -36,8 +36,7 @@ impl Verifier for FakeVerifier {
 fn configs() -> (ServiceConfig, ClientConfig) {
     let service = ServiceConfig {
         handshake: ServerConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             host_fp: vec![9; 32],
             nonce: vec![1; 32],
             caps: 0x3,
@@ -60,8 +59,7 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     };
     let client = ClientConfig {
         handshake: HandshakeClientConfig {
-            version_min: 400,
-            version_max: 400,
+            version: 400,
             public_key: vec![7; 32],
             caps: 0x3,
             caps_required: 0,
@@ -314,6 +312,64 @@ fn quic_survives_two_second_udp_blackout() {
             rtt_ms: 0,
         }))
         .unwrap();
+    server_thread.join().unwrap();
+}
+
+#[test]
+#[ignore = "15 s heartbeat blackhole regression"]
+fn heartbeat_detects_15s_udp_blackhole() {
+    let (service_cfg, client_cfg) = configs();
+    let (addr_tx, addr_rx) = mpsc::channel();
+    let (stop_tx, stop_rx) = mpsc::channel();
+    let server_thread = thread::spawn(move || {
+        let rt = tokio::runtime::Runtime::new().unwrap();
+        let server = rt.block_on(async { server_endpoint() }).unwrap();
+        addr_tx.send(server.local_addr().unwrap()).unwrap();
+        let handle = rt.handle().clone();
+        let incoming = handle.block_on(server.accept()).unwrap();
+        let conn = handle.block_on(async move { incoming.await }).unwrap();
+        let q = QuicConnection::accept(conn, handle).unwrap();
+        let _host = HostSession::accept(q, &service_cfg, &FakeVerifier).unwrap();
+        let _ = stop_rx.recv_timeout(Duration::from_secs(25));
+    });
+
+    let server_addr = addr_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let proxy = UdpProxy::spawn(server_addr);
+    let client_rt = tokio::runtime::Runtime::new().unwrap();
+    let endpoint = client_rt
+        .block_on(async { client_endpoint(TestVerifier::new(true)) })
+        .unwrap();
+    let conn = client_rt
+        .block_on(async { endpoint.connect(proxy.addr, "localhost").unwrap().await })
+        .unwrap();
+    let q = QuicConnection::open(conn, client_rt.handle().clone()).unwrap();
+    let mut client = ClientSession::connect(q, &client_cfg, &FakeSigner).unwrap();
+
+    let start = Instant::now();
+    let mut heartbeat = Heartbeat::new(5_000, 3);
+    proxy.pause();
+    assert_eq!(client.heartbeat_poll(&mut heartbeat, 0).unwrap(), Some(1));
+    let mut detected_at = None;
+    while start.elapsed() < Duration::from_secs(16) {
+        thread::sleep(Duration::from_millis(250));
+        let now = start.elapsed().as_millis() as u64;
+        match client.heartbeat_poll(&mut heartbeat, now) {
+            Ok(_) => {}
+            Err(ClientError::Protocol(message)) => {
+                assert!(message.contains("heartbeat timeout"), "{message}");
+                detected_at = Some(start.elapsed());
+                break;
+            }
+            Err(other) => panic!("expected heartbeat timeout, got {other:?}"),
+        }
+    }
+    let detected_at = detected_at.expect("heartbeat did not detect blackhole");
+    assert!(
+        detected_at <= Duration::from_millis(15_500),
+        "detected too late: {detected_at:?}"
+    );
+    assert_eq!(heartbeat.detection_bound_ms(), 15_000);
+    let _ = stop_tx.send(());
     server_thread.join().unwrap();
 }
 

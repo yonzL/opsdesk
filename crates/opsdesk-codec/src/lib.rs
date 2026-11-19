@@ -20,7 +20,7 @@ pub use ffmpeg::{
 pub use frame::Frame;
 pub use synthetic::synthetic_frames;
 
-use opsdesk_proto::Codec;
+use aerlyn_wire::Codec;
 use serde::{Deserialize, Serialize};
 
 /// 编码器/解码器配置。

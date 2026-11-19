@@ -283,7 +283,7 @@ mod tests {
 
     #[test]
     fn bmp_header_and_size_are_correct() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-bmp-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-bmp-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
         let path = dir.join("frame.bmp");
         let cap = fake(4, 3);

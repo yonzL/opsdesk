@@ -3,7 +3,7 @@
 # 用法: powershell -File scripts\_shot-all.ps1 -ProcessName opsdesk-client -OutDir %TEMP%\shots
 param(
     [string]$ProcessName = "opsdesk-client",
-    [string]$OutDir = "$env:TEMP\opsdesk-shots"
+    [string]$OutDir = "$env:TEMP\aerlyn-shots"
 )
 
 Add-Type -AssemblyName System.Drawing

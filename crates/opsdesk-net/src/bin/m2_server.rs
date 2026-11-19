@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{read_msg, server_endpoint_from_pem_on, server_handshake, write_msg};
-use opsdesk_proto::{Codec, FrameAck, MediaHeader};
+use aerlyn_wire::{Codec, FrameAck, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 
 const INPUT_BATCHES: usize = 1000;
@@ -70,8 +70,8 @@ async fn full_flow(conn: &quinn::Connection) -> Result<()> {
 #[tokio::main]
 async fn main() -> Result<()> {
     let mut listen = "0.0.0.0:4433".parse()?;
-    let mut cert = "/opt/opsdesk/certs/server.crt".to_owned();
-    let mut key = "/opt/opsdesk/certs/server.key".to_owned();
+    let mut cert = "/opt/aerlyn/certs/server.crt".to_owned();
+    let mut key = "/opt/aerlyn/certs/server.key".to_owned();
     let mut full = false;
     let args: Vec<String> = std::env::args().collect();
     let mut i = 1;

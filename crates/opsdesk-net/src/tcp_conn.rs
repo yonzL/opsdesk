@@ -1,11 +1,12 @@
-//! `opsdesk/4-tcp` 的同步帧连接。
+//! `aerlyn/4-tcp` 的同步帧连接。
 //!
 //! TLS 由调用方用 rustls 建立；本模块只负责 `[u32 len][payload]` 分帧。
 //! TCP 降级契约集中在 [`TcpProfile`]，避免把“降级”写成一句空话。
 
 use std::io::{self, Read, Write};
 
-use opsdesk_proto::Connection;
+use aerlyn_wire::Connection;
+use aerlyn_wire::{TCP_MAX_VIDEO_FPS, TCP_MAX_VIDEO_KBPS};
 
 /// TCP 降级 profile 的硬上限（V3 §4.2 / V4 T10）。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -13,8 +14,8 @@ pub struct TcpProfile;
 
 impl TcpProfile {
     pub const MAX_VIDEO_FRAME: usize = 256 * 1024;
-    pub const MAX_VIDEO_FPS: u16 = 15;
-    pub const MAX_VIDEO_KBPS: u32 = 4_000;
+    pub const MAX_VIDEO_FPS: u16 = TCP_MAX_VIDEO_FPS;
+    pub const MAX_VIDEO_KBPS: u32 = TCP_MAX_VIDEO_KBPS;
     pub const AUDIO: bool = false;
     pub const FILE_CREDIT: u16 = 4;
     pub const MAX_FRAME: usize = 64 << 20;
@@ -55,6 +56,10 @@ impl<S> TcpConnection<S> {
 }
 
 impl<S: Read + Write + Send> Connection for TcpConnection<S> {
+    fn is_tcp(&self) -> bool {
+        true
+    }
+
     fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut len_bytes = [0u8; 4];
         let mut got = 0usize;

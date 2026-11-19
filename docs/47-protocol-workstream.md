@@ -5,7 +5,7 @@ date: 2026-11-16
 related:
   - docs/45-protocol-spec-v4.md
   - docs/46-v4-implementation-plan.md
-  - crates/opsdesk-proto/
+  - crates/aerlyn-wire/
 ---
 
 # 协议立项方式：库化优先，拆仓有门槛
@@ -29,11 +29,11 @@ related:
 `hbb_common` 独立成仓，是因为它同时被 RustDesk 客户端、服务端和其他端共用，且需要按 rev 钉版本；
 不是"协议必须单独一个 repo"。
 
-## 2. opsdesk 现状对照
+## 2. aerlyn 现状对照
 
-| 层 | RustDesk | opsdesk 现状 | 差距 |
+| 层 | RustDesk | aerlyn 现状 | 差距 |
 |---|---|---|---|
-| 协议类型 | `libs/base/protos` + `hbb_common` | `crates/opsdesk-proto`（新） | ✅ 已有库边界；缺版本策略 |
+| 协议类型 | `libs/base/protos` + `hbb_common` | `crates/aerlyn-wire`（新） | ✅ 已有库边界；缺版本策略 |
 | 传输/握手 | `hbb_common` Stream | `opsdesk-ui/src/infra/{wire,agent,client}.rs` | ❌ 还在 UI crate 里 |
 | 媒体/编码 | `libs/scrap` | `opsdesk-ui/src/infra/{screen,input}.rs` | ❌ 还在 UI crate 里 |
 | 应用 | `src/` + `flutter/` | `apps/opsdesk-client` + `crates/opsdesk-ui` | ✅ 已分层 |
@@ -44,16 +44,16 @@ related:
 
 ### 3.1 现在做（协议单独立项）
 
-1. **协议工作流**：规格（V4）、注册表、`opsdesk-proto`、conformance fixtures、T18–T22 验收，作为一个独立 workstream，有明确 owner。
+1. **协议工作流**：规格（V4）、注册表、`aerlyn-wire`、conformance fixtures、T18–T22 验收，作为一个独立 workstream，有明确 owner。
 2. **crate 边界**：
-   - `opsdesk-proto`：纯 wire 类型/协商/帧头/握手/通道（已完成，68 tests）。
-- `opsdesk-service` / `opsdesk-client-core`：opsdesk-proto 的两个消费者，已用内存回环跑通握手与视频协商（协议地基验证）。
+   - `aerlyn-wire`：纯 wire 类型/协商/帧头/握手/通道（已完成，68 tests）。
+- `opsdesk-service` / `opsdesk-client-core`：aerlyn-wire 的两个消费者，已用内存回环跑通握手与视频协商（协议地基验证）。
    - `opsdesk-net`（M2）：QUIC/TCP、握手、流/通道、token/恢复。
    - `opsdesk-media`（M3/M4）：抓屏、5 编码适配、ABR、音频。
-   - `opsdesk-session`（可选）：会话状态机、多 viewer、权限。
+   - `aerlyn-session`（可选）：会话状态机、多 viewer、权限。
    - `apps/opsdesk-client` / `opsdesk-ui`：只做 UI 与编排，**不写协议**。
 3. **单向依赖**：app → session → media → net → proto；禁止反向依赖。
-4. **版本策略**：现在随 workspace `0.1.0`；V4 转 active 后 `opsdesk-proto` 单独 semver，协议变更必须先改规格/注册表。
+4. **版本策略**：现在随 workspace `0.1.0`；V4 转 active 后 `aerlyn-wire` 单独 semver，协议变更必须先改规格/注册表。
 
 ### 3.2 现在不做（单独仓库）
 
@@ -72,7 +72,7 @@ related:
 
 | 阶段 | 动作 | 验收 |
 |---|---|---|
-| P0 | 保持 `opsdesk-proto` 为唯一协议库；规格/注册表与代码同 PR | `cargo test -p opsdesk-proto` 全绿 |
+| P0 | 保持 `aerlyn-wire` 为唯一协议库；规格/注册表与代码同 PR | `cargo test -p aerlyn-wire` 全绿 |
 | P1 | M2 把 `wire/agent/client` 的协议部分抽到 `opsdesk-net` | app/UI 不再直接 `use infra::wire` |
 | P2 | M3 把 `screen/input` 抽到 `opsdesk-media` | 媒体 crate 不依赖 gpui |
 | P3 | 建 `tests/fixtures/proto4/` 与兼容矩阵 | v2/v3/v4 样本可解/可忽略 |
@@ -81,4 +81,4 @@ related:
 ## 5. 结论
 
 **学 RustDesk 的是"协议库化 + 版本钉住 + 多端共用"，不是"协议必须单独一个仓库"。**
-opsdesk 现在应该继续把协议从 UI 里剥出来（`opsdesk-proto` 已开始），等第二个消费者或独立发布需求出现，再按门槛拆仓。
+aerlyn 现在应该继续把协议从 UI 里剥出来（`aerlyn-wire` 已开始），等第二个消费者或独立发布需求出现，再按门槛拆仓。

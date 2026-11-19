@@ -113,7 +113,7 @@ mod tests {
 
     #[test]
     fn append_creates_dated_file_and_appends() {
-        let dir = std::env::temp_dir().join(format!("opsdesk-pushlog-{}", std::process::id()));
+        let dir = std::env::temp_dir().join(format!("aerlyn-pushlog-{}", std::process::id()));
         let _ = std::fs::remove_dir_all(&dir);
 
         let p1 = append(&dir, "2026-11-15", &rec()).expect("第一次写");
