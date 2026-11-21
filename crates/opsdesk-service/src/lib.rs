@@ -52,12 +52,12 @@ use aerlyn_wire::{
     plane_message::PlaneMessage,
     select_codec, server_handshake, server_resume_with_request, server_resume_with_validator,
     AdjustReason, Bye, ClockBaseline, Codec, CodecCap, CodecConfig, ControlMessage, DecodeError,
-    ErrorCode, ErrorReply, FileEnd, FileResumeHint, FragmentError, FrameAck, HandshakeError,
-    HostStats, InputStatus, MachineError, MediaError, MediaHeader, NetReport, QualityMode, Rect,
-    ResumeSnapshot, ResumeTicket, Role, SelectError, SelectedCodec, ServerConfig, Session,
-    SessionMachine, Side, SliceNack, StreamEnd, StreamHello, TicketStore, Verifier, VideoAdjusted,
-    VideoConfig, VideoConstraints, VideoDatagramError, VideoReady, CH_AUDIO, CH_CLIPBOARD,
-    CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
+    ErrorCode, ErrorReply, FileEnd, FileGet, FileMeta, FileResumeHint, FragmentError, FrameAck,
+    HandshakeError, HostStats, InputStatus, MachineError, MediaError, MediaHeader, NetReport,
+    QualityMode, Rect, ResumeSnapshot, ResumeTicket, Role, SelectError, SelectedCodec,
+    ServerConfig, Session, SessionMachine, Side, SliceNack, StreamEnd, StreamHello, TicketStore,
+    Verifier, VideoAdjusted, VideoConfig, VideoConstraints, VideoDatagramError, VideoReady,
+    CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
 
 use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
@@ -1277,6 +1277,33 @@ impl<C: Transport> HostSession<C> {
     ) -> Result<FileEnd, ServiceError> {
         let mut stream = FileSendStream::open_at(path, block_size, credit, offset)?;
         self.send_file_stream(&mut stream)
+    }
+
+    /// 处理控制端的 `FileGet`：先回 `FileMeta`，再从 `offset` 开始发送文件内容。
+    ///
+    /// 这是下载流的 host 入口；`FileGet` 只负责请求，实际块仍走 `CH_FILE`。
+    pub fn serve_file_get(
+        &mut self,
+        get: &FileGet,
+        path: impl AsRef<std::path::Path>,
+    ) -> Result<FileEnd, ServiceError> {
+        let path = path.as_ref();
+        let metadata = std::fs::metadata(path)?;
+        let block_size = 1 << 20;
+        self.send_control(&ControlMessage::FileMeta(FileMeta {
+            task_id: get.task_id,
+            size: metadata.len(),
+            sha256: Vec::new(),
+            mtime_ms: 0,
+            block_size,
+            block_sha256: Vec::new(),
+        }))?;
+        self.send_file_stream_from(
+            path,
+            block_size,
+            aerlyn_wire::transfer::DEFAULT_FILE_CREDIT,
+            get.offset,
+        )
     }
 
     /// 驱动一个顺序文件发送流，块使用 zstd 压缩；级联窗口与 ack 语义同原始块驱动。

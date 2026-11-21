@@ -10,6 +10,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 | 文档 | 你会在这里找到 |
 |---|---|
+| [协议规范](protocol.md) | **Aerlyn Wire 1.1.0 正式规范（唯一权威）**：传输契约、八平面线格式、握手与恢复、编码协商、文件/剪贴板/音频/反馈、control 注册表、错误码、超时预算、不变量 |
 | [工作原理](architecture.md) | 一次连接里发生了什么、协议分层、视频与分发链路、代码目录 |
 | [使用指南](usage.md) | 主窗口、右键菜单、推送、两栏传输、远程会话、密钥设置 |
 | [部署](deploy.md) | 被控端装在哪、端口与防火墙、数据目录、批量铺开 50 台 |
@@ -35,7 +36,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 - **现场运维**：[使用指南](usage.md) → [已知限制](limitations.md)。先知道哪些按钮今天能按、哪些还不能。
 - **负责铺开的人**：[部署](deploy.md) → [安全](security.md) → [Windows 平台](windows.md)。
-- **改代码的人**：[工作原理](architecture.md) → [构建](building.md) → [开发与测试](development.md) → [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（协议库需求）。
+- **改代码的人**：[工作原理](architecture.md) → [构建](building.md) → [开发与测试](development.md) → [协议规范](protocol.md)（线格式权威）→ [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
 
 ## 先把五个词说清楚
 
@@ -51,7 +52,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 这份文档描述的是**产品设计与可验证的实现**，两者之间还有缺口，缺口都写在[已知限制](limitations.md)里。截至 2026-11-21：
 
-- 协议基座 **Aerlyn Wire 1.0.0**（tag `v1.0.0`）已冻结，`proto_version 400`、ALPN `aerlyn/4`；线格式自此不再改。
+- 协议基座 **Aerlyn Wire 1.0.0**（tag `v1.0.0`）已冻结；工作树 1.1.0 在其上增加双向文件流，`proto_version 400`、ALPN `aerlyn/4` 不变。
 - 产品层按 [`docs/64`](../docs/64-client-host-product-plan.md) 重建，**M3 结束才有第一个可用品**（画面 + 键鼠）；安装包（一个包同时装两端）尚未发布。
 - 主窗口、通讯录、密钥、复制分发、审计已有实现与 **173 个 UI 层单测**；会话窗 / 推送窗 / 两栏传输窗只能靠 `AERLYN_*_DEMO` 环境变量打开，右键菜单已实现但**还没挂到入口**。
 - 两端还没拆成两个可执行文件：被控端暂由 `opsdesk-client.exe --agent-serve` 提供，且只监听 `127.0.0.1`，**局域网里还连不上**——这是接通 M3 前必须先改的一条。
@@ -73,6 +74,8 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 - 产品视角的一页纸：[`docs/67`](../docs/67-product-description.md)。
 - 需求与决策的原始依据：[`docs/22`](../docs/22-user-stories.md)（22 条用户故事）、[`docs/23`](../docs/23-requirement-analysis.md)（真需求/伪需求）、[`docs/25`](../docs/25-decisions.md)（全部已定决策）。
-- 协议细节：[`docs/41`](../docs/41-protocol-spec-v3.md)（V3 目标）、[`docs/45`](../docs/45-protocol-spec-v4.md)（0.6.1 开发线）、[`docs/63`](../docs/63-aerlyn-wire-layering.md)（分层契约）、[`docs/61`](../docs/61-naming.md)（命名）。
+- 协议规范：[protocol.md](protocol.md)——**Aerlyn Wire 1.1.0 正式规范，线格式与状态机的唯一权威**。
+- 分层与命名：[`docs/63`](../docs/63-aerlyn-wire-layering.md)（分层契约）、[`docs/61`](../docs/61-naming.md)（命名）、[`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
+- 历史档案（设计过程、上游对比、审计记录；**不作为规范**）：[`docs/41`](../docs/41-protocol-spec-v3.md)、[`docs/45`](../docs/45-protocol-spec-v4.md)、[`docs/55`](../docs/55-aerlyn-wire-vs-upstream-direct-connect.md)、[`docs/62`](../docs/62-aerlyn-wire-doc55-implementation-audit.md)。
 
 本文档集不含英文版。

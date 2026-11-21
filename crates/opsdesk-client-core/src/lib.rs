@@ -19,13 +19,18 @@ use aerlyn_wire::{
     payload::{AudioFrame, ClipData, FileChunk, FileChunkZstdPayload, PayloadError},
     plane::type_id,
     plane_message::PlaneMessage,
-    ClientConfig as HandshakeClientConfig, CodecConfig, ControlMessage, FileEnd, FileResumeHint,
-    FragmentError, FrameAck, HandshakeError, MachineError, MediaError, MediaHeader, NetReport,
-    Pong, ReassembledFrame, RequestKeyframe, Role, Session, SessionMachine, Side, Signer,
-    SliceNack, SliceRecovery, StreamEnd, StreamHello, VideoConfig, VideoDatagram,
+    transfer::{FileSendWindow, FileWindowConfig},
+    ClientConfig as HandshakeClientConfig, CodecConfig, ControlMessage, FileDone, FileEnd, FileGet,
+    FileOffer, FileResumeHint, FragmentError, FrameAck, HandshakeError, MachineError, MediaError,
+    MediaHeader, NetReport, Pong, ReassembledFrame, RequestKeyframe, Role, Session, SessionMachine,
+    Side, Signer, SliceNack, SliceRecovery, StreamEnd, StreamHello, VideoConfig, VideoDatagram,
     VideoDatagramError, VideoDatagramFrame, VideoDatagramReassembler, VideoReady, VideoReassembler,
     CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
+use sha2::{Digest, Sha256};
+use std::fs::{File, OpenOptions};
+use std::io::{Read, Seek, SeekFrom, Write};
+use std::path::Path;
 
 use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
 
@@ -426,6 +431,193 @@ impl<C: Transport> ClientSession<C> {
 
     pub fn send_file_end(&mut self, end: &FileEnd) -> Result<(), ClientError> {
         self.send_frame(CH_FILE, type_id::file::FILE_END, 0, &end.encode())
+    }
+
+    /// 控制端发起的完整文件上传（push）。
+    ///
+    /// 发送 `FileOffer`，等待 `FileAccept`，按窗口读取本地文件并发送
+    /// `FILE_CHUNK`，最终发送 `FILE_END` 并等待 `FileDone`。只走原始块；
+    /// zstd 上传仍由调用方用 `send_file_chunk_zstd` 自行编排。
+    pub fn send_file_stream(
+        &mut self,
+        path: impl AsRef<Path>,
+        dir: &str,
+        name: &str,
+        task_id: u32,
+        block_size: u32,
+        credit: u16,
+    ) -> Result<FileEnd, ClientError> {
+        let path = path.as_ref();
+        let size = std::fs::metadata(path)?.len();
+        let config = FileWindowConfig::with_block(size, block_size, credit)
+            .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let mut sha = Sha256::new();
+        {
+            let mut source = File::open(path)?;
+            let mut buf = [0u8; 256 << 10];
+            loop {
+                let n = source.read(&mut buf)?;
+                if n == 0 {
+                    break;
+                }
+                sha.update(&buf[..n]);
+            }
+        }
+        let digest: [u8; 32] = sha.finalize().into();
+        let offer = FileOffer {
+            task_id,
+            dir: dir.to_owned(),
+            name: name.to_owned(),
+            size,
+            sha256: digest.to_vec(),
+            block_size: config.block_size,
+            credit: config.credit,
+            block_sha_root: Vec::new(),
+            mtime_ms: 0,
+            conflict: 1,
+            compress: false,
+            resume: false,
+            extensions: Vec::new(),
+        };
+        self.send_control(&ControlMessage::FileOffer(offer))?;
+        let accept = loop {
+            match self.recv()? {
+                PlaneEvent::Control(ControlMessage::FileAccept(accept)) => break accept,
+                PlaneEvent::Control(ControlMessage::FileError(info)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "file offer rejected: {} {}",
+                        info.code, info.detail
+                    )))
+                }
+                PlaneEvent::Control(ControlMessage::Bye(bye)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "host closed during file offer: {}",
+                        bye.reason
+                    )))
+                }
+                _ => {}
+            }
+        };
+        let mut window = FileSendWindow::new(config);
+        window
+            .resume_at(accept.resume_offset)
+            .map_err(|e| ClientError::Protocol(e.to_string()))?;
+        let mut source = File::open(path)?;
+        loop {
+            let mut sent = false;
+            while let Some((offset, len)) = window.next_chunk() {
+                source.seek(SeekFrom::Start(offset))?;
+                let mut data = vec![0u8; len as usize];
+                source.read_exact(&mut data)?;
+                self.send_file_chunk(&FileChunk { offset, data })?;
+                sent = true;
+            }
+            if window.is_complete() {
+                break;
+            }
+            if sent {
+                self.flush()?;
+                continue;
+            }
+            match self.recv()? {
+                PlaneEvent::Frame(frame)
+                    if frame.channel == CH_FILE && frame.type_id == type_id::file::FILE_ACK =>
+                {
+                    let ack = FileAck::decode(&frame.payload)?;
+                    window
+                        .on_ack(ack)
+                        .map_err(|e| ClientError::Protocol(e.to_string()))?;
+                }
+                PlaneEvent::Control(ControlMessage::FileError(info)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "file transfer failed: {} {}",
+                        info.code, info.detail
+                    )))
+                }
+                _ => {}
+            }
+        }
+        let end = FileEnd { sha256: digest };
+        self.send_file_end(&end)?;
+        self.flush()?;
+        loop {
+            match self.recv()? {
+                PlaneEvent::Control(ControlMessage::FileDone(done)) if done.task_id == task_id => {
+                    if !done.ok {
+                        return Err(ClientError::Protocol(format!(
+                            "file upload rejected: {:?}",
+                            done.error_code
+                        )));
+                    }
+                    return Ok(end);
+                }
+                PlaneEvent::Control(ControlMessage::FileError(info)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "file upload failed: {} {}",
+                        info.code, info.detail
+                    )))
+                }
+                _ => {}
+            }
+        }
+    }
+
+    /// 控制端下载：发送 `FileGet`，等待 `FileMeta`，按顺序块写入本地文件，
+    /// 最后发 `FileDone`。只处理原始 `FILE_CHUNK`。
+    pub fn download_file(
+        &mut self,
+        task_id: u32,
+        dir: &str,
+        name: &str,
+        offset: u64,
+        path: impl AsRef<Path>,
+    ) -> Result<FileEnd, ClientError> {
+        self.send_control(&ControlMessage::FileGet(FileGet {
+            task_id,
+            dir: dir.to_owned(),
+            name: name.to_owned(),
+            offset,
+        }))?;
+        loop {
+            match self.recv()? {
+                PlaneEvent::Control(ControlMessage::FileMeta(meta)) if meta.task_id == task_id => {
+                    break
+                }
+                PlaneEvent::Control(ControlMessage::FileError(info)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "file download rejected: {} {}",
+                        info.code, info.detail
+                    )))
+                }
+                _ => {}
+            }
+        }
+        let mut file = OpenOptions::new()
+            .create(true)
+            .write(true)
+            .truncate(false)
+            .open(path)?;
+        file.set_len(offset)?;
+        file.seek(SeekFrom::Start(offset))?;
+        let mut next = offset;
+        let end = self.recv_file_chunks(|chunk| {
+            file.seek(SeekFrom::Start(chunk.offset))?;
+            file.write_all(&chunk.data)?;
+            next = chunk.offset + chunk.data.len() as u64;
+            Ok::<_, std::io::Error>(FileAck {
+                received_upto: next,
+                credit: 4,
+            })
+        })?;
+        file.sync_all()?;
+        self.send_control(&ControlMessage::FileDone(FileDone {
+            task_id,
+            ok: true,
+            size: next,
+            error_code: None,
+        }))?;
+        self.flush()?;
+        Ok(end)
     }
 
     pub fn send_cursor_pos(&mut self, pos: &CursorPos) -> Result<(), ClientError> {

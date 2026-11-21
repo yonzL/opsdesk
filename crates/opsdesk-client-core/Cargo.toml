@@ -7,6 +7,7 @@ description = "aerlyn client 的协议核心：基于 aerlyn-wire 完成握手�
 
 [dependencies]
 opsdesk-net = { path = "../opsdesk-net" }
+sha2 = "0.11"
 quinn = "0.11.12"
 tokio = { version = "1.54.1", features = ["rt"] }
 aerlyn-wire = { path = "../aerlyn-wire" }
