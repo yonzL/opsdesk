@@ -2,9 +2,9 @@
 id: aerlyn-wire-v4
 type: architecture-design
 title: Aerlyn Wire 协议 0.5.0（开发线）
-status: 0.6.0                # 已发布开发线；最终冻结版本为 1.0.0
+status: 0.6.1                # 已发布开发线；最终冻结版本为 1.0.0
 date: 2026-11-16
-version: 0.6.0                # 接口/功能/修补 = 0.6.0；wire proto_version = 400
+version: 0.6.1                # 接口/功能/修补 = 0.6.1；wire proto_version = 400
 supersedes: docs/41-protocol-spec-v3.md
 references:
   - docs/44-v3-vs-rustdesk-vnc-rdp.md

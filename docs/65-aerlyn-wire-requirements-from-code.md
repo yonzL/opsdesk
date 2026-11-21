@@ -126,11 +126,11 @@ method: 从 public API、类型不变量、编码器/解码器校验和测试反
 
 | ID | 需求 | 代码证据 | 验收 |
 |---|---|---|---|
-| AW-REQ-050 | 音频 48 kHz、10 ms/帧；抖动目标 20–200 ms，默认 50 ms；RED 最多 3 包、≤64 KiB；空闲 5 s 可重锚。 | `src/audio.rs` | audio 7 个测试（含 10 分钟 p95） |
+| AW-REQ-050 | 音频 48 kHz、10 ms/帧；抖动目标 20–200 ms，默认 50 ms；RED 最多 3 包、≤64 KiB；空闲 5 s 可重锚；慢漂移用 `clock_skew_ppm` + 最小二乘估计，target 扣除 skew（见 051）。 | `src/audio.rs` | audio 7 个测试（含 10 分钟 p95） |
 | AW-REQ-051 | 音频慢漂移用到达时间对 RTP pts 的斜率估计，target 扣除 skew；斜率/ppm 不替代重锚。 | `clock_skew_ppm`、最小二乘、corrected delay | `clock_skew_is_estimated_and_removed_from_target` |
 | AW-REQ-052 | `FrameAck` 线上固定 20 B（累计 ack_frame_id、recv_ts_us、decode_done_us、queue_depth、dropped），不是 JSON。 | `FrameAck::{encode,decode}` | FrameAck roundtrip |
 | AW-REQ-053 | 反馈面含 `NetReport`、`SliceNack`、`RequestKeyframe`、`HostStats`；`PlanePriorities` 请求/ack 双向，默认权重 `[100,90,50,10,60,40,30,20]`。 | `plane.rs`、`control.rs`、`machine.rs` | priorities ack、net report 测试 |
-| AW-REQ-054 | 超时常量固定：连接/TLS 3 s、Hello 2 s、Auth 2 s、ChannelHello 1 s、普通 control 5 s；token TTL 60 s；恢复票 300 s。 | `src/timeouts.rs`、`control.rs` | timeout 单测 |
+| AW-REQ-054 | 7 段超时固定：连接 3 s、TLS 3 s、Hello→Challenge 2 s、Challenge→Auth 2 s、Auth→Welcome 3 s、ChannelHello 1 s、普通 control 5 s；token TTL 60 s；恢复票 300 s。 | `src/timeouts.rs`、`control.rs` | timeout 单测 |
 
 ### 3.7 错误与安全
 

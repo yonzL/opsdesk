@@ -32,7 +32,7 @@ running 174 tests
 test result: ok. 174 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 $ cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core -p opsdesk-codec -p opsdesk-net --offline
-suites=33 passed=308 failed=0 ignored=4
+suites=34 passed=316 failed=0 ignored=4
 
 $ bash tools/p0_audit.sh
 P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-approval
@@ -41,7 +41,7 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | 项 | 值 |
 |---|---|
 | proto 单元（`--lib`） | **174 passed** |
-| 五包合计 | **33 suite / 308 passed / 0 failed / 4 ignored** |
+| 五包合计 | **34 suite / 316 passed / 0 failed / 4 ignored** |
 | 4 个 ignored | `p0_memory_baseline`、`p0_quic_baseline`、`heartbeat_detects_15s_udp_blackhole`、idle 长跑 |
 | 判据矩阵 | `matrix=22/0/0`（T1–T22 全绿） |
 | 冻结状态 | `freeze=blocked-user-approval` |

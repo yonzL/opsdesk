@@ -3,8 +3,8 @@ type: audit-report
 status: applied-code
 date: 2026-11-19
 audience: 协议库维护者
-scope: crates/aerlyn-wire（0.5.0 开发线）
-audited-against: docs/55-aerlyn-wire-vs-upstream-direct-connect.md; docs/45-protocol-spec-v4.md @ 0.5.0 tag 2a8c38f + F2/F7/TLV/R5/R7 工作树修订
+scope: crates/aerlyn-wire（0.5.0 审计 → 0.6.0 复核）
+audited-against: docs/55-aerlyn-wire-vs-upstream-direct-connect.md; docs/45-protocol-spec-v4.md @ 0.5.0 tag 2a8c38f; docs/65-aerlyn-wire-requirements-from-code.md; 0.6.0 复核 @ c32bf6d
 method: 源码逐条核对 + cargo test 实测
 ---
 
@@ -242,7 +242,7 @@ F2/F7 在审计时是代码/设计缺口，当时只修正文档口径；二者�
 
 ### 9.2 阻断项（都是「审计无漂移」判据下的硬证据）
 
-**B1 回归不绿（硬阻断）**：`crates/opsdesk-service/tests/multistream_session.rs:101` 的 `multistream_entrypoints_negotiate_over_eight_planes` 3 次复跑 **2 失败 / 1 通过**：
+**B1 回归不绿（硬阻断；2026-11-21 已在 0.6.0 修复，见 §9.6）**：`crates/opsdesk-service/tests/multistream_session.rs:101` 的 `multistream_entrypoints_negotiate_over_eight_planes` 3 次复跑 **2 失败 / 1 通过**：
 
 ```
 client multistream failed: Io(Custom { kind: InvalidData, error: "bad control frame length:
@@ -250,7 +250,9 @@ len=33554688, buf=48 bytes, head=[02, 00, 01, 00, 00, 00, 00, 00]" })
 server: Some(Io(Custom { kind: UnexpectedEof, error: "connection closed" }))
 ```
 
-`head=[02,00,01,...]` 是 ch2（video）帧头，被 ch0 控制读端按 `u32` 长度读成 33 554 688，在 `channel.rs:123` 报错。路由侧在 `opsdesk-net/src/plane_conn.rs:377-405`：`accept` 把每条流的「一条消息」当 channel hint 消费，`open` 在 `:241-248` 只 `send(&[channel])` 一个裸字节后立刻可写业务帧——hint 与首帧若被同一 chunk 合并，或 hint 读取晚于首帧入队，就会把平面帧留给控制读端。**结论：**`docs/59:29`「多流入口测试通过」与 `docs/58:79` D10「符合」在本工作树不成立。
+`head=[02,00,01,...]` 是 ch2（video）帧头，被 ch0 控制读端按 `u32` 长度读成 33 554 688，在 `channel.rs:123` 报错。路由侧在 `opsdesk-net/src/plane_conn.rs:377-405`：`accept` 把每条流的「一条消息」当 channel hint 消费，`open` 在 `:241-248` 只 `send(&[channel])` 一个裸字节后立刻可写业务帧——hint 与首帧若被同一 chunk 合并，或 hint 读取晚于首帧入队，就会把平面帧留给控制读端。**结论（审计时）：**`docs/59:29`「多流入口测试通过」与 `docs/58:79` D10「符合」在本工作树不成立。
+
+> 2026-11-21 复测：`multistream_session` 连跑 20 次 **20 通过 / 0 失败**，五包全量 **308 passed / 0 failed / 4 ignored**，`p0_audit.sh` 报 `version=0.6.0`。上面这段保留为审计时的原始证据，根因与修法见 §9.6。
 
 **B2 已修**：`PlaneIo`/`backpressure` 现位于 `crates/opsdesk-net/src/plane_io.rs:53`（`PlaneIo<C: Transport>`、`:258` `adapt_priorities`、`:286` `recv_timeout`）与 `crates/opsdesk-net/src/backpressure.rs:9-15`（16/4096/1/4 不变）。`docs/58` §0.3 D21/D23 与本节路径已改为 `opsdesk-net`；wire 不再导出这两个模块。
 
@@ -268,7 +270,7 @@ server: Some(Io(Custom { kind: UnexpectedEof, error: "connection closed" }))
 | 文件 | 无 | rdpdr 无续传 | 128 KiB 无窗口 | 128 KiB+digest 续传 | 20k–400k 块+MD5 | **wire/engine 领先**（credit 协商+位图+双摘要+按 BDP 自适应） |
 | 音频 | RED 2 包 | 独立通道 | Opus 10 ms | 同 RustDesk | 无 | **领先**（RED 3 + EWMA + 最小二乘 skew） |
 | 存活 | 30 s 直判 | 无心跳 | 30 s | 30 s | 1 s 轮询 | 传输层 15 s keep-alive；**host 侧无 poll 驱动点**（参考实现） |
-| 平面隔离 | 未分平面 | 通道化 | 单流 | 双端口 | 单流 | **wire 层 8 平面 + 9 B 头**；默认多流在 `plane_conn.rs:40`，但 B1 未闭 |
+| 平面隔离 | 未分平面 | 通道化 | 单流 | 双端口 | 单流 | **wire 层 8 平面 + 9 B 头**；默认多流在 `plane_conn.rs:40`，多流回归连跑 20/20（§9.6） |
 | 优先级 | 无 | 无 | 无 | 无 | 无 | **wire 层独有**（`PlanePriorities` 双向 + `AdaptivePriorities`） |
 | 底座参数 | `direct/tls.rs:31-38`：idle 10 s / keep-alive 1 s / 流窗 16 MiB / 连接 64 MiB / BBR | — | — | — | — | 我们 `transport.rs:16-22,59-62`：8 MiB / 32 MiB / 16+64 流 / idle 90 s / keep-alive 15 s / **Cubic 默认**（`:107-113` `AERLYN_CONGESTION=bbr` 仅 A/B） |
 
@@ -282,20 +284,52 @@ server: Some(Io(Custom { kind: UnexpectedEof, error: "connection closed" }))
 |---|---|---|---|
 | 1 | 全平面库完成 | ✅ | `channel.rs:12-19` CH0–CH7；`plane_message.rs:27-51` 20 个线上变体覆盖 input/video/file/cursor/audio/feedback/clipboard，ch0 走 `ControlMessage`（53 类型） |
 | 2 | T1–T22 达标 | ✅ | `p0_audit.sh` → `matrix=22/0/0` |
-| 3 | P0 R1/R3/R4/R2 结构/回归完成 | ⚠️ 结构 ✅ / 回归 ❌ | R1 `transport.rs:16-22,59-62`；R2 `plane_conn.rs:40 DEFAULT_MULTISTREAM=true`；R3 `heartbeat.rs:197 detection_bound_ms()==15_000`；R4 `handshake.rs:239-253`；**但 B1 使「回归完成」不成立** |
-| 4 | 审计无漂移 | ❌ | 4 条 docs/41 漂移（`docs/58:98-101`）+ B2 + B3 + B4 |
+| 3 | P0 R1/R3/R4/R2 结构/回归完成 | ✅（B1 修后复核） | R1 `transport.rs:16-22,59-62`；R2 `plane_conn.rs:40 DEFAULT_MULTISTREAM=true`；R3 `heartbeat.rs:197 detection_bound_ms()==15_000`；R4 `handshake.rs:239-253`；回归：`multistream_session` 连跑 20/20、五包 308 passed / 0 failed（§9.6） |
+| 4 | 审计无漂移 | ⚠️ | B2/B3/B4 已闭（B2 路径已改、B3 `docs/58` §0.5/§0.6 已重写、B4 就地推翻）；仅剩 docs/41 四条历史文本（`docs/58:98-101` 已声明不阻塞 0.6）+ `docs/65` 无守卫 + A-1/A-2 措辞 |
 | 5 | 用户批准 | ❌ 未给 | `freeze=blocked-user-approval` |
 
-**结论：不具备固化条件（3 项通过，2 项不通过，其中 1 项是硬的技术阻断）。** 与上游差距不是阻断项（D-V4-17/D-V4-21 把 relay/NAT/WAN 参数排除在外），真正卡住的是 B1 回归与 B2/B3/B4 漂移。
+**结论：不具备固化条件 —— 但唯一的技术阻断 B1 已闭（2026-11-21 复核）。** 四项技术条件现为 1/2/3 ✅、4 ⚠️（仅剩文档文本与守卫缺口），唯一未满足的是判据 5「用户批准」（`freeze=blocked-user-approval`）。与上游差距不是阻断项（D-V4-17/D-V4-21 把 relay/NAT/WAN 参数排除在外）。
 
 ### 9.5 清零清单（按代价排序）
 
-1. 修 `plane_conn.rs` 的 hint/首帧竞态（B1），目标：五包 `0 failed`，把 `multistream_session` 跑到连跑 20 次全绿。
-2. 全文替换 `plane_io.rs`/`backpressure.rs` 的归属路径（`docs/58` §0.3 D21/D23、`docs/62` §7/§8）。
-3. 重写 `docs/58` §0.5/§0.6 为当前事实（默认接线、2 RTT、8 胜 0 负）。
+1. ✅ **已闭**（0.6.0 `c32bf6d`）：`plane_conn.rs` 的 hint/首帧竞态（B1）——控制面改走 `MessageIo::recv_control` 只取 ch0；`multistream_session` 连跑 20/20，五包 `308 passed / 0 failed`。
+2. ✅ **已闭**：`plane_io.rs` 现位于 `crates/opsdesk-net/src/plane_io.rs:53`，`backpressure.rs` 在 `crates/opsdesk-net/src/backpressure.rs:9-15`（16/4096/1/4 不变），wire 不再导出这两个模块。
+3. ✅ **已闭**：`docs/58` §0.5/§0.6 已重写为 2 RTT / 8 平面默认 / 0 负 / `freeze=blocked-user-approval`（`:103-121`、`:243`）。
 4. 给 `docs/65` 加守卫：`spec_consistency.rs` `include_str!("../../../docs/65-aerlyn-wire-requirements-from-code.md")` + 断言 51 条 ID、关键常量（36/9/1100/1024/8192/48 kHz）与表内数字一致。
 5. `docs/41` 补 4 条旧值，或在 `docs/58` 显式声明 `docs/41` 为历史规格、不再计入漂移。
 6. 修 A-1/A-2 两处措辞。
 7. 决策 TCP Good 档是否从 15 fps/4 000 kbps 上调（不涉线格式，1.x 可做）。
+
+### 9.6 B1 修复复核（2026-11-21，0.6.0 `c32bf6d`）
+
+复现命令与结果：
+
+```
+for i in $(seq 1 20); do cargo test -p opsdesk-service --offline --test multistream_session; done
+→ pass=20 fail=0            （审计时 3 次 2 失败）
+
+cargo test -p aerlyn-wire -p opsdesk-net -p opsdesk-service -p opsdesk-client-core -p opsdesk-lan --offline
+→ passed=308 failed=0 ignored=4 failed_suites=0   （修复前 307 passed / 1 failed / 3 ignored）
+
+bash tools/p0_audit.sh      → P0_AUDIT_OK package=aerlyn-wire version=0.6.0 matrix=22/0/0 freeze=blocked-user-approval
+bash tools/check_layering.sh → LAYERING_OK wire=L0/L1 net=L2 service/client=L3
+```
+
+HEAD = `c32bf6d`「release: Aerlyn Wire 0.6.0」（2026-11-21 14:46:41 +0800，上一版 0.5.0 = `2a8c38f`）；`git diff -- crates/opsdesk-net/src/plane_conn.rs` 为空，修复已进提交而非工作树漂移。
+
+修复机理（`crates/opsdesk-net/src/plane_conn.rs`）：
+
+1. **控制面与控制数据分读**：`impl aerlyn_wire::MessageIo for PlaneConnection`（`:569`）中 `recv()`（`:570-589`）仍是任意 channel 汇聚（`rx.recv_timeout(10 ms)`，`active_readers==0` 才返回 `None`），而 `recv_control()`（`:591-593`）= `<Self as crate::Transport>::recv_channel(self, aerlyn_wire::channel::CH_CONTROL)`，只取 ch0，物理上读不到 ch2 视频帧；`recv_timeout()`（`:595-628`）保持 `Timeout → WouldBlock` 语义（`:624-627`）。
+2. **trait 拆分**：0.6.0 把 `Connection` 拆成 `Transport`（raw channel 收发）+ `MessageIo`（消息语义 `recv` / `last_channel`），导入语句改为 `use aerlyn_wire::MessageIo as _`（`:29`）。
+3. **写侧时间窗**：`VideoMailbox::pop` → `try_pop`（去掉内部 2 ms Condvar 等待），writer 主循环改为 `video.try_pop()` + `rx.recv_timeout(10 ms)`，并新增 `WriteCommand::Wake` 唤醒写线程，消除 hint/首帧与视频帧在写侧的竞态窗口。
+4. **路由逻辑未变**：`accept`（`:375-434`）仍按首帧 1 字节 hint 路由，校验 `hint.len()!=1 || hint[0] as usize >= PLANES` → `"bad channel hint"`（`:379-388`）；`accept_extra`（`:333-372`）同构，`open_extra`（`:299-330`）仍 `stream.send(&[channel as u8])`。
+
+结论：B1 关闭，固化判据 3 由 ⚠️ 转 ✅；剩余卡点只有判据 4（文档文本）与判据 5（用户批准）。
+
+### 9.7 0.6.1 最终守门（2026-11-21）
+
+- `docs/65` 的 51 条需求 ID（45 个 `AW-REQ-*` + 6 个 `INV-*`）与关键常量由 `spec_consistency` 锁定，测试数 6 → 7。
+- `opsdesk-net/tests/tcp_profile.rs` 锁定 TCP Good = 30 fps / 8 000 kbps / 256 KiB，并校验 docs/55 的 `Good 30fps/8Mbps/256KiB` 判据。
+- 全量 **316 passed / 0 failed / 4 ignored**；`P0_AUDIT_OK package=aerlyn-wire version=0.6.1 matrix=22/0/0 freeze=blocked-user-approval`。
 
 

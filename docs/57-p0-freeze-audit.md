@@ -1,12 +1,12 @@
-# P0-5 冻结审计：0.5.0 开发线 → 1.0.0
+# P0-5 冻结审计：0.6.1 开发线 → 1.0.0
 
 状态：**1.0.0 未冻结（用户未批准；OP-1/OP-6/OP-11/OP-13 已修复/复测，待用户复审）**  
 日期：2026-11-19  
-范围：`aerlyn-wire` 0.5.0 开发线、P0-0～P0-5、T1–T22、docs/58 条款符合性、文档与版本一致性。  
+范围：`aerlyn-wire` 0.6.1 开发线、P0-0～P0-5、T1–T22、docs/58 条款符合性、文档与版本一致性。
 
 > 2026-11-19 用户明确：“协议库这套东西不能作为 1.0.0 冻下来”。在用户重新批准前，1.0.0 不成立；本文只记录未冻结状态和待复审项。
 
-结论：**1.0.0 未冻结（用户未批准）**。T1–T22 全绿、308 tests、审计通过只证明验收闭环；docs/58 当前 53 符合 / 6 部分 / 4 漂移 / 0 缺失，P0/P1 已按协议库层面关闭（D1–D23 全部关闭），P2 按 OP-6 降级关闭（realtime 示例迁移仍归应用层 P2；D13 多会话广播已由 `BroadcastHost` 覆盖）。D9 TCP 强制降级与 128 KiB 读限、FileGet/FileList/FileCancel 已于 2026-11-19 关闭；D22 视频 1100 B DATAGRAM 已按显式 API 关闭；D21 四队列在 `PlaneConnection` 异步视频泵上默认生效，video 队列满丢最旧整帧，单流同步回退仍走显式 batch；D23 跨端流优先级已通过 `PlanePriorities` + ack + `set_stream_priorities` 闭环。WAN 实测仅作协议可适用性参考，不是冻结门槛。
+结论：**1.0.0 未冻结（用户未批准）**。T1–T22 全绿、316 tests、审计通过只证明验收闭环；docs/58 当前 53 符合 / 6 部分 / 4 漂移 / 0 缺失，P0/P1 已按协议库层面关闭（D1–D23 全部关闭），P2 按 OP-6 降级关闭（realtime 示例迁移仍归应用层 P2；D13 多会话广播已由 `BroadcastHost` 覆盖）。D9 TCP 强制降级与 128 KiB 读限、FileGet/FileList/FileCancel 已于 2026-11-19 关闭；D22 视频 1100 B DATAGRAM 已按显式 API 关闭；D21 四队列在 `PlaneConnection` 异步视频泵上默认生效，video 队列满丢最旧整帧，单流同步回退仍走显式 batch；D23 跨端流优先级已通过 `PlanePriorities` + ack + `set_stream_priorities` 闭环。WAN 实测仅作协议可适用性参考，不是冻结门槛。
 
 ## 1. 版本与发布状态
 
@@ -36,7 +36,7 @@
 
 | 项 | 结果 |
 |---|---|
-| 全量测试 | **308 passed, 0 failed, 4 ignored** |
+| 全量测试 | **316 passed, 0 failed, 4 ignored** |
 | ignored 回归 | 4 个：95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞 |
 | 规格一致性 | `spec_consistency` 6 passed |
 | T1–T22 | **22 绿 / 0 黄 / 0 红** |
@@ -47,7 +47,7 @@
 ## 4. 文档与版本一致性
 
 - `docs/45`：`I.F.P` 版本三元组、`Hello.version` 单值、`Challenge`+`Welcome` 同航班、R4 删 `version_range`、冻结条件含 R1–R4。
-- `docs/51`：0.5.0 开发线、308 tests、P0-0～P0-5 状态；历史状态：D1/D3/D4/D5/D6/D7/D8/D9 与文件浏览三消息已关闭；后续 D10–D23 亦关闭（D12/D13 为协议库层面）。
+- `docs/51`：0.6.1 开发线、316 tests、P0-0～P0-5 状态；历史状态：D1/D3/D4/D5/D6/D7/D8/D9 与文件浏览三消息已关闭；后续 D10–D23 亦关闭（D12/D13 为协议库层面）。
 - `docs/52`：0.5.0 漂移审计、R4/R2 证据、22/0/0 仅证明验收闭环。
 - `docs/53`：T1–T22 矩阵 22/0/0，是验收输入，不是冻结结论；LAN 主场景闭环，WAN 仅参考。
 - `docs/56`：P0 路线、R1/R3/R4/R2 状态；WAN 数据作为参考，不作门槛。

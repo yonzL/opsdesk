@@ -43,9 +43,9 @@ do
 done
 
 check_contains crates/aerlyn-wire/Cargo.toml 'name = "aerlyn-wire"'
-check_contains crates/aerlyn-wire/Cargo.toml 'version = "0.6.0"'
-check_contains docs/45-protocol-spec-v4.md 'status: 0.6.0'
-check_contains docs/45-protocol-spec-v4.md 'version: 0.6.0'
+check_contains crates/aerlyn-wire/Cargo.toml 'version = "0.6.1"'
+check_contains docs/45-protocol-spec-v4.md 'status: 0.6.1'
+check_contains docs/45-protocol-spec-v4.md 'version: 0.6.1'
 check_contains docs/45-protocol-spec-v4.md '57-p0-freeze-audit.md'
 check_contains docs/51-aerlyn-wire-implementation-status.md 'docs/57-p0-freeze-audit.md'
 check_contains docs/51-aerlyn-wire-implementation-status.md '1.0.0 未冻结（用户未批准）'
@@ -69,4 +69,4 @@ check_absent 'version_max'
 check_absent 'negotiate_version'
 check_absent 'version_range'
 
-printf 'P0_AUDIT_OK package=aerlyn-wire version=0.6.0 matrix=22/0/0 freeze=blocked-user-approval\n'
+printf 'P0_AUDIT_OK package=aerlyn-wire version=0.6.1 matrix=22/0/0 freeze=blocked-user-approval\n'

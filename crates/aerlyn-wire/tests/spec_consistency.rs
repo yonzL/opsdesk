@@ -21,6 +21,8 @@ const SPEC: &str = include_str!("../../../docs/45-protocol-spec-v4.md");
 const ACCEPTANCE_MATRIX: &str = include_str!("../../../docs/53-t1-t22-acceptance-matrix.md");
 const STATUS_DOC: &str = include_str!("../../../docs/51-aerlyn-wire-implementation-status.md");
 const DRIFT_DOC: &str = include_str!("../../../docs/52-protocol-drift-audit.md");
+const REQUIREMENTS_DOC: &str =
+    include_str!("../../../docs/65-aerlyn-wire-requirements-from-code.md");
 
 fn control_registry() -> &'static str {
     let start = SPEC
@@ -378,4 +380,88 @@ fn extension_container_matches_spec() {
     assert!(section.contains("最多 64 项"), "§7.7.2 缺扩展项数上限");
     assert!(section.contains("4096 B"), "§7.7.2 缺扩展总长上限");
     assert!(section.contains("Extensions"), "§7.7.2 缺容器名");
+}
+
+#[test]
+fn requirements_doc_covers_all_ids_and_key_constants() {
+    const EXPECTED: &[&str] = &[
+        "AW-REQ-001",
+        "AW-REQ-002",
+        "AW-REQ-003",
+        "AW-REQ-004",
+        "AW-REQ-005",
+        "AW-REQ-006",
+        "AW-REQ-010",
+        "AW-REQ-011",
+        "AW-REQ-012",
+        "AW-REQ-013",
+        "AW-REQ-014",
+        "AW-REQ-015",
+        "AW-REQ-016",
+        "AW-REQ-017",
+        "AW-REQ-018",
+        "AW-REQ-019",
+        "AW-REQ-020",
+        "AW-REQ-021",
+        "AW-REQ-022",
+        "AW-REQ-023",
+        "AW-REQ-030",
+        "AW-REQ-031",
+        "AW-REQ-032",
+        "AW-REQ-033",
+        "AW-REQ-034",
+        "AW-REQ-035",
+        "AW-REQ-036",
+        "AW-REQ-037",
+        "AW-REQ-038",
+        "AW-REQ-040",
+        "AW-REQ-041",
+        "AW-REQ-042",
+        "AW-REQ-043",
+        "AW-REQ-044",
+        "AW-REQ-045",
+        "AW-REQ-046",
+        "AW-REQ-050",
+        "AW-REQ-051",
+        "AW-REQ-052",
+        "AW-REQ-053",
+        "AW-REQ-054",
+        "AW-REQ-060",
+        "AW-REQ-061",
+        "AW-REQ-062",
+        "AW-REQ-063",
+        "INV-01",
+        "INV-02",
+        "INV-03",
+        "INV-04",
+        "INV-05",
+        "INV-06",
+    ];
+    let expected: BTreeSet<&str> = EXPECTED.iter().copied().collect();
+    let found: BTreeSet<&str> = REQUIREMENTS_DOC
+        .split(|c: char| !(c.is_ascii_alphanumeric() || c == '-'))
+        .filter(|token| token.starts_with("AW-REQ-") || token.starts_with("INV-"))
+        .collect();
+    assert_eq!(found, expected, "docs/65 的需求 ID 集合漂移");
+    for needle in [
+        "53 个已结构化类型",
+        "Auth→Welcome 3 s",
+        "clock_skew_ppm",
+        "36 B",
+        "1100 B",
+        "1024 片",
+        "8192 块",
+        "48 kHz",
+        "64 MiB",
+        "128 KiB",
+        "16 MiB",
+        "256 KiB",
+        "20 ms",
+        "132 B",
+    ] {
+        assert!(
+            REQUIREMENTS_DOC.contains(needle),
+            "docs/65 缺少关键常量 {needle}"
+        );
+    }
 }

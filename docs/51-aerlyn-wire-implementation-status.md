@@ -2,7 +2,7 @@
 type: implementation-status
 status: active
 date: 2026-11-17
-version: 0.6.0
+version: 0.6.1
 related:
   - docs/45-protocol-spec-v4.md
   - docs/46-v4-implementation-plan.md
@@ -11,9 +11,9 @@ related:
   - crates/opsdesk-client-core/
 ---
 
-# Aerlyn Wire 协议库实现状态（0.6.0 开发线）
+# Aerlyn Wire 协议库实现状态（0.6.1 开发线）
 
-> 当前是 **0.6.0 开发线**，不是冻结版本；最终冻结目标是 **1.0.0**。线格式、消息、字段和默认值在冻结前仍允许改。
+> 当前是 **0.6.1 开发线**，不是冻结版本；最终冻结目标是 **1.0.0**。线格式、消息、字段和默认值在冻结前仍允许改。
 > 0.1.0/0.2.0/0.3.0 对应 V1/V2/V3，均为未发布 dev 线；0.5.0 不承担向前兼容。
 > 冻结为 1.0.0 的条件见 `docs/45-protocol-spec-v4.md` §0.0：全平面库完成、T1–T22 达标、P0 的 R1/R3/R4/R2 完成、文档/实现审计无漂移、用户批准。T1–T22 全绿本身不等于冻结。
 > T1–T22 的逐项判据、证据与红黄绿状态见 [`docs/53-t1-t22-acceptance-matrix.md`](53-t1-t22-acceptance-matrix.md)：当前 **22 绿 / 0 黄 / 0 红**。
@@ -22,7 +22,7 @@ related:
 
 ```text
 cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core -p opsdesk-codec --offline
-aerlyn-wire:                 174 unit + 1 plane_loopback + 6 spec_consistency + 5 flow
+aerlyn-wire:                 174 unit + 1 plane_loopback + 7 spec_consistency + 5 flow
 opsdesk-service:      35 unit (7 file_stream + 2 quality + 4 viewers + 2 raw + 4 admission + 2 bandwidth + 1 v2 + 5 abr + 4 media_window + 4 file_stream adaptive)
                       + 1 loopback + 30 full_plane + 1 quic_session + 2 tcp_session + 1 multistream_session
 opsdesk-client-core:  12 unit (watchdog + heartbeat)
@@ -43,7 +43,7 @@ P0-0 QUIC 基线:        bash tools/p0.sh（P0_SKIP_IDLE=1 可跳过 95s 空闲�
 VM LAN 探针:           opsdesk-lan/lan_probe：Win11 192.168.99.244（2026-11-19 控制台会话为 192.168.78.134）真实 QUIC 握手/协商/Ping→Pong
                        本地 + VM 文件平面：307,207 B / 5 块，原始块与 zstd(3) 的 SHA-256 均一致
                        本地断线重建：--reconnect 2 --drop-first 走 CLIENT_RESUME_ATTEMPT/SERVER_RESUME_ATTEMPT 后再次 PONG
-合计:                 308 passed, 0 failed；另有 4 个 ignored 回归测试（95s 空闲、P0 内存、P0 QUIC、15s 心跳黑洞）
+合计:                 316 passed, 0 failed；另有 4 个 ignored 回归测试（95s 空闲、P0 内存、P0 QUIC、15s 心跳黑洞）
 ```
 
 ## 2. 已实现
@@ -106,9 +106,9 @@ T1–T22 全绿只证明验收闭环，不等于可以冻结 1.0.0。当前按 P
 | P0-2 R3 心跳 | 0.4.2 | 完成：`Heartbeat` 5s/3 misses、15s 检出单测、`ClientSession::heartbeat_poll/on_pong`；`heartbeat_detects_15s_udp_blackhole` 真实 QUIC/UDP 代理全丢包 15.05s 检出 |
 | P0-3 R4 2 RTT 握手 | 0.5.0-rc | **结构完成**：已删除 `Hello.version_range`、`negotiate_version`，`Hello.version` 与 `ClientConfig.version`/`ServerConfig.version` 均为单值；服务端 `Challenge`+`Welcome` 同航班发出，客户端收到 Welcome 即发 `Auth`（可带首条业务消息），服务端先验 Auth、失败补 `Bye{12}`；成功路径 3 帧。WAN ready 738/1891 ms（RTT 177–263 ms）仅作参考，不作冻结门槛；wire 仍 400，0.5.0 为库版本发布，不改 wire；未来线格式变化再升 500 |
 | P0-4 R2 默认 8 平面多流 | 0.5.0 | 完成：`PlaneConnection` 默认 8 流、`--single-stream` 回退；`concurrent_file_does_not_block_video_or_input` 100 轮 64 KiB file + input + video，video p95 168.4→450.4 µs（增量 282 µs）、input p95 506.4 µs；默认多流握手/Ping 已本地 smoke，VM 多流此前已验证；WAN 不再作为出口判据 |
-| P0-5 审计 + 1.0.0 冻结 | 1.0.0 | **1.0.0 未冻结（用户未批准）**：见 `docs/57-p0-freeze-audit.md` 与 `docs/59-freeze-candidate-plan.md`；T1–T22 22/0/0、308 tests + 4 ignored、审计通过；P0/P1 已按协议库层面关闭（D1–D23 全部关闭；D21 背压队列在默认多流异步泵上生效，单流回退显式 batch），P2 按 OP-6 降级关闭。用户明确否定当前库作为 1.0.0；OP-1/OP-6/OP-11/OP-13 已修复/复测，待用户复审 |
+| P0-5 审计 + 1.0.0 冻结 | 1.0.0 | **1.0.0 未冻结（用户未批准）**：见 `docs/57-p0-freeze-audit.md` 与 `docs/59-freeze-candidate-plan.md`；T1–T22 22/0/0、316 tests + 4 ignored、审计通过；P0/P1 已按协议库层面关闭（D1–D23 全部关闭；D21 背压队列在默认多流异步泵上生效，单流回退显式 batch），P2 按 OP-6 降级关闭。用户明确否定当前库作为 1.0.0；OP-1/OP-6/OP-11/OP-13 已修复/复测，待用户复审 |
 
-R1 当前证据：`cargo test -p opsdesk-net --lib` = 11 passed；`idle_90s_keeps_connection_alive` = 1 passed in 95.01s；五包全量 **308 passed / 4 ignored**。R1 已完成 LAN 主场景；0.5.0 已发布，0.4.1 不再单独发布。
+R1 当前证据：`cargo test -p opsdesk-net --lib` = 11 passed；`idle_90s_keeps_connection_alive` = 1 passed in 95.01s；五包全量 **316 passed / 4 ignored**。R1 已完成 LAN 主场景；0.5.0 已发布，0.4.1 不再单独发布。
 
 R6/R8/R9/R10 当前证据（0.5.0 后工作树，未改 tag）：
 
