@@ -3,13 +3,11 @@ name = "opsdesk-service"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "aerlyn service 的协议地基示例：基于 aerlyn-wire 处理握手与视频协商"
+description = "opsDesk 被控端服务：用 Aerlyn Wire 处理握手、视频协商与文件/桌面能力"
 
 [dependencies]
 opsdesk-net = { path = "../opsdesk-net" }
-quinn = "0.11.12"
-tokio = { version = "1.54.1", features = ["rt"] }
-aerlyn-wire = { path = "../aerlyn-wire" }
+aerlyn-wire.workspace = true
 sha2 = "0.11"
 zstd = "0.13"
 serde = { workspace = true }

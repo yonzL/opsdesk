@@ -7,7 +7,7 @@
 # 用法（必须在 pwsh 里跑，PowerShell 5.1 会因 UTF-8 解析失败）:
 #   & .\scripts\_calib-input.ps1
 param(
-    [string]$LogDir = "D:\dev_ai\aerlyn\target\debug\logs",
+    [string]$LogDir = "D:\dev_ai\opsdesk\target\debug\logs",
     [int]$Tolerance = 10
 )
 

@@ -12,9 +12,8 @@ use aerlyn_wire::{
     bit_depth, chroma,
     data::{InputBatch, InputEvent},
     payload::FileChunk,
-    CH_VIDEO, FrameAck, MediaHeader,
-    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ServerConfig, Signer,
-    Verifier, VideoConfig,
+    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, FrameAck, MediaHeader,
+    ServerConfig, Signer, Verifier, VideoConfig, CH_VIDEO,
 };
 use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::sync_conn::QuicConnection;
@@ -81,7 +80,6 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     };
     (service, client)
 }
-
 
 fn p95(mut values: Vec<u128>) -> f64 {
     if values.is_empty() {
@@ -183,7 +181,6 @@ fn p0_quic_baseline() {
             data: vec![0x5A; 4096],
         })
         .unwrap();
-
 
         while received < (frame_id as usize - 1) * 2 {
             if let PlaneEvent::Frame(frame) = client.recv().unwrap() {

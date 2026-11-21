@@ -2,9 +2,10 @@ use aerlyn_wire::{
     bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     ServerConfig, Signer, Verifier, VideoConfig,
 };
-use opsdesk_client_core::{connect_multistream, ClientConfig};
+use opsdesk_client_core::{connect, ClientConfig};
 use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_service::{serve_multistream, ServiceConfig};
+use opsdesk_net::plane_conn::PlaneConnection;
+use opsdesk_service::{serve, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -88,11 +89,13 @@ fn multistream_entrypoints_negotiate_over_eight_planes() {
 
         let server_handle = tokio::runtime::Handle::current();
         let server_thread = tokio::task::spawn_blocking(move || {
-            serve_multistream(server_conn, server_handle, &service_cfg, &FakeVerifier)
+            let plane = PlaneConnection::accept(server_conn, server_handle)?;
+            serve(plane, &service_cfg, &FakeVerifier)
         });
         let client_handle = tokio::runtime::Handle::current();
         let client_thread = tokio::task::spawn_blocking(move || {
-            connect_multistream(client_conn, client_handle, &client_cfg, &FakeSigner)
+            let plane = PlaneConnection::open(client_conn, client_handle)?;
+            connect(plane, &client_cfg, &FakeSigner)
         });
 
         let host_result = server_thread.await.unwrap();

@@ -3,11 +3,11 @@ name = "opsdesk-lan"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "aerlyn 0.4 LAN 探针：真实 QUIC 上的握手、控制面与文件平面"
+description = "opsDesk LAN 探针：真实 QUIC 上的握手、控制面与文件平面"
 
 [dependencies]
 anyhow.workspace = true
-aerlyn-wire = { path = "../aerlyn-wire" }
+aerlyn-wire.workspace = true
 opsdesk-client-core = { path = "../opsdesk-client-core" }
 opsdesk-net = { path = "../opsdesk-net" }
 opsdesk-service = { path = "../opsdesk-service" }

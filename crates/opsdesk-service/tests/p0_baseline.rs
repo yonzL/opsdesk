@@ -13,9 +13,8 @@ use aerlyn_wire::{
     data::{InputBatch, InputEvent},
     pair,
     payload::FileChunk,
-    CH_VIDEO, FrameAck, MediaHeader,
-    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ServerConfig, Signer,
-    Verifier, VideoConfig,
+    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, FrameAck, MediaHeader,
+    ServerConfig, Signer, Verifier, VideoConfig, CH_VIDEO,
 };
 use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::PlaneEvent;
@@ -82,7 +81,6 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     };
     (service, client)
 }
-
 
 fn p95(mut values: Vec<u128>) -> u128 {
     if values.is_empty() {

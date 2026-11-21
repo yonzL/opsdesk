@@ -3,7 +3,7 @@ name = "opsdesk-client"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "aerlyn 控制台（GUI + CLI）"
+description = "opsDesk 控制端（GUI + CLI）"
 
 [[bin]]
 name = "opsdesk-client"

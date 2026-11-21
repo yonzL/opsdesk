@@ -3,11 +3,11 @@ name = "opsdesk-realtime"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
-description = "aerlyn V4 实时视频链路：capture → encode → QUIC → decode"
+description = "opsDesk 实时视频链路：capture → encode → QUIC → decode"
 
 [dependencies]
 anyhow = { workspace = true }
-aerlyn-wire = { path = "../../crates/aerlyn-wire" }
+aerlyn-wire.workspace = true
 opsdesk-client-core = { path = "../../crates/opsdesk-client-core" }
 opsdesk-net = { path = "../../crates/opsdesk-net" }
 opsdesk-service = { path = "../../crates/opsdesk-service" }

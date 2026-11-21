@@ -56,7 +56,7 @@ use aerlyn_wire::{
     HandshakeError, HostStats, InputStatus, MachineError, MediaError, MediaHeader, NetReport,
     QualityMode, Rect, ResumeSnapshot, ResumeTicket, Role, SelectError, SelectedCodec,
     ServerConfig, Session, SessionMachine, Side, SliceNack, StreamEnd, StreamHello, TicketStore,
-    Verifier, VideoAdjusted, VideoConfig, VideoConstraints, VideoDatagramError, VideoReady,
+    VideoAdjusted, VideoConfig, VideoConstraints, VideoDatagramError, VideoReady,
     CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
 
@@ -1762,18 +1762,4 @@ mod tests {
         assert_eq!(selected.chroma, chroma::I420);
         assert_eq!(selected.bit_depth, bit_depth::EIGHT);
     }
-}
-
-/// 默认多流入口：在同一个 QUIC 连接上接受 8 条按平面 bidi 流，再跑完整会话。
-///
-/// 单流兼容仍用 [`serve`]；本函数只是把 [`opsdesk_net::plane_conn::PlaneConnection`]
-/// 接到同一套握手/协商/六平面编排上。
-pub fn serve_multistream(
-    conn: quinn::Connection,
-    handle: tokio::runtime::Handle,
-    cfg: &ServiceConfig,
-    verifier: &dyn Verifier,
-) -> Result<Served, ServiceError> {
-    let plane = opsdesk_net::plane_conn::PlaneConnection::accept(conn, handle)?;
-    serve(plane, cfg, verifier)
 }

@@ -948,17 +948,3 @@ impl<C: Transport> ClientSession<C> {
         }
     }
 }
-
-/// 默认多流入口：在同一个 QUIC 连接上打开 8 条按平面 bidi 流，再跑完整会话。
-///
-/// 单流兼容仍用 [`connect`]；本函数只是把 [`opsdesk_net::plane_conn::PlaneConnection`]
-/// 接到同一套握手/协商/六平面编排上。
-pub fn connect_multistream(
-    conn: quinn::Connection,
-    handle: tokio::runtime::Handle,
-    cfg: &ClientConfig,
-    signer: &dyn Signer,
-) -> Result<Connected, ClientError> {
-    let plane = opsdesk_net::plane_conn::PlaneConnection::open(conn, handle)?;
-    connect(plane, cfg, signer)
-}
