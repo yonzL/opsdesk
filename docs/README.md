@@ -1,6 +1,8 @@
 # LDesk 文档索引
 
 > 从哪读起取决于你要干什么。**重构先看 A 组**。
+>
+> 文中的「上游 A」–「上游 E」是脱敏后的参考实现代号，与代码和路径里的 `upA`–`upE` 一一对应；映射关系属内部信息，不在文档内展开。
 
 ## A. 重构必读（当前基线）
 
@@ -18,7 +20,7 @@
 | [`23-requirement-analysis.md`](23-requirement-analysis.md) | 真需求 vs 伪需求、与现有代码的 gap、调整后的实施顺序、3 条待确认 |
 | [`24-key-permission-model.md`](24-key-permission-model.md) | 密钥与权限模型：Veyon 调研结论（带源码行号）+ 我们的 caps 模型 |
 | [`25-decisions.md`](25-decisions.md) | **需求定稿**：U/S/T/K/L/D/G 各组决策 + 明确不做清单 + 待定项 |
-| [`26-session-ui-baseline.md`](26-session-ui-baseline.md) | 会话 UI 候选清单（RustDesk 源码行号 + SubnetDesk 真相）+ 两栏传输方案，供删减 |
+| [`26-session-ui-baseline.md`](26-session-ui-baseline.md) | 会话 UI 候选清单（上游 B 源码行号 + 上游 D 真相）+ 两栏传输方案，供删减 |
 
 ## B. 需求与协议（不重构也要读）
 
@@ -42,7 +44,7 @@
 
 | 文档 | 内容 |
 |---|---|
-| [`04-upstream-lessons.md`](04-upstream-lessons.md) | 上游（RustDesk 等）源码考古结论 |
+| [`04-upstream-lessons.md`](04-upstream-lessons.md) | 上游（上游 B 等）源码考古结论 |
 | [`address-book.md`](address-book.md) | 通讯录设计考古（5/5 证据抽查） |
 | [`08-m2-upstream-notes.md`](08-m2-upstream-notes.md) | M2 上游笔记 |
 | [`11-next-milestone-plan.md`](11-next-milestone-plan.md) | 里程碑计划（历史版本） |

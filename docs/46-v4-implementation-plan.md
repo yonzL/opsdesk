@@ -5,11 +5,11 @@ date: 2026-11-16
 target: docs/45-protocol-spec-v4.md
 related:
   - docs/41-protocol-spec-v3.md
-  - docs/44-v3-vs-rustdesk-vnc-rdp.md
+  - docs/44-v3-vs-upstream-b-vnc-rdp.md
   - crates/aerlyn-wire/
 ---
 
-# V4 实施计划（直连场景胜出或持平 Airhand）
+# V4 实施计划（直连场景胜出或持平上游 A）
 
 > 目标：直连场景 **0 负，胜或平即达标**；验收为 T18–T22 全绿 + V3 的 T1–T15 全绿（不要求每个维度都胜）；直连、原生、五编码、RAW 兜底、音频同步、每 viewer 公平。
 > 当前进度：**M2 通过 loopback + VPS 真机**；**M3 编码基线通过**（H.264 338 fps、AV1 206.5 fps）；**H.264 10 s 边抓边传 full-wall 69.1 fps**（1 MiB 块，docs/50）；per-sample 传输+解码 63.3/65.1 fps；逐 sample 并发解码/直连 decoder 仍待接。详见 `docs/48`、`docs/49`、`docs/50`。
@@ -21,7 +21,7 @@ related:
 | V4 五编码矩阵、协商/回落、CodecConfig、质量档、注册表 | draft（`docs/45`） |
 | V3 直连 QUIC/通道/会话/文件/剪贴板/输入/光标/音频 继承 | draft（`docs/41`） |
 | `aerlyn-wire`：Codec 枚举、CodecCap、`select_codec`、36B 帧头、质量档 | **完成** |
-| `aerlyn-wire` 参考重写：`SupportedEncoding/Decoding`（RustDesk 形状）、`QualitySettings`（Airhand 形状）、`MediaHeader::decode_any`、extradata 校验 | **完成，33 tests** |
+| `aerlyn-wire` 参考重写：`SupportedEncoding/Decoding`（上游 B 形状）、`QualitySettings`（上游 A 形状）、`MediaHeader::decode_any`、extradata 校验 | **完成，33 tests** |
 | **M1.5 控制面闭环**：VideoConfig/VideoReady/CodecConfig/VideoAdjusted/DecodeError/FrameAck JSON 编解码、未知 type 容错、5 个端到端模拟测试 | **完成，45 tests** |
 | **M1.6 service/client 地基**：`opsdesk-service` + `opsdesk-client-core` 依赖 aerlyn-wire；内存回环握手 → VideoConfig → VideoReady → CodecConfig → 媒体头 → FrameAck | **完成，68 tests** |
 | **M1.7 协议库扩展**：完整 control 消息（25 类）、二进制 plane 固定头、`SessionMachine` 方向/状态机、错误码只增不改；service/client 已接状态机 | **完成，79 unit + 5 flow + 1 loopback = 85 tests** |
@@ -33,7 +33,7 @@ related:
 | 里程碑 | 内容 | 验收 |
 |---|---|---|
 | **M0 规格** | V4 §0–§9、注册表、T18–T22、一致性档 | 评审通过；表格/链接自检 |
-| **M1 纯逻辑** | 编码注册/协商/回落/帧头/质量档；参考 RustDesk/Airhand 重写 | `cargo test -p aerlyn-wire` 33 tests 全绿（已达成） |
+| **M1 纯逻辑** | 编码注册/协商/回落/帧头/质量档；参考上游 B/上游 A 重写 | `cargo test -p aerlyn-wire` 33 tests 全绿（已达成） |
 | **M1.5 控制面** | VideoConfig/VideoReady/CodecConfig/VideoAdjusted/DecodeError/FrameAck + 未知 type 容错 | 45 tests 全绿（已达成） |
 | **M1.6 service/client 地基** | `opsdesk-service` + `opsdesk-client-core` 依赖 aerlyn-wire；内存回环跑通握手/视频协商/帧 ack | 68 tests 全绿（已达成） |
 | **M2 传输骨架** | quinn + TLS1.3 + control/input/video/feedback 四平面；T3 file 流；重连/证书拒绝 | **loopback + VPS 真机通过（docs/48）**；未做丢包注入/应用层签名 |

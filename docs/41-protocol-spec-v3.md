@@ -457,7 +457,7 @@ Codec 号：
 
 **host 策略**：`Welcome.policy{idle_fps=10, idle_kbps=2000, max_sessions=4, share}` 下发默认值；客户端未显式 `VideoConfig` 时按策略执行。host 只能用低于 `max_fps` 的值，不能反向覆盖上限。
 
-> 这与 RustDesk 的 `custom_fps` 是同一模型：客户端给上限，服务端决定实际 fps。V3 的差别是上限写成了契约、每会话独立定拍、ack 不做全局屏障；**两边都不承诺下限**——下限是服务端能力问题。
+> 这与上游 B 的 `custom_fps` 是同一模型：客户端给上限，服务端决定实际 fps。V3 的差别是上限写成了契约、每会话独立定拍、ack 不做全局屏障；**两边都不承诺下限**——下限是服务端能力问题。
 
 ---
 
@@ -750,7 +750,7 @@ Fixture：`crates/opsdesk-ui/tests/fixtures/proto3/`，每类消息一条二进�
 | D-V3-19 | TCP 降级有硬上限（§4.2） | 〔定〕 |
 | D-V3-20 | v2 双栈适配器；v1 不支持 | 〔待批准〕 |
 | D-V3-21 | 帧率：客户端只设 `max_fps` 上限；实际 fps 下限由 host 能力决定，客户端不设 min | 〔定〕 |
-| D-V3-23 | 借 Airhand：累计 ack、在途字节窗口、跳过旧帧、静止精修、输入 baseline/过期释放、光标 generation、音频 RED | 〔定〕 |
+| D-V3-23 | 借上游 A：累计 ack、在途字节窗口、跳过旧帧、静止精修、输入 baseline/过期释放、光标 generation、音频 RED | 〔定〕 |
 | D-V3-22 | 帧头预留 `layer`（SVC）；`ACK_OPTIONAL` 允许每 ≤4 帧一次 ack；host policy 随 `Welcome` 下发 | 〔定〕 |
 
 ### 需要你确认的 5 件事（推荐值已写在括号里）

@@ -51,8 +51,8 @@ VM LAN 探针:           opsdesk-lan/lan_probe：Win11 192.168.99.244（2026-11-
 | 模块 | 内容 |
 |---|---|
 | `codec.rs` | Codec 0..5（H264/H265/VP8/VP9/AV1/RAW）、CodecCap、profile/chroma/bit-depth 选择、`select_codec`、RAW 回落 |
-| `capabilities.rs` | RustDesk 形状 `SupportedEncoding` / `SupportedDecoding` / `CodecAbility` |
-| `settings.rs` | Airhand 形状 `QualitySettings`，多 viewer 合并 |
+| `capabilities.rs` | 上游 B 形状 `SupportedEncoding` / `SupportedDecoding` / `CodecAbility` |
+| `settings.rs` | 上游 A 形状 `QualitySettings`，多 viewer 合并 |
 | `media.rs` | 36B `MediaHeader` 编解码、rect、frag、`decode_any` 保留未知 codec、extradata 校验 |
 | `fragment.rs` | 视频帧 256 KiB 切片（`frag_count≤64`）、`LAST_FRAG` 规则、乱序/重复/缺口重组；`HostSession::send_video_rects` 自动切片，`ClientSession::recv_video_frame` 走 `VideoReassembler` |
 | `quality.rs` | LOSSLESS / TEXT / BALANCED / MOTION，码率/fps/chroma 映射 |

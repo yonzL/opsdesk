@@ -39,7 +39,7 @@
 | 2.2 | 同一连接多路复用还是多连接？ | **一条 QUIC 连接内多流**：control=客户端 `open_bi`；video=服务端 `open_uni`；file=每个任务各开一条 `open_uni`，ack 由服务端再开一条 `open_uni` | `ldesk-transport/src/lib.rs:511,596,1136-1137,1148-1150` |
 | 2.3 | 通道怎么自证身份？ | 每条流第一帧必须是 `ChannelHello{channel,proto_version}`（video 也是），文件流同样 | `lib.rs:302-308`、`ldesk-transport/src/lib.rs:645-652,1137,1256,614-620` |
 | 2.4 | 未知通道怎么办？ | 客户端**读 ChannelHello 后持续 drain 到流结束**再继续 accept（向前兼容范式） | `ldesk-transport/src/lib.rs:1556-1566` |
-| 2.5 | 文件为什么不走控制流？ | 注释给了上游证据：文件块与视频帧同流 + `biased` 抬视频优先 → 延时探测失败只能回滚（引 `rustdesk src/server/connection.rs:738-740`）；改成独立流后“两边各有独立流控，互不饿死” | `lib.rs:708-712`、`ldesk-transport/src/lib.rs:598-600,1093` |
+| 2.5 | 文件为什么不走控制流？ | 注释给了上游证据：文件块与视频帧同流 + `biased` 抬视频优先 → 延时探测失败只能回滚（引 `上游 B src/server/connection.rs:738-740`）；改成独立流后“两边各有独立流控，互不饿死” | `lib.rs:708-712`、`ldesk-transport/src/lib.rs:598-600,1093` |
 | 2.6 | TCP 兜底怎么复用？ | 单 TCP 流 + `u8 channel` 前缀：`[u8 ch][u32 BE len][payload]`，连接建立先发 5 字节 `LDSK1` 再进 TLS；服务端用**一个写任务串行化**所有出站帧（读任务只投递） | `ldesk-transport/src/tcp.rs:21-31,33-48,97-102,148-199` |
 | 2.7 | UDP 与 TCP 端口 | 同端口双栈，服务一次起两个监听（默认 21118） | `crates/ldesk-proto/src/lib.rs:60`、`apps/ldesk-service/src/main.rs:209-212` |
 | 2.8 | 音频通道 | **未找到**（无 audio 消息、无 audio 流、无采集侧音频模块） | 全仓 grep `Audio` 仅命中 gpui 图标资源，非协议 |
@@ -95,7 +95,7 @@
 | 6.8 | 流控 | 客户端滑动窗口（`Semaphore` 窗口片在途，ack 归还额度）+ 全局令牌桶 `RateLimiter`（默认 4 MB/s）+ 目录并发 `clamp(1,16)` | `ldesk-transport/src/lib.rs:44-75,1172-1173,1215-1226,1354` |
 | 6.9 | 为什么必须窗口化 | 注释给了实测：D2→D1 RTT≈950 ms 时“发一片等一片”只有 **0.42 MB/s**，被 `128 KiB/RTT` 钉死 | `:1169-1171` |
 | 6.10 | 目录列表 | **分页**（`page_token` 用“偏移量”而非“最后一条名字”，防目录优先排序导致游标原地打转）；不跟随符号链接；条目上限 `min(2000)` | `file_rx.rs:314-378`（游标注释 `:368-369`）、单测 `:549-586` |
-| 6.11 | 侧车清理 | 启动一次 + 每小时一次清 `.part`/`.meta`（>24 h 或孤儿 meta）；注释：上游 rustdesk 没有这个逻辑，会一直堆 `.download`/`.digest` | `file_rx.rs:380-414`、`ldesk-transport/src/lib.rs:461-471` |
+| 6.11 | 侧车清理 | 启动一次 + 每小时一次清 `.part`/`.meta`（>24 h 或孤儿 meta）；注释：上游 B 没有这个逻辑，会一直堆 `.download`/`.digest` | `file_rx.rs:380-414`、`ldesk-transport/src/lib.rs:461-471` |
 | 6.12 | 致命小坑 | `read_msg` 可能把 `ChannelHello` 之后的字节一起读进缓冲，**必须把 leftover 交给业务**，否则永远等下去；author 用参数显式传 | `file_rx.rs:434-446`、`ldesk-transport/src/lib.rs:613-620` |
 | 6.13 | PULL（远端→本端）/ `FileTask` | **未找到实现**：`FileTask{op,items,dest_dir,...}` 仅在 proto 定义，无任何构造/消费点 | `crates/ldesk-proto/src/lib.rs:571-587` |
 | 6.14 | 两套文件实现并存 | 旧：`FileOffer/Chunk` 走**控制流**，停等（`push_file`）；新：走独立单向流 + 窗口（`push_file_uni`）。两套都在码里 | `ldesk-transport/src/lib.rs:820-849,970-1091` vs `:1093-1247` |

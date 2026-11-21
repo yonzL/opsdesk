@@ -102,17 +102,17 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 
 ### 0.5 与五家上游的当前比对（直连场景）
 
-| 维度 | Airhand | FreeRDP | RustDesk v1.5.1 | SubnetDesk 2.0 | TightVNC 2.8.90 | aerlyn-wire（本轮） |
+| 维度 | 上游 A | 上游 C | 上游 B v1.5.1 | 上游 D 2.0 | 上游 E 2.8.90 | aerlyn-wire（本轮） |
 |---|---|---|---|---|---|---|
 | 传输底座 | QUIC 直连 | TCP→TPKT→X.224→MCS | 纯 TCP 单流 | TCP 21118 / UDP 21119 | 单 TCP + nodelay | QUIC（ALPN `aerlyn/4`）+ TCP 降级 |
 | 握手 RTT | Known 1 / First 1.5 / Pairing 2 | 多轮（X.224+MCS） | 无挑战应答 | 3 帧 2 RTT + 126 B 转录 | 3 RTT（Tight 5） | **2 RTT** + 七段转录 |
 | 视频机制 | 切片 / 1100 B 数据报 / 20 ms NACK / 三档 ABR / 静止精修，**默认全开** | fastpath ≤16383，H.264 固定 1 Mbps | 3 s 阶梯 QoS，BR_MAX 40 Mbps | `abr_config=false` | 编码优先级只认第一个 | **同五项机制齐备，默认已接**（D4/D5/D6/D10） |
 | 文件 | 无 | rdpdr 异步投递、无续传、>4 GiB 需 hugeFile | 128 KiB 块、无窗口无 ack | 128 KiB + digest 续传 | 20 000→400 000 块 + MD5 任意 offset | BDP 自适应 64 KiB–4 MiB×credit 2–64（本机 304 KiB×9）、位图续传、双层摘要、≥90% 才压缩、原子改名 |
-| 音频 | 仅 host→controller，REDUNDANCY=2，受 1000 B MTU 反压 | 独立通道 | Opus 10 ms | 同 RustDesk | 无 | RED 3 包、playout 按到达基线 + EWMA 抖动 |
-| 存活判定 | 30 s 直判 | 无应用心跳 | 30 s 无数据判死 | 同 RustDesk | 1 s 轮询采集 | 15 s keep-alive + 90 s idle；`HostSession::on_net_report` 驱动 |
+| 音频 | 仅 host→controller，REDUNDANCY=2，受 1000 B MTU 反压 | 独立通道 | Opus 10 ms | 同上游 B | 无 | RED 3 包、playout 按到达基线 + EWMA 抖动 |
+| 存活判定 | 30 s 直判 | 无应用心跳 | 30 s 无数据判死 | 同上游 B | 1 s 轮询采集 | 15 s keep-alive + 90 s idle；`HostSession::on_net_report` 驱动 |
 | 底座参数 | keep-alive 1 s / idle 10 s / 流窗 16 MiB / 连接 64 MiB / BBR | — | — | — | — | keep-alive 15 s / idle 90 s / 流窗 8 MiB / 连接 32+16 MiB / Cubic |
 
-结论口径（与 `docs/55` 一致，不写「全面胜出」）：**直连场景对 Airhand 0 负**；旧「6 胜 2 负 2 平」基于 15 fps/4 Mbps 与默认未接，已失效。
+结论口径（与 `docs/55` 一致，不写「全面胜出」）：**直连场景对上游 A 0 负**；旧「6 胜 2 负 2 平」基于 15 fps/4 Mbps 与默认未接，已失效。
 
 ### 0.6 冻结判定
 
@@ -146,22 +146,22 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | 媒体 / 文件 / 音频线格式 | `media.rs`、`fragment.rs`、`file_stream.rs`、`audio.rs`、`clipboard.rs` | 20 |
 | 网络参数 / 服务接线 | `opsdesk-net`、`opsdesk-service`、`opsdesk-client-core` | 17 |
 
-补充核对物：上游源码参数（Airhand `direct/tls.rs:31-38`、`server/src/main.rs:50-65`；RustDesk `libs/base/src/fs.rs:1059`；FreeRDP `libfreerdp/core/capabilities.c:2354`）。
+补充核对物：上游源码参数（上游 A `direct/tls.rs:31-38`、`server/src/main.rs:50-65`；上游 B `libs/base/src/fs.rs:1059`；上游 C `libupC/core/capabilities.c:2354`）。
 
 ## 2 历史快照：与五家上游的基线对照（2026-11-18 建立，数值已按 §0.3 校正）
 
 ### 2.1 传输底座
 
-| 项 | Airhand | FreeRDP | RustDesk | SubnetDesk | TightVNC | aerlyn-wire |
+| 项 | 上游 A | 上游 C | 上游 B | 上游 D | 上游 E | aerlyn-wire |
 |---|---|---|---|---|---|---|
 | 传输 | QUIC（quinn+rustls） | TCP | TCP | TCP+UDP | TCP | QUIC + TCP 降级 |
-| 加密 | Noise + AES-256-GCM 密封单元（+24 B） | 标准 RDP 安全层 | secretbox（16 B tag） | 同 RustDesk | 仅 VNC 认证 | TLS 1.3 + ed25519 七段转录 |
-| 帧头 | u32LE 长度前缀 | TPKT 4 B | 1–4 B（低 2 bit 存 header_len-1） | 同 RustDesk | RFB 消息类型 | u32BE 长度前缀 + 36 B 媒体头 |
+| 加密 | Noise + AES-256-GCM 密封单元（+24 B） | 标准 RDP 安全层 | secretbox（16 B tag） | 同上游 B | 仅 VNC 认证 | TLS 1.3 + ed25519 七段转录 |
+| 帧头 | u32LE 长度前缀 | TPKT 4 B | 1–4 B（低 2 bit 存 header_len-1） | 同上游 B | RFB 消息类型 | u32BE 长度前缀 + 36 B 媒体头 |
 | 流模型 | 3 条 uni（Control/Video/Bulk） | 单连接多虚拟通道 | 单流 | 单流 | 单流 | 8 平面 / 8 bidi（D11 已设） |
 | 单消息上限 | control 64 KiB / Bulk 2 MiB / video 32 MiB | fastpath 16 383 B | — | — | 16 MiB 帧 | 64 MiB（net 层） |
 | 拥塞 | BBR | — | — | — | — | Cubic 默认 / BBR 可选（D16） |
 | keep-alive | 1 s | — | — | — | — | 15 s |
-| idle | 10 s | — | 30 s 判死 | 同 RustDesk | — | 90 s |
+| idle | 10 s | — | 30 s 判死 | 同上游 B | — | 90 s |
 
 ### 2.2 握手与安全
 
@@ -194,7 +194,7 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 
 ### 2.5 功能矩阵
 
-| 能力 | Airhand | FreeRDP | RustDesk | SubnetDesk | TightVNC | aerlyn-wire |
+| 能力 | 上游 A | 上游 C | 上游 B | 上游 D | 上游 E | aerlyn-wire |
 |---|---|---|---|---|---|---|
 | 多显示器 | 有 | 有 | 有 | 有 | 有限 | 有（每屏 uni 流） |
 | 文件传输 | 无 | 有（无续传） | 有（无窗口） | 有（digest 续传） | 有（MD5 续传） | 有（窗口+双层摘要） |
@@ -207,16 +207,16 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 
 | 教训 | 出处 |
 |---|---|
-| 大消息堵控制流：1 MiB 剪贴板在 5 Mbps 上行挡 1.7 s，故拆 Bulk 流 | Airhand |
-| 直连断开时画面停约 1 s；换路要重开流 | Airhand |
-| 握手首帧无新鲜性，需加密 Confirm 补 | Airhand |
-| 音频被 1000 B MTU 反压（2 副本时每包约 310 B） | Airhand |
-| 标准 RDP 安全 MAC 校验失败被降级为 WARN | `libfreerdp/core/rdp.c:1673-1684` |
-| 文件传输无应用层续传，>4 GiB 需 hugeFile | FreeRDP rdpdr / cliprdr |
-| secretbox 可静默降级明文 | RustDesk `src/client.rs:1688-1698` |
-| 文件块 128 KiB 无窗口无 ack，digest=(mtime,size) | RustDesk `libs/base/src/fs.rs:1622-1638` |
-| 版本硬等值、`abr_config=false` | SubnetDesk `src/lan_protocol.rs:22-31` |
-| 客户端 timeout=0 零背压；ft 与画面共 output mutex | TightVNC `UpdateRequestSender.cpp:59-84`、`RfbClient.cpp:249` |
+| 大消息堵控制流：1 MiB 剪贴板在 5 Mbps 上行挡 1.7 s，故拆 Bulk 流 | 上游 A |
+| 直连断开时画面停约 1 s；换路要重开流 | 上游 A |
+| 握手首帧无新鲜性，需加密 Confirm 补 | 上游 A |
+| 音频被 1000 B MTU 反压（2 副本时每包约 310 B） | 上游 A |
+| 标准 RDP 安全 MAC 校验失败被降级为 WARN | `libupC/core/rdp.c:1673-1684` |
+| 文件传输无应用层续传，>4 GiB 需 hugeFile | 上游 C rdpdr / cliprdr |
+| secretbox 可静默降级明文 | 上游 B `src/client.rs:1688-1698` |
+| 文件块 128 KiB 无窗口无 ack，digest=(mtime,size) | 上游 B `libs/base/src/fs.rs:1622-1638` |
+| 版本硬等值、`abr_config=false` | 上游 D `src/lan_protocol.rs:22-31` |
+| 客户端 timeout=0 零背压；ft 与画面共 output mutex | 上游 E `UpdateRequestSender.cpp:59-84`、`RfbClient.cpp:249` |
 
 ## 3 历史快照：首轮判定（2026-11-18，64 条口径）
 
@@ -238,7 +238,7 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | R10 | 跨端动态权重 | 已落地：`AdaptivePriorities` 按 backlog 提 input/video/cursor、压 bulk；`HostSession::on_net_report` 在 queue_ms>0 时调用 `adapt_priorities` |
 | R11–R13 | 分层编码 / 采集后端 / 零拷贝 | 未做 |
 
-## 5 历史快照：与 Airhand 的净账（2026-11-18）
+## 5 历史快照：与上游 A 的净账（2026-11-18）
 
 0 负。旧「6 胜 2 负 2 平」已按 30/8 TCP、默认路径与 R5/R6/R10 实测更新。
 

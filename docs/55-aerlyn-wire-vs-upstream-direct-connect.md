@@ -2,7 +2,7 @@
 type: comparison-report
 status: draft
 date: 2026-11-18
-scope: Aerlyn Wire 直连协议 vs Airhand / FreeRDP / RustDesk / SubnetDesk / TightVNC
+scope: Aerlyn Wire 直连协议 vs 上游 A / 上游 C / 上游 B / 上游 D / 上游 E
 related:
   - docs/41-protocol-spec-v3.md
   - docs/45-protocol-spec-v4.md
@@ -19,7 +19,7 @@ related:
 >
 > **2026-11-19 后续状态**：R1 已注入 keep_alive 15s / idle 90s / 窗口配置，95s 空闲、本地 500 MB 339.6 MB/s、T4 2s 黑洞通过；R2 默认 8 流（`--single-stream` 回退），并发 video p95 增量 282 µs、input p95 506.4 µs；R3 完成（Heartbeat + 15.05s 黑洞检出）；R4 结构完成（`Hello.version` 单值、`Challenge`+`Welcome` 同航班、乐观 Welcome 后 Auth）。**场景口径已按用户 2026-11-19 指令调整：LAN-only 为主验收，WAN 直连只要求协议可适用，WAN 延迟/吞吐不作冻结门槛**；VPS WAN 数据（R1 3.30 Mbps、R4 ready 738/1891 ms）仅作参考。最新执行状态见 `docs/56-p0-optimization-status.md`；本文 R1–R4 表格保留初始评估口径。
 >
-> **口径**：本报告判定的是技术差异，不是 docs/45 §6.1 的「0 负」验收口径——后者只覆盖 T1–T22 判据。主对标仍是 Airhand（0 负底线），其余四家作参照系。
+> **口径**：本报告判定的是技术差异，不是 docs/45 §6.1 的「0 负」验收口径——后者只覆盖 T1–T22 判据。主对标仍是上游 A（0 负底线），其余四家作参照系。
 
 ---
 
@@ -41,7 +41,7 @@ related:
 | **[实测]** | aerlyn-wire 仓库内已有可复现的验证记录（docs/48、51、53、54） |
 | **[待验]** | 只能靠真机/抓包确认，不得当结论引用 |
 
-**重要前提**：五个上游里，**只有 aerlyn-wire 有直连实测数字**（M2 回环 + VPS 真机 + lan_probe VM 真机）。RustDesk / SubnetDesk / FreeRDP / TightVNC / Airhand 的仓库内均无直连延迟或吞吐实测值（SubnetDesk 的 docs 仅 7 个 md，全是品牌/DRM/UI；Airhand 的性能数字只存在于代码注释）。所以第 3 节凡涉及上游的「性能」列，只能给**机制差**，给不出**数字差**——这是证据不对称，不是 aerlyn-wire 性能更强。
+**重要前提**：五个上游里，**只有 aerlyn-wire 有直连实测数字**（M2 回环 + VPS 真机 + lan_probe VM 真机）。上游 B / 上游 D / 上游 C / 上游 E / 上游 A 的仓库内均无直连延迟或吞吐实测值（上游 D 的 docs 仅 7 个 md，全是品牌/DRM/UI；上游 A 的性能数字只存在于代码注释）。所以第 3 节凡涉及上游的「性能」列，只能给**机制差**，给不出**数字差**——这是证据不对称，不是 aerlyn-wire 性能更强。
 
 ### 1.3 判定符号
 
@@ -55,10 +55,10 @@ related:
 
 ### 2.1 传输与线格式
 
-| 项 | **aerlyn-wire** | Airhand | FreeRDP | RustDesk 1.5.1 | SubnetDesk 2.0 | TightVNC 2.8.90 |
+| 项 | **aerlyn-wire** | 上游 A | 上游 C | 上游 B 1.5.1 | 上游 D 2.0 | 上游 E 2.8.90 |
 |---|---|---|---|---|---|---|
-| 传输 | QUIC v1 + TLS1.3（quinn 0.11.12），协议层只有 trait Connection（aerlyn-wire/src/transport.rs:1-11） | QUIC(quinn)+rustls，直连 ALPN airhand-direct/1 | TCP → TPKT → X.224 → MCS 分层 | 纯 TCP + nodelay | 纯 TCP 21118 + UDP 发现 21119 | 单条 TCP + nodelay |
-| ALPN/端口 | aerlyn/4、aerlyn/4-tcp | airhand/1、airhand-direct/1 | 3389（无 ALPN） | 21118 | 21118 | 5900 |
+| 传输 | QUIC v1 + TLS1.3（quinn 0.11.12），协议层只有 trait Connection（aerlyn-wire/src/transport.rs:1-11） | QUIC(quinn)+rustls，直连 ALPN upA-direct/1 | TCP → TPKT → X.224 → MCS 分层 | 纯 TCP + nodelay | 纯 TCP 21118 + UDP 发现 21119 | 单条 TCP + nodelay |
+| ALPN/端口 | aerlyn/4、aerlyn/4-tcp | upA/1、upA-direct/1 | 3389（无 ALPN） | 21118 | 21118 | 5900 |
 | 分帧 | ch0 为 [u32 len][JSON]；其余 9 B 头 [u8 ch][u16 type][u16 flags][u32 len] | u32 LE len + 16 B 会话头（magic AHS9+sid+lane+prio） | 慢路径 6+4 B、快路径 3 B | 1–4 B 长度（低 2 bit 存 header_len-1）+ protobuf | protobuf，长度帧头在 hbb_common | 1 B type + 定长结构 |
 | 魔数/版本 | 无魔数，靠首字节 0..7 分流；版本在 Hello 区间协商 | SIGNAL 9 / SESSION 1，ALPN 带大版本 | 协商包 RDP_NEG_REQ 8 B | 无魔数无版本字段，另走 kx_version | **版本硬等值，差 1 即 bail** | RFB 003.008 + 换行，12 B |
 | 复用 | **8 平面 ch0–ch7**；兼容单流 / 实验 8 条 bidi | 3 条 uni（Control/Video/Bulk） | 单 TCP + 动态虚拟通道（最多 30） | **单流单会话，全复用** | 单流（仅端口转发另开 mux） | 单 socket，ft 与画面共锁 |
@@ -70,12 +70,12 @@ related:
 
 | 实现 | 帧数 | RTT | 证据 |
 |---|---|---|---|
-| **Airhand** | Known=Noise_IK | **1**（QUIC 1 + IK 语义并行，实际约 2） | handshake.rs:37-42 |
-| **RustDesk** | SignedId→PublicKey，再 LoginRequest | **2** | tcp.rs:248-252 |
-| **SubnetDesk** | LanClientHello→LanServerHello→PublicKey | **2** | lan_protocol.rs:58-113 |
+| **上游 A** | Known=Noise_IK | **1**（QUIC 1 + IK 语义并行，实际约 2） | handshake.rs:37-42 |
+| **上游 B** | SignedId→PublicKey，再 LoginRequest | **2** | tcp.rs:248-252 |
+| **上游 D** | LanClientHello→LanServerHello→PublicKey | **2** | lan_protocol.rs:58-113 |
 | **aerlyn-wire** | QUIC 建连 + Hello→Challenge→Auth→Welcome | **3**（Resume 2） | handshake.rs:117-182 |
-| TightVNC | 版本 / 安全类型 / ClientInit（Tight tunneling 再 +2） | **3（5）** | RfbInitializer.cpp:61-79 |
-| FreeRDP | INITIAL→…→ACTIVE 约 20 状态 + NLA | **待验**（抓包确认） | connection.c:2209-2269 |
+| 上游 E | 版本 / 安全类型 / ClientInit（Tight tunneling 再 +2） | **3（5）** | RfbInitializer.cpp:61-79 |
+| 上游 C | INITIAL→…→ACTIVE 约 20 状态 + NLA | **待验**（抓包确认） | connection.c:2209-2269 |
 
 **实测**：VPS 真机 connect 162 ms / handshake 151 ms（含一次 RTT + Hello/Welcome），跨省 WAN（docs/48 §3）。LAN 未测——这是第 8 节第 1 个待验项。
 
@@ -85,32 +85,32 @@ related:
 
 ### 3.1 视频
 
-| 项 | **aerlyn-wire** | Airhand | FreeRDP | RustDesk | SubnetDesk | TightVNC |
+| 项 | **aerlyn-wire** | 上游 A | 上游 C | 上游 B | 上游 D | 上游 E |
 |---|---|---|---|---|---|---|
-| 编码集 | VP8/VP9/H264/H265/AV1 + RAW 兜底，偏好 Av1>H265>Vp9>H264>Vp8>Raw | 单编码（H.264 系） | CODECID 10 种（AVC420/444/HEVC/Progressive 等），**GfxH264 默认 FALSE** | H264/H265（VRAM→HWRAM→VP9 回退）/VP8/VP9/AV1 | 同 RustDesk | RAW/RRE/Hextile/Tight/ZRLE + JPEG 子编码 |
+| 编码集 | VP8/VP9/H264/H265/AV1 + RAW 兜底，偏好 Av1>H265>Vp9>H264>Vp8>Raw | 单编码（H.264 系） | CODECID 10 种（AVC420/444/HEVC/Progressive 等），**GfxH264 默认 FALSE** | H264/H265（VRAM→HWRAM→VP9 回退）/VP8/VP9/AV1 | 同上游 B | RAW/RRE/Hextile/Tight/ZRLE + JPEG 子编码 |
 | 1080p60 软编实测 | H264 87.1 / H265 66.9 / VP8 85.9 / VP9 77.5 / AV1 73.2 fps（docs/54） | 无 | 无 | 无（QoS 只给目标 40 Mbps） | 无（ABR 在 LAN 路径被关） | 无（无视频编解码） |
 | 全链路实时 | 软件 59.4/59.5/59.2 fps（595/595 帧）；AMF 硬件 60.4/59.3/59.1（606/606）（docs/50） | 无 | 无 | 无 | 无 | 无 |
 | 码率控制 | **帧级**：FrameAck 20 B（含 decode_done/queue_depth/dropped）+ NetReport 500 ms；在途 ≤ bitrate×(base_rtt+50ms) 且 ≤32 帧/4 MiB | 端到端环路：在途 ≤32 帧/4 MiB，排队 >30 ms 降到 85%、<10 ms 每秒 +15% | **无自适应**，H.264 BitRate 固定 1 Mbps 默认 | 3 s 周期阶梯，先降码率后降帧，每 3 s 最多 +150 kbps | **产品路径 ABR 关闭**，码率直接取质量档 | 无码率概念（无编码器） |
-| 关键帧策略 | 请求去抖 + 20 ms 未补齐即请求 KEY；切 codec 首帧必 KEY | RequestKeyframe(after) 去重 | 无应用层请求机制 | keyframe_interval=None，refresh_video 上限 20 次、**间隔 >10 s** | 同 RustDesk | 无 |
+| 关键帧策略 | 请求去抖 + 20 ms 未补齐即请求 KEY；切 codec 首帧必 KEY | RequestKeyframe(after) 去重 | 无应用层请求机制 | keyframe_interval=None，refresh_video 上限 20 次、**间隔 >10 s** | 同上游 B | 无 |
 | 分片/重传 | 可靠流切片 ≤64 片（`fragment.rs`）；DATAGRAM ≤1100 B、≤1024 片（约 1.05 MiB/帧）；`SliceNack` 12 B + 最多 16 个 u64 扩展字，覆盖 1024 片；可选每组 16 片 1 个 XOR parity；**无跨组 FEC** | 一帧不分片整帧 write_chunk（52 B 固定开销） | fastpath ≤0x3FFF，安全分片 0x3F80 | 一帧一 Message，**无分片** | 同 | 矩形级 |
 | 采集驱动 | 脏矩形（≤27 rect）+ pacer（可提前 1/4 周期，落后不补发） | 只编最新帧、丢旧帧 | GDI orders | 60 fps 轮询 | 同 | **1 s 轮询 + 16×16 网格** |
 
-**判定：胜。** 帧级 ABR + 五编码矩阵 + 会话内切换（T16 实测 <300 ms，frame_id 1..5→6）在五个上游里没有等价物。Airhand 的端到端环路是同量级设计但只有单编码；RustDesk/SubnetDesk 的 QoS 是 3 s 级阶梯，SubnetDesk 更是直接关掉了 ABR；TightVNC 根本没有视频编码器。
+**判定：胜。** 帧级 ABR + 五编码矩阵 + 会话内切换（T16 实测 <300 ms，frame_id 1..5→6）在五个上游里没有等价物。上游 A 的端到端环路是同量级设计但只有单编码；上游 B/上游 D 的 QoS 是 3 s 级阶梯，上游 D 更是直接关掉了 ABR；上游 E 根本没有视频编码器。
 
 ### 3.2 音频
 
-| 项 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | FreeRDP | TightVNC |
+| 项 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 C | 上游 E |
 |---|---|---|---|---|---|---|
 | 编码/包长 | Opus 48 kHz，10 ms，RED 最多 3 包 | Opus 48 kHz 立体声 **20 ms**，REDUNDANCY=2 | Opus LowDelay **10 ms** | Opus **10 ms** 固定立体声 | rdpsnd（PCM/ADPCM/Opus 视后端） | **无** |
 | 抖动缓冲 | 20–200 ms，目标 50 ms，EWMA 0.875/0.125 | 应用层排队 | 无显式缓冲策略 | 无 | 无 | — |
 | 实测 | p95 71 ms / A-V 漂移 -9.5 ms；T20 200 ms 抖动+125 丢帧+RED 恢复 169 包 → p95 69 ms、A-V -10.5 ms、60.6 fps（docs/53） | 无；文档称被 MTU 反压（1000 B 上限下 2 副本时每包仅约 310 B） | 无 | 无 | 无 | — |
 | 上行麦克风 | 有（ch5 双向能力，未接实测） | **无**（仅 host→controller） | 半（VoiceCall 单向为主） | 半 | 有（audin） | 无 |
 
-**判定：平（对 Airhand 按平计）**。aerlyn-wire 有 RED + 抖动上界 + 实测 p95，机制完整；但真实 Opus 网络打包仍属缺口（docs/51 §3）。Airhand 的 20 ms 包 + RED2 在 MTU 下被反压到 310 B，反而更差——按口径记平不记胜。
+**判定：平（对上游 A 按平计）**。aerlyn-wire 有 RED + 抖动上界 + 实测 p95，机制完整；但真实 Opus 网络打包仍属缺口（docs/51 §3）。上游 A 的 20 ms 包 + RED2 在 MTU 下被反压到 310 B，反而更差——按口径记平不记胜。
 
 ### 3.3 文件传输
 
-| 项 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | FreeRDP(rdpdr) | TightVNC |
+| 项 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 C(rdpdr) | 上游 E |
 |---|---|---|---|---|---|---|
 | 是否存在 | 有（ch3 独立平面） | **无**（全仓 transfer/file 零命中） | 有（复用单流） | 有（复用单流） | 有（虚拟通道） | 有（复用控制连接） |
 | 块大小 | 1 MiB（64 KiB–4 MiB 可调） | — | 128 KiB（BUF_SIZE） | 128 KiB | IRP 不限，VC 层按 **1600 B** 切（对端不写 VCChunkSize 时） | 20 000 起，/2 或 ×2，上限 **400 000** |
@@ -120,11 +120,11 @@ related:
 | 断点续传 | **位图（LSB-first）乱序调度**，FileResumeHint 12 B，FileSparse* 真乱序 | — | 字节偏移续传，先发 digest 等确认（+1 RTT） | 同 | 无应用层续传 | 任意 offset MD5 续传 |
 | 实测 | 500 MB 回环：原始 2.112 s（≈1.98 Gbps）、zstd(3) 1.051 s、下载 2.133 s，SHA-256 一致；lan_probe 单流 loopback 174.4 MB/s、VM 真机 5 块 307 207 B zstd 校验通过（docs/53、48） | — | 无 | 无 | 无 | 无 |
 
-**判定：胜。** 唯一同时具备「独立平面 + credit 窗口 + 块级/全文件双摘要 + 位图乱序续传」的实现。RustDesk/SubnetDesk 无应用层流控，压力全给 TCP 发送缓冲；FreeRDP 在 VCChunkSize 缺失时退化为 1600 B 切片；TightVNC 与大文件抢同一把 output 锁；Airhand 直接没有这个功能。
+**判定：胜。** 唯一同时具备「独立平面 + credit 窗口 + 块级/全文件双摘要 + 位图乱序续传」的实现。上游 B/上游 D 无应用层流控，压力全给 TCP 发送缓冲；上游 C 在 VCChunkSize 缺失时退化为 1600 B 切片；上游 E 与大文件抢同一把 output 锁；上游 A 直接没有这个功能。
 
 ### 3.4 输入与光标延迟
 
-| 项 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | TightVNC | FreeRDP |
+| 项 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 E | 上游 C |
 |---|---|---|---|---|---|---|
 | 通道 | ch1 独立平面，单批 ≤16 事件 | Control 流（优先级 10） | 与视频同流 | 同 | 与画面同 socket | fastpath 输入 |
 | 实测 | input p95 **0.157 ms**（回环）；2% 丢包+40 ms RTT 下控制 RTT **61 ms**（docs/48、53） | 无 | 无 | 无 | 无 | 无 |
@@ -134,7 +134,7 @@ related:
 
 ### 3.5 丢包、抖动与恢复
 
-| 项 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | FreeRDP | TightVNC |
+| 项 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 C | 上游 E |
 |---|---|---|---|---|---|---|
 | 丢包恢复 | QUIC 重传 + 扩展 SliceNack 请求关键帧；DATAGRAM 可选 16 片组 XOR FEC（每组恢复 1 丢片） | 视频不重传，靠关键帧 | 全靠 TCP | 全靠 TCP | 全靠 TCP；FECR/FECL 只定义未启用 | 全靠 TCP |
 | 2% 丢包 + 40 ms RTT | 输入/控制 RTT 61 ms，30/30 帧 3 s 内到（T2） | 无 | 无 | 无 | 无 | 无 |
@@ -142,11 +142,11 @@ related:
 | 重连/续会话 | ResumeState + 一次性票据（TTL 300 s）+ watchdog 库级循环，1 RTT | 换路 250 ms 探测（劣 2 s / 优 3 s / 丢 5 s 判死），**换路要重开流** | 无 resume | 无 | 20 次自动重连（默认关） | 无 |
 | 心跳 | **只有 Ping/Pong 消息，无定时器**；QUIC keep-alive 未设 | QUIC keep-alive 直连 1 s / idle 10 s，应用 Ping 15 s，PEER_TIMEOUT 30 s | 服务端 1 s TestDelay 回显 | 同 | TCP keepalive 3 次/5 s/2 s，TCP_USER_TIMEOUT 9 s | 无 |
 
-**判定：平（对 Airhand）**。aerlyn-wire 的 Resume 票据 + watchdog 是 Airhand 没有的（Airhand 换路要重开流、丢旧流未送达帧）；但 Airhand 的双层心跳（QUIC 1 s + 应用 15 s）比 aerlyn-wire 现状态（无定时器、QUIC 默认）更硬。净下来记平，并把心跳补进 R3。
+**判定：平（对上游 A）**。aerlyn-wire 的 Resume 票据 + watchdog 是上游 A 没有的（上游 A 换路要重开流、丢旧流未送达帧）；但上游 A 的双层心跳（QUIC 1 s + 应用 15 s）比 aerlyn-wire 现状态（无定时器、QUIC 默认）更硬。净下来记平，并把心跳补进 R3。
 
 ### 3.6 多 viewer / 编码器共享
 
-| 项 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | TightVNC |
+| 项 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 E |
 |---|---|---|---|---|---|
 | 机制 | ViewerSet 调度 + 每 viewer 队列 + 共享编码器**设计** | 单 controller | 每屏独立 video_thread + 队列，fps 取最慢者 | 同 | **每 client 独立 FrameBuffer + 编码线程** |
 | 实测 | 600 帧模拟：active 600/600、后台 <200 帧（T21） | 无 | 无 | 无 | 无 |
@@ -158,7 +158,7 @@ related:
 
 ## 4. 功能矩阵（直连视角）
 
-| 功能 | **aerlyn-wire** | Airhand | RustDesk | SubnetDesk | FreeRDP | TightVNC |
+| 功能 | **aerlyn-wire** | 上游 A | 上游 B | 上游 D | 上游 C | 上游 E |
 |---|---|---|---|---|---|---|
 | 多显示器 | 有（DisplayInfo/List/Changed） | 有（列表+切换） | 有（每屏独立线程） | 有 | 有（monitor layout） | 有（DesktopSize 伪编码） |
 | 输入注入 | 有（Move/Button/Wheel/Key/Text/Touch） | 有（Win/macOS/X11/evdev/Android） | 有（enigo/uinput/rdp_input） | 有 | 有 | 有 |
@@ -178,9 +178,9 @@ related:
 
 ## 5. 差异结论
 
-### 5.1 对 Airhand（主对标，0 负底线）
+### 5.1 对上游 A（主对标，0 负底线）
 
-| 维度 | aerlyn-wire | Airhand | 判定 |
+| 维度 | aerlyn-wire | 上游 A | 判定 |
 |---|---|---|---|
 | 视频编码广度 | 5 编码 + RAW，各有 1080p60 实测 | 单编码 | **胜** |
 | 码率/关键帧回路 | 帧级 FrameAck + NetReport 500 ms + 20 ms 未补齐即 KEY | 端到端环路 + RequestKeyframe 去重 | **胜**（帧级粒度更细） |
@@ -195,23 +195,23 @@ related:
 
 **净账：6 胜 2 负 2 平。** 两负都是**工程落地项而非设计项**，且都能在不动协议的前提下修掉（R1、R4）。这就是本报告的核心判断：**aerlyn-wire 的协议设计不落后，落地成熟度落后。**
 
-### 5.2 对 FreeRDP / RustDesk / SubnetDesk / TightVNC（参照系）
+### 5.2 对上游 C / 上游 B / 上游 D / 上游 E（参照系）
 
 | 对手 | aerlyn-wire 明显强在哪 | 对手明显强在哪 |
 |---|---|---|
-| **FreeRDP** | 帧级 ABR（对手 H.264 BitRate 固定 1 Mbps）、五编码、文件窗口与摘要、8 平面、QUIC 多流 | 生态完整度（rdpdr/rdpsnd/audin/cliprdr 全通道）、位图/离屏/字形缓存、Windows 兼容面 |
-| **RustDesk** | 帧级 ABR、文件 credit 窗口、独立平面、Resume、加密不降级 | 硬件编码路径成熟（VRAM→HWRAM→VP9 回退）、Web 端、录屏、端口转发、产品化成熟度 |
-| **SubnetDesk** | 同 RustDesk，且 aerlyn-wire 的 ABR 真的开着（对手 LAN 路径 abr_config=false） | 自带文件压缩 + digest 续传、WebCodecs 端、白名单含 CGNAT/VPN 段 |
-| **TightVNC** | 视频编码、码率控制、8 平面、文件窗口、任意维度（对手 1 s 轮询） | 极小实现、文件任意粒度 MD5 续传、部署简单、RFB 生态 |
+| **上游 C** | 帧级 ABR（对手 H.264 BitRate 固定 1 Mbps）、五编码、文件窗口与摘要、8 平面、QUIC 多流 | 生态完整度（rdpdr/rdpsnd/audin/cliprdr 全通道）、位图/离屏/字形缓存、Windows 兼容面 |
+| **上游 B** | 帧级 ABR、文件 credit 窗口、独立平面、Resume、加密不降级 | 硬件编码路径成熟（VRAM→HWRAM→VP9 回退）、Web 端、录屏、端口转发、产品化成熟度 |
+| **上游 D** | 同上游 B，且 aerlyn-wire 的 ABR 真的开着（对手 LAN 路径 abr_config=false） | 自带文件压缩 + digest 续传、WebCodecs 端、白名单含 CGNAT/VPN 段 |
+| **上游 E** | 视频编码、码率控制、8 平面、文件窗口、任意维度（对手 1 s 轮询） | 极小实现、文件任意粒度 MD5 续传、部署简单、RFB 生态 |
 
 ### 5.3 与「经典协议族」的设计取向差异
 
 | 协议族 | 拉/推模式 | 流控归属 | aerlyn-wire 的取向 |
 |---|---|---|---|
-| RFB / TightVNC | **拉**：客户端 FBUpdateRequest 10 B 驱动，服务端无速率概念 | 无（TCP 缓冲兜底） | 取推模式 + 显式 credit，避免「客户端请求速度 = 服务端发送速度」的被动 |
+| RFB / 上游 E | **拉**：客户端 FBUpdateRequest 10 B 驱动，服务端无速率概念 | 无（TCP 缓冲兜底） | 取推模式 + 显式 credit，避免「客户端请求速度 = 服务端发送速度」的被动 |
 | RDP | 推：graphics pipeline + 虚拟通道 | 无应用层，固定 BitRate | 取帧级 ack 闭环，避免固定 BitRate 在 LAN 上浪费 |
-| RustDesk / SubnetDesk | 推：单流 protobuf oneof | 无，全靠 TCP | 取多平面，避免「大帧独占线路」 |
-| Airhand | 推：3 条 uni + 端到端环路 | 自研码率环 | 同向，但 aerlyn-wire 用 8 平面 + 帧级 ack，更细 |
+| 上游 B / 上游 D | 推：单流 protobuf oneof | 无，全靠 TCP | 取多平面，避免「大帧独占线路」 |
+| 上游 A | 推：3 条 uni + 端到端环路 | 自研码率环 | 同向，但 aerlyn-wire 用 8 平面 + 帧级 ack，更细 |
 | WebRTC（docs/43 已评估） | 推 + GCC/transport-cc | 传输层拥塞 + 应用层 pacer | 取 QUIC 内 BBR + 应用层帧级反馈，两层各管一段 |
 
 ---
@@ -220,20 +220,20 @@ related:
 
 | # | 上游坑（证据） | 根因 | aerlyn-wire 现状 | 处置 |
 |---|---|---|---|---|
-| 1 | Airhand：1 MiB 剪贴板在 5 Mbps 上行堵控制流 1.7 s，导致 ack 迟到→在途窗口停→ABR 误判拥塞（crates/airhand-proto/src/session.rs:14-17） | 大消息与控制帧同流 | 已分 ch7；但**单流模式下仍同一条 bidi** | R2 必须落地 |
-| 2 | RustDesk：一帧一 Message，源码自述「无法区分传大消息与半途死掉，30 s 超时是唯一活性信号」（hbb_common/src/stream.rs:112-125） | 无分片、无平面 | 有 9 B 平面头 + 36 B 固定视频头（+8 B/rect） | 已解，保持 |
-| 3 | SubnetDesk：版本硬等值，差 1 即 bail；CHANGELOG 记录曾因版本误判禁用剪贴板/续传（src/lan_protocol.rs:22-31） | 用版本字符串做能力闸门 | 单值 `version`（不等即 `Bye 1`）+ `caps_required` 位掩码 + 53 类型未知保留 | 已解（R4 删除区间协商） |
-| 4 | FreeRDP：标准 RDP 安全 MAC 校验失败被注释降级为 WARN，注释直言无法防 MITM（libfreerdp/core/rdp.c:1673-1684） | 兼容优先 | 握手签名硬失败 + ticket 单次 | 已解；补一条「失败不得降级」的单测 |
-| 5 | RustDesk：签名不符/无信任身份则继续非安全连接（src/client.rs:1688-1698） | 宁可明文也不断 | 同 4 | 明文降级列为禁止项 |
-| 6 | TightVNC：客户端 timeout=0 立刻重发请求，服务端零背压，注释自留 todo（viewer-core/UpdateRequestSender.cpp:59-84） | 拉模式无预算 | credit 窗口 + 在途上限 | 已解，保持 |
-| 7 | TightVNC：ft 与画面抢同一 output mutex，大文件期间帧更新被阻塞（rfb-sconn/RfbClient.cpp:249） | 单 socket 单锁 | ch3 独立平面 | 已解；R2 保证真的走上独立流 |
-| 8 | TightVNC：默认 1 s 轮询采集 + 16×16 网格（desktop/Poller.cpp:110-112） | 老实现 | 脏矩形 + pacer | 已解，保持 |
-| 9 | Airhand：换路要重开流，旧流未送达帧直接丢（crates/airhand-link/src/host/write.rs:94-100） | 每帧校验 stable_id | Resume 保留 frame_id 连续性 | 已解，保持 |
-| 10 | Airhand：握手首帧无新鲜性，需补加密 Confirm（crates/airhand-proto/src/handshake.rs:59-68） | IK 首帧 | nonce32 入签名 + 2 RTT | 已解（R4 合并时不得丢新鲜性） |
-| 11 | RustDesk：续传身份用 mtime+size，跨机拷贝会误判可续传（libs/base/src/fs.rs:1622-1638） | 无内容哈希 | 块级 SHA-256 + 位图 | 已解，保持 |
-| 12 | Airhand：音频被 1000 B 数据报 MTU 反压，2 副本时每包只剩约 310 B（crates/airhand-proto/src/lib.rs:232-234） | RED 副本挤在 MTU 里 | 音频走 QUIC 流（非 DATAGRAM），无此限制 | 已解，保持 |
-| 13 | FreeRDP：VCChunkSize 对端不写即回落 1600 B（libfreerdp/core/capabilities.c:2275-2287） | 单向默认值 | 块大小双向显式协商 | 已解；R5 把块大小做成自适应 |
-| 14 | RustDesk：大帧独占线路期间输入事件排队 | 单流 | 见 1 | R2 |
+| 1 | 上游 A：1 MiB 剪贴板在 5 Mbps 上行堵控制流 1.7 s，导致 ack 迟到→在途窗口停→ABR 误判拥塞（crates/upA-proto/src/session.rs:14-17） | 大消息与控制帧同流 | 已分 ch7；但**单流模式下仍同一条 bidi** | R2 必须落地 |
+| 2 | 上游 B：一帧一 Message，源码自述「无法区分传大消息与半途死掉，30 s 超时是唯一活性信号」（hbb_common/src/stream.rs:112-125） | 无分片、无平面 | 有 9 B 平面头 + 36 B 固定视频头（+8 B/rect） | 已解，保持 |
+| 3 | 上游 D：版本硬等值，差 1 即 bail；CHANGELOG 记录曾因版本误判禁用剪贴板/续传（src/lan_protocol.rs:22-31） | 用版本字符串做能力闸门 | 单值 `version`（不等即 `Bye 1`）+ `caps_required` 位掩码 + 53 类型未知保留 | 已解（R4 删除区间协商） |
+| 4 | 上游 C：标准 RDP 安全 MAC 校验失败被注释降级为 WARN，注释直言无法防 MITM（libupC/core/rdp.c:1673-1684） | 兼容优先 | 握手签名硬失败 + ticket 单次 | 已解；补一条「失败不得降级」的单测 |
+| 5 | 上游 B：签名不符/无信任身份则继续非安全连接（src/client.rs:1688-1698） | 宁可明文也不断 | 同 4 | 明文降级列为禁止项 |
+| 6 | 上游 E：客户端 timeout=0 立刻重发请求，服务端零背压，注释自留 todo（viewer-core/UpdateRequestSender.cpp:59-84） | 拉模式无预算 | credit 窗口 + 在途上限 | 已解，保持 |
+| 7 | 上游 E：ft 与画面抢同一 output mutex，大文件期间帧更新被阻塞（rfb-sconn/RfbClient.cpp:249） | 单 socket 单锁 | ch3 独立平面 | 已解；R2 保证真的走上独立流 |
+| 8 | 上游 E：默认 1 s 轮询采集 + 16×16 网格（desktop/Poller.cpp:110-112） | 老实现 | 脏矩形 + pacer | 已解，保持 |
+| 9 | 上游 A：换路要重开流，旧流未送达帧直接丢（crates/upA-link/src/host/write.rs:94-100） | 每帧校验 stable_id | Resume 保留 frame_id 连续性 | 已解，保持 |
+| 10 | 上游 A：握手首帧无新鲜性，需补加密 Confirm（crates/upA-proto/src/handshake.rs:59-68） | IK 首帧 | nonce32 入签名 + 2 RTT | 已解（R4 合并时不得丢新鲜性） |
+| 11 | 上游 B：续传身份用 mtime+size，跨机拷贝会误判可续传（libs/base/src/fs.rs:1622-1638） | 无内容哈希 | 块级 SHA-256 + 位图 | 已解，保持 |
+| 12 | 上游 A：音频被 1000 B 数据报 MTU 反压，2 副本时每包只剩约 310 B（crates/upA-proto/src/lib.rs:232-234） | RED 副本挤在 MTU 里 | 音频走 QUIC 流（非 DATAGRAM），无此限制 | 已解，保持 |
+| 13 | 上游 C：VCChunkSize 对端不写即回落 1600 B（libupC/core/capabilities.c:2275-2287） | 单向默认值 | 块大小双向显式协商 | 已解；R5 把块大小做成自适应 |
+| 14 | 上游 B：大帧独占线路期间输入事件排队 | 单流 | 见 1 | R2 |
 
 ---
 
@@ -282,7 +282,7 @@ related:
 
 ## 8. 需真机验证清单（不得当结论引用）
 
-1. **LAN 首帧耗时**：aerlyn-wire 3 RTT vs Airhand 2 RTT，在 0.1–0.3 ms RTT 的 LAN 上折算差约 0.2–0.6 ms；WAN 差约一个 RTT。两者都要实测。
+1. **LAN 首帧耗时**：aerlyn-wire 3 RTT vs 上游 A 2 RTT，在 0.1–0.3 ms RTT 的 LAN 上折算差约 0.2–0.6 ms；WAN 差约一个 RTT。两者都要实测。
 2. **单流 vs 8 流**：队头阻塞的实际帧时延增量（docs/52:45 只验证了握手/Resume/文件块，无帧时延）。
 3. **R1 前的默认行为**：quinn 默认 idle timeout 下 LAN 空闲多久断开（决定 R3 紧迫度）。
 4. **自适应 block×credit 是否匹配 LAN BDP**：固定 1 MiB×credit 8 时在途 8 MiB；当前自适应按 BDP 取 block/credit，本机 200 ms/100 Mbps A/B 为 311296 B×9≈2.8 MiB，LAN BDP 约 25 KB 时仍应按实际路径重算。
@@ -301,7 +301,7 @@ related:
 
 **aerlyn-wire 源码**：crates/aerlyn-wire/src/channel.rs:21-25（上限常量）、crates/aerlyn-wire/src/media.rs:9（36 B 固定头 + 8 B/rect）、crates/aerlyn-wire/src/transfer.rs:12-22（块/credit/上限）、crates/aerlyn-wire/src/audio.rs:9-21（48 kHz/RED3/抖动）、crates/aerlyn-wire/src/handshake.rs:117-182（2 RTT）、crates/aerlyn-wire/src/machine.rs:160-190（Resume 不承载视频在途）、crates/aerlyn-wire/src/control.rs:271-282（Ping/Pong 无定时器）；crates/opsdesk-net/src/lib.rs:107-125（TransportConfig 未定制）、crates/opsdesk-net/src/pacer.rs:1-5、crates/opsdesk-net/src/tcp_conn.rs:15-20、crates/opsdesk-net/src/sync_conn.rs:7-9、crates/opsdesk-net/src/plane_conn.rs:34-38。
 
-**上游**（全部只读，未做任何改动）：Airhand crates/airhand-proto/src/framing.rs、crates/airhand-proto/src/media.rs、crates/airhand-proto/src/handshake.rs、crates/airhand-proto/src/lib.rs、crates/airhand-proto/src/session.rs、crates/airhand-link/src/host/write.rs、crates/airhand-link/src/flow.rs；FreeRDP libfreerdp/core/tpkt.c、libfreerdp/core/rdp.c、libfreerdp/core/fastpath.c、libfreerdp/core/nego.c、libfreerdp/core/capabilities.c、libfreerdp/core/channels.c、libfreerdp/core/security.c、libfreerdp/codec/rfx.c、libfreerdp/codec/progressive.c、libfreerdp/codec/h264.c、channels/rdpdr、channels/cliprdr、channels/drdynvc；RustDesk hbb_common/src/bytes_codec.rs、hbb_common/src/tcp.rs、hbb_common/src/stream.rs、src/server/video_qos.rs、src/server/video_service.rs、src/server/audio_service.rs、libs/base/src/fs.rs；SubnetDesk src/lan_server.rs、src/lan_protocol.rs、src/lan.rs、src/server/video_qos.rs、libs/base/protos/message.proto；TightVNC rfb-sconn/RfbInitializer.cpp、rfb-sconn/EncodeOptions.cpp、rfb-sconn/RfbClient.cpp、fb-update-sender/UpdateSender.cpp、viewer-core/RemoteViewerCore.cpp、viewer-core/UpdateRequestSender.cpp、desktop/Poller.cpp。
+**上游**（全部只读，未做任何改动）：上游 A crates/upA-proto/src/framing.rs、crates/upA-proto/src/media.rs、crates/upA-proto/src/handshake.rs、crates/upA-proto/src/lib.rs、crates/upA-proto/src/session.rs、crates/upA-link/src/host/write.rs、crates/upA-link/src/flow.rs；上游 C libupC/core/tpkt.c、libupC/core/rdp.c、libupC/core/fastpath.c、libupC/core/nego.c、libupC/core/capabilities.c、libupC/core/channels.c、libupC/core/security.c、libupC/codec/rfx.c、libupC/codec/progressive.c、libupC/codec/h264.c、channels/rdpdr、channels/cliprdr、channels/drdynvc；上游 B hbb_common/src/bytes_codec.rs、hbb_common/src/tcp.rs、hbb_common/src/stream.rs、src/server/video_qos.rs、src/server/video_service.rs、src/server/audio_service.rs、libs/base/src/fs.rs；上游 D src/lan_server.rs、src/lan_protocol.rs、src/lan.rs、src/server/video_qos.rs、libs/base/protos/message.proto；上游 E rfb-sconn/RfbInitializer.cpp、rfb-sconn/EncodeOptions.cpp、rfb-sconn/RfbClient.cpp、fb-update-sender/UpdateSender.cpp、viewer-core/RemoteViewerCore.cpp、viewer-core/UpdateRequestSender.cpp、desktop/Poller.cpp。
 
 ## 附录 B：术语
 

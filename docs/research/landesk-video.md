@@ -34,10 +34,10 @@ readonly: true
 | 模块定位写死"GDI（M2 基线）与 DXGI（M2 主路径）"——**没有 Windows Graphics Capture (WGC)** | `crates/ldesk-host/src/capture/mod.rs:1-3` |
 | DXGI 优先 → 失败回退 GDI，回退分支带里程碑编号（D-M3-2：回退必须保留） | `crates/ldesk-host/src/capture/pipeline.rs:138-163` |
 | 回退是"启动时一次性决定"，运行中不再换后端；后端名写进 `backend_name` 供 HUD 读 | `capture/pipeline.rs:139-163`、`capture/pipeline.rs:103-107` |
-| 判据（airhand）：`LastPresentTime == 0` = 只动了鼠标；`AccumulatedFrames == 0` = 没有新帧合成 → 都当"无变化" | `crates/ldesk-host/src/capture/dxgi.rs:1-10`、`:92-97` |
+| 判据（上游 A）：`LastPresentTime == 0` = 只动了鼠标；`AccumulatedFrames == 0` = 没有新帧合成 → 都当"无变化" | `crates/ldesk-host/src/capture/dxgi.rs:1-10`、`:92-97` |
 | `AcquireNextFrame` 超时 `DXGI_ERROR_WAIT_TIMEOUT` → `Ok(None)`（不是错误） | `capture/dxgi.rs:80-81` |
 | `DXGI_ERROR_ACCESS_LOST`（改分辨率/切安全桌面）→ 重建 duplication，本帧当"无变化" | `capture/dxgi.rs:82-87`、`:148-168` |
-| 释放顺序（rustdesk）：**先 `Unmap` 再 `ReleaseFrame`**，资源引用先 drop | `capture/dxgi.rs:99-107`、`:142-143` |
+| 释放顺序（上游 B）：**先 `Unmap` 再 `ReleaseFrame`**，资源引用先 drop | `capture/dxgi.rs:99-107`、`:142-143` |
 | `DuplicateOutput1`（`IDXGIOutput5`，只请求 `B8G8R8A8_UNORM`）失败 → 回落 `DuplicateOutput` | `capture/dxgi.rs:216-233` |
 | `RowPitch` 可能 > `w*4`，必须逐行拷 | `capture/dxgi.rs:136-141`、`:258-267` |
 | GDI 兜底：`GetDC(NULL)` + `BitBlt(SRCCOPY)` 到**复用**的 top-down 32bpp DIBSection；注释写明"重建会慢到不可用" | `crates/ldesk-host/src/capture/gdi.rs:1`、`:46-98`、`:100-123` |

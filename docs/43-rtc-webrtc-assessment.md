@@ -7,7 +7,7 @@ targets:
   - rtc 0.21.1（crates.io，2026-10-11，最新）
   - docs/41-protocol-spec-v3.md
 related:
-  - docs/42-v3-vs-rustdesk.md
+  - docs/42-v3-vs-upstream-b.md
 ---
 
 # `rtc` 能不能承载 aerlyn V3？
@@ -25,7 +25,7 @@ related:
 |---|---|
 | `rtc` 有 V3 需要的能力吗？ | 有：ICE/STUN/TURN、DTLS、SCTP data channel、RTP/RTCP、媒体轨道、NACK/TWCC/PLI、simulcast/SVC |
 | 能把 V3 的消息跑上去吗？ | 能：control/file 走 reliable ordered channel；input/cursor 走 partial-reliable unordered；video 建议走 media track |
-| 能直接满足 V3 的 SLO 吗？ | **不能直接满足**：`rtc-sctp` 的 `RTO_MIN=1000ms`（0.8.2 初始 RTO 还是 3000ms），一次尾丢包就是 1–3 秒；与 RustDesk fork 的原因一致 |
+| 能直接满足 V3 的 SLO 吗？ | **不能直接满足**：`rtc-sctp` 的 `RTO_MIN=1000ms`（0.8.2 初始 RTO 还是 3000ms），一次尾丢包就是 1–3 秒；与上游 B fork 的原因一致 |
 | 0.8.2 能用吗？ | **不建议**：比最新 0.21.1 旧 9 个月，API/依赖都旧，SCTP 问题没修，离线 registry 也没有 |
 | 那怎么用？ | 只作为 `carrier=webrtc` 的 301 档：video 走 media track，control 走 reliable channel，input 走 partial-reliable；或干脆继续 QUIC |
 
@@ -66,7 +66,7 @@ related:
 | `rtc-sctp` 0.21.1 | `RTO_INITIAL` | **1000 ms** | `rtc-sctp-0.21.1/src/association/timer.rs:170` |
 | `rtc-sctp` 0.21.1 | `RTO_MIN` | **1000 ms** | 同上 `:171` |
 
-对照 RustDesk 1.5.1 的 `Cargo.toml:239-242` 原话：
+对照上游 B 1.5.1 的 `Cargo.toml:239-242` 原话：
 
 > “RFC 4960's 1s RTO floor makes a single loss cost 1–3s on a link whose RTT is 24–64ms … its AIMD pins a lossy long-haul link to MSS/(RTT*sqrt(p)) …”
 
@@ -76,10 +76,10 @@ related:
 - **partial-reliable unordered** 可以规避重传等待（丢了就丢），但 SCTP 仍按关联做拥塞控制；大文件传输会挤压视频/输入的发送窗口。
 - 所以 `rtc` 不能"直接"达到 V3 的 SLO-LAT-1/2（80/50 ms），除非：
   1. 视频走 media track（RTP/RTCP 的 NACK/PLI/TWCC，不走 SCTP）；或
-  2. fork `rtc-sctp` 把 RTO/CC 换掉（RustDesk 路线）；或
+  2. fork `rtc-sctp` 把 RTO/CC 换掉（上游 B 路线）；或
   3. 接受 1 s 级恢复，明确降级。
 
-补充：0.8.2 的 `INITIAL_MTU=1228`（`rtc-sctp-0.8.2/src/config.rs:10`），与 RustDesk 注释里"IPv6 上会分片"的 1228 一致；Windows 网卡 IPv6 解析问题也在 RustDesk 的 fork 注释里出现过（`Cargo.toml:230-234`），0.8.2 未必修了。
+补充：0.8.2 的 `INITIAL_MTU=1228`（`rtc-sctp-0.8.2/src/config.rs:10`），与上游 B 注释里"IPv6 上会分片"的 1228 一致；Windows 网卡 IPv6 解析问题也在上游 B 的 fork 注释里出现过（`Cargo.toml:230-234`），0.8.2 未必修了。
 
 ---
 
@@ -102,7 +102,7 @@ related:
 
 注意：
 - media track 意味着 V3 的 36B 帧头/`FrameAck` **不适用**；要么写 RTP 映射层（把 `frame_id/pts/rect` 映射到 RTP 头/扩展与 RTCP），要么放弃这套帧协议。
-- DTLS 指纹必须进应用层签名（RustDesk 的 `SignedId` 就是因此）。
+- DTLS 指纹必须进应用层签名（上游 B 的 `SignedId` 就是因此）。
 - SCTP 与 RTP 在同一 peer connection 上各自拥塞控制，文件传输与视频会互相踩；要限制 file 的 rate 或独立 peer connection。
 
 ### C. 混合
@@ -122,7 +122,7 @@ LAN 走 QUIC（V3 原生），公网/浏览器走 `carrier=webrtc`。两套 carr
 
 ## 6. 待验证（真机）
 
-1. `rtc` 0.21.x 在 Windows 上的 ICE host candidate（IPv4/IPv6）是否正常，是否仍需 RustDesk 那类 fork。
+1. `rtc` 0.21.x 在 Windows 上的 ICE host candidate（IPv4/IPv6）是否正常，是否仍需上游 B 那类 fork。
 2. partial-reliable unordered channel 的实际丢包率、乱序率与端到端延迟（RTT 5/20/60 ms + 2% 丢包）。
 3. media track 的 H.264 在 1080p60 下的 PLI 恢复时间、TWCC 收敛速度。
 4. SCTP + RTP 双拥塞控制下，文件传输对视频 p95 帧间隔的影响。

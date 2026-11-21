@@ -4,7 +4,7 @@
 
 opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程会话为辅**。没有账号、没有公网中转、没有中转服务器——控制端直连被控端的 `IP:端口`，密钥做身份，能力位做权限。底层协议基座是 **Aerlyn Wire**（crate `aerlyn-wire`）。
 
-这套文档写给三类人：现场运维、负责铺开和交接的部署者、改代码的开发者。体例参考上游 A 的文档结构（每篇一个主题、讲清“为什么”），事实全部来自本仓库的代码与 [`docs/22`](../docs/22-user-stories.md)–[`docs/67`](../docs/67-product-description.md)。
+这套文档写给三类人：现场运维、负责铺开和交接的部署者、改代码的开发者。体例参考成熟同类产品的文档结构（每篇一个主题、讲清“为什么”），事实全部来自本仓库的代码与 [`docs/22`](../docs/22-user-stories.md)–[`docs/67`](../docs/67-product-description.md)。
 
 ## 文档地图
 
@@ -76,6 +76,6 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 - 需求与决策的原始依据：[`docs/22`](../docs/22-user-stories.md)（22 条用户故事）、[`docs/23`](../docs/23-requirement-analysis.md)（真需求/伪需求）、[`docs/25`](../docs/25-decisions.md)（全部已定决策）。
 - 协议规范：[protocol.md](protocol.md)——**Aerlyn Wire 1.1.0 正式规范，线格式与状态机的唯一权威**。
 - 分层与命名：[`docs/63`](../docs/63-aerlyn-wire-layering.md)（分层契约）、[`docs/61`](../docs/61-naming.md)（命名）、[`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
-- 历史档案（设计过程、上游对比、审计记录；**不作为规范**）：[`docs/41`](../docs/41-protocol-spec-v3.md)、[`docs/45`](../docs/45-protocol-spec-v4.md)、[`docs/55`](../docs/55-aerlyn-wire-vs-upstream-direct-connect.md)、[`docs/62`](../docs/62-aerlyn-wire-doc55-implementation-audit.md)。
+- 历史档案（设计过程、同类产品对比、审计记录；**不作为规范**）：[`docs/41`](../docs/41-protocol-spec-v3.md)、[`docs/45`](../docs/45-protocol-spec-v4.md)、[`docs/55`](../docs/55-aerlyn-wire-vs-upstream-direct-connect.md)、[`docs/62`](../docs/62-aerlyn-wire-doc55-implementation-audit.md)。
 
 本文档集不含英文版。

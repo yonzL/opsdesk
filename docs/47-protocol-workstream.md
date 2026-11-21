@@ -10,34 +10,34 @@ related:
 
 # 协议立项方式：库化优先，拆仓有门槛
 
-> 问题：要不要学 RustDesk，把协议单独立项？
+> 问题：要不要学上游 B，把协议单独立项？
 > 结论：**"单独立项"应该做，"单独仓库"现在不做。** 协议要成为独立工作流（规格 + 注册表 + crate + 测试 + 负责人），
 > 但 V4 还是 draft、只有一个消费者，拆仓会把草稿冻死。
 
-## 1. RustDesk 到底怎么做的
+## 1. 上游 B 到底怎么做的
 
 | 事实 | 证据 |
 |---|---|
 | 协议类型在 `libs/base/protos/message.proto`，由 `libs/base` 生成 | `libs/base/protos/message.proto` |
 | 共享网络/协议层是 `hbb_common`，**独立仓库、以 submodule 形式钉 rev** | `git submodule status` → `-fae47e0… libs/hbb_common`；`Cargo.toml:55` |
 | `hbb_common` 是 workspace 成员，用 path 依赖 | `Cargo.toml:217` |
-| `libs/base` 只放 RustDesk 自己用的代码，`hbb_common` 留给服务端共用 | `libs/base/Cargo.toml` 注释 |
+| `libs/base` 只放上游 B 自己用的代码，`hbb_common` 留给服务端共用 | `libs/base/Cargo.toml` 注释 |
 | 采集/编码、输入、剪贴板各自是 workspace 库 | `libs/scrap`、`libs/enigo`、`libs/clipboard` 等 |
 | 应用（`src/`、`flutter/`）依赖这些库，不反向依赖 | `Cargo.toml` workspace + 依赖表 |
 
-**关键点**：RustDesk 的"协议单独"是**库边界 + submodule 仓库**，不是把协议做成一个独立产品/独立应用。
-`hbb_common` 独立成仓，是因为它同时被 RustDesk 客户端、服务端和其他端共用，且需要按 rev 钉版本；
+**关键点**：上游 B 的"协议单独"是**库边界 + submodule 仓库**，不是把协议做成一个独立产品/独立应用。
+`hbb_common` 独立成仓，是因为它同时被上游 B 客户端、服务端和其他端共用，且需要按 rev 钉版本；
 不是"协议必须单独一个 repo"。
 
 ## 2. aerlyn 现状对照
 
-| 层 | RustDesk | aerlyn 现状 | 差距 |
+| 层 | 上游 B | aerlyn 现状 | 差距 |
 |---|---|---|---|
 | 协议类型 | `libs/base/protos` + `hbb_common` | `crates/aerlyn-wire`（新） | ✅ 已有库边界；缺版本策略 |
 | 传输/握手 | `hbb_common` Stream | `opsdesk-ui/src/infra/{wire,agent,client}.rs` | ❌ 还在 UI crate 里 |
 | 媒体/编码 | `libs/scrap` | `opsdesk-ui/src/infra/{screen,input}.rs` | ❌ 还在 UI crate 里 |
 | 应用 | `src/` + `flutter/` | `apps/opsdesk-client` + `crates/opsdesk-ui` | ✅ 已分层 |
-| 协议规格 | 代码为主 | `docs/39/41/45` + 注册表 | ✅ 比 RustDesk 更文档化 |
+| 协议规格 | 代码为主 | `docs/39/41/45` + 注册表 | ✅ 比上游 B 更文档化 |
 | 独立仓库 | `hbb_common` 子模块 | 无 | 现在不需要 |
 
 ## 3. 决策
@@ -59,7 +59,7 @@ related:
 
 - V4 是 draft，拆仓会把草稿冻结在独立 CI/版本里；
 - 只有一个消费者（opsdesk-client），拆仓只增加跨仓 PR 成本；
-- RustDesk 的教训：`hbb_common` 子模块空目录、fork 按 rev 钉、`SubnetDesk` 分支漂移——独立仓库不是免费收益。
+- 上游 B 的教训：`hbb_common` 子模块空目录、fork 按 rev 钉、`上游 D` 分支漂移——独立仓库不是免费收益。
 
 ### 3.3 拆仓门槛（满足任意 2 条再做）
 
@@ -80,5 +80,5 @@ related:
 
 ## 5. 结论
 
-**学 RustDesk 的是"协议库化 + 版本钉住 + 多端共用"，不是"协议必须单独一个仓库"。**
+**学上游 B 的是"协议库化 + 版本钉住 + 多端共用"，不是"协议必须单独一个仓库"。**
 aerlyn 现在应该继续把协议从 UI 里剥出来（`aerlyn-wire` 已开始），等第二个消费者或独立发布需求出现，再按门槛拆仓。

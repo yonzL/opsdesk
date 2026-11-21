@@ -42,12 +42,12 @@
 | 0f | [`docs/lessons/`](docs/lessons/) | **上游考古明细**四份：传输/媒体/输入文件/通用性（94 条 + 24 需真机，带 `文件:行`） |
 | 0g | [`docs/35-aerlyn-vs-landesk-gap.md`](docs/35-aerlyn-vs-landesk-gap.md) | **接手基线（第 60 轮）**：功能/UI 差距、真假实现对照、P0 顺序 |
 | 0h | [`docs/34-final-handoff.md`](docs/34-final-handoff.md) | 上一轮交接（能力表按 35 号文档第 7 节读） |
-| 0i | [`docs/42-v3-vs-rustdesk.md`](docs/42-v3-vs-rustdesk.md) | **V3 vs RustDesk 1.5.1**：帧率控制链路、多观看者公平性、14 项协议分层对比（带 `文件:行`） |
+| 0i | [`docs/42-v3-vs-upstream-b.md`](docs/42-v3-vs-upstream-b.md) | **V3 vs 上游 B 1.5.1**：帧率控制链路、多观看者公平性、14 项协议分层对比（带 `文件:行`） |
 | 0j | [`docs/43-rtc-webrtc-assessment.md`](docs/43-rtc-webrtc-assessment.md) | **`rtc` 0.8.2 评估**：能承载 V3 消息层，但 SCTP RTO 1s 下限撑不起低延迟；0.8.2 不建议，0.21.x 可做 webrtc carrier |
-| 0k | [`docs/44-v3-vs-rustdesk-vnc-rdp.md`](docs/44-v3-vs-rustdesk-vnc-rdp.md) | **五方对比**：V3 / RustDesk / VNC / RDP / Airhand；16 项分层对比 + 取各家所长（10 项已并入 V3） |
-| 0l | [`docs/45-protocol-spec-v4.md`](docs/45-protocol-spec-v4.md) | **协议 1.0.0（2026-11-21 已冻结）**：五编码 VP8/VP9/H264/H265/AV1 + RAW 兜底；目标直连场景胜出或持平 Airhand；线格式已于 2026-11-21 冻结， R1–R4 之后的改动走 2.0.0 |
+| 0k | [`docs/44-v3-vs-upstream-b-vnc-rdp.md`](docs/44-v3-vs-upstream-b-vnc-rdp.md) | **五方对比**：V3 / 上游 B / VNC / RDP / 上游 A；16 项分层对比 + 取各家所长（10 项已并入 V3） |
+| 0l | [`docs/45-protocol-spec-v4.md`](docs/45-protocol-spec-v4.md) | **协议 1.0.0（2026-11-21 已冻结）**：五编码 VP8/VP9/H264/H265/AV1 + RAW 兜底；目标直连场景胜出或持平上游 A；线格式已于 2026-11-21 冻结， R1–R4 之后的改动走 2.0.0 |
 | 0m | [`docs/46-v4-implementation-plan.md`](docs/46-v4-implementation-plan.md) | **V4 实施计划**：M0–M6 里程碑、T18–T22 验收、`aerlyn-wire` 协议地基 + service/client 回环 + M2 传输（69 tests） |
-| 0n | [`docs/47-protocol-workstream.md`](docs/47-protocol-workstream.md) | **协议立项方式**：库化优先（proto/net/media/session），拆仓有 4 条门槛；RustDesk 的真实做法对照 |
+| 0n | [`docs/47-protocol-workstream.md`](docs/47-protocol-workstream.md) | **协议立项方式**：库化优先（proto/net/media/session），拆仓有 4 条门槛；上游 B 的真实做法对照 |
 | 0o | [`docs/48-m2-transport-verification.md`](docs/48-m2-transport-verification.md) | **M2 传输验证**：quinn+TLS1.3+四平面；loopback T1–T5 + **VPS 真机**（握手 151 ms、视频 23.55 Mbps、16 MB 上行 1.7 Mbps） |
 | 0p | [`docs/49-m3-codec-baseline.md`](docs/49-m3-codec-baseline.md) | **M3 编码基线**：H.264 1080p60 **338 fps**、AV1 **206.5 fps**（MF 硬件，MP4 `avc1`/`av01`）；解码腿 863/1154 fps |
 | 0q | [`docs/50-e2e-1080p60.md`](docs/50-e2e-1080p60.md) | **端到端 1080p60**：H.264/AV1 per-sample **63.3/65.1 fps**（传输+解码，67fps 头寸）；含 capture 的完整串行 **36.9 fps**；`e2e_live` 1 MiB 块 + 600 帧 full-wall **69.1 fps**、steady **95.9 fps**（10s 会话；2s clip 仍 29.1；decode 非逐 sample） |
@@ -63,13 +63,13 @@
 | 0za | [`docs/63-aerlyn-wire-layering.md`](docs/63-aerlyn-wire-layering.md) | **分层契约**：L0/L1 wire/engine、L2 transport、L3 reference host、L4 product；依赖方向、wire 保证 vs reference host 要求、`MessageIo`/`Transport` 分层边界（已迁移） |
 | 0zb | [`docs/65-aerlyn-wire-requirements-from-code.md`](docs/65-aerlyn-wire-requirements-from-code.md) | **代码反推需求规格（0.5.0 工作树）**：边界、不变量、AW-REQ 需求组、代码证据与验收命令；不从旧规格的计划项推断 |
 | 0zc | [`docs/66-aerlyn-wire-usage.md`](docs/66-aerlyn-wire-usage.md) | **Aerlyn Wire 使用说明**：MessageIo 适配、握手/恢复、控制面、可靠/DATAGRAM 视频、文件/剪贴板/音频、错误与限制 |
-| 0zd | [`docs/67-product-description.md`](docs/67-product-description.md) | **产品说明**：定位、角色与场景、五大能力与验收口径、9 个窗口的入口矩阵、工作方式、技术底座、明确不做、当前状态；体例参考 Airhand README |
+| 0zd | [`docs/67-product-description.md`](docs/67-product-description.md) | **产品说明**：定位、角色与场景、五大能力与验收口径、9 个窗口的入口矩阵、工作方式、技术底座、明确不做、当前状态；体例参考上游 A README |
 | 0ze | [`newdocs/README.md`](newdocs/README.md) | **产品文档集（opsDesk）**：工作原理 / 使用 / 部署 / 构建 / 开发与测试 / 安全 / 限制 / Windows 共八篇，中文；产品是 opsDesk，Aerlyn Wire 是协议基座 |
 | 1 | [`docs/25-decisions.md`](docs/25-decisions.md) | **需求定稿**：所有已确认决策（U/S/T/K/L/D/G 各组）+ 明确不做清单 |
 | 2 | [`docs/23-requirement-analysis.md`](docs/23-requirement-analysis.md) | 真需求 vs 伪需求、13 条 gap、实施顺序 |
 | 3 | [`docs/24-key-permission-model.md`](docs/24-key-permission-model.md) | 密钥与权限：Veyon 源码调研结论 + 我们的 caps 模型 |
 | 4 | [`docs/22-user-stories.md`](docs/22-user-stories.md) | 22 条用户故事与验收判据 |
-| 5 | [`docs/26-session-ui-baseline.md`](docs/26-session-ui-baseline.md) | 会话 UI 候选清单（RustDesk 源码行号）+ 两栏传输方案 |
+| 5 | [`docs/26-session-ui-baseline.md`](docs/26-session-ui-baseline.md) | 会话 UI 候选清单（上游 B 源码行号）+ 两栏传输方案 |
 | 6 | [`docs/27-refactor-execution.md`](docs/27-refactor-execution.md) | **重构执行手册**：目标结构、S0–S6 阶段、每 PR 检查表、关键数字 |
 | 7 | [`docs/gpui/findings.md`](docs/gpui/findings.md) | gpui-kit 0.9.1 踩坑实测（布局/主题/浮层/异步） |
 | 8 | [`docs/20-current-architecture.md`](docs/20-current-architecture.md) | 旧项目 LDesk 的现状（对照用） |

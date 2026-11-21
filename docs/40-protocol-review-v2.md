@@ -56,9 +56,9 @@ related:
 
 - **技能**：`upstream-lessons-mining`（只读源码考古 → 明细 + 索引两层落盘 → 带证据反写）。
 - **做法**：按风险层切四路并行（传输/会话、媒体/QoS、输入/剪贴板/文件、通用性/演进），每条结论钉到 `文件:行`；四路共 **94 条已确认 + 24 条需真机**，去重后本评审引用 **73 条**，明细见 `docs/lessons/`。
-- **证据基线**：RustDesk 1.5.1（主力）、hbb_common `fae47e0`（与 1.5.1 子模块一致）、FreeRDP 3.33.2-dev0、TightVNC 2.8.90、quinn-proto 0.11.15（本机 registry）。SubnetDesk 2.0.0 只作分支对照，**凡冲突以 1.5.1 为准**。
+- **证据基线**：上游 B 1.5.1（主力）、hbb_common `fae47e0`（与 1.5.1 子模块一致）、上游 C 3.33.2-dev0、上游 E 2.8.90、quinn-proto 0.11.15（本机 registry）。上游 D 2.0.0 只作分支对照，**凡冲突以 1.5.1 为准**。
 - **只读**：未编译、未改上游（四份参考仓库是源码快照，本轮只读未写入）。
-- **抽查**：本评审独立复核了 12 处关键行号（quinn 默认值、RustDesk `biased` 注释与一帧一 ack、RFB 版本解析、FreeRDP 未知 PDU 跳过、RustDesk 未鉴权配额、TightVNC 编码表、`wire.rs`/`agent.rs` 现状），全部与明细一致；另实测了 `serde_json` 对 `Vec<u8>` 的字节膨胀（P0-03）。复核命令见 §8。
+- **抽查**：本评审独立复核了 12 处关键行号（quinn 默认值、上游 B `biased` 注释与一帧一 ack、RFB 版本解析、上游 C 未知 PDU 跳过、上游 B 未鉴权配额、上游 E 编码表、`wire.rs`/`agent.rs` 现状），全部与明细一致；另实测了 `serde_json` 对 `Vec<u8>` 的字节膨胀（P0-03）。复核命令见 §8。
 - **没覆盖**：真机数据（帧率/延迟/丢包下的 p95）全部标在明细的「需真机验证」节，**未混入已确认条数**；本评审不给实测结论，只给可执行的判据。
 
 ---
@@ -80,11 +80,11 @@ related:
 | B9 | 输入事件率 | 1000 Hz 采样 + 合并 | 每事件一条 JSON，可靠流 | 带宽够、时延不够 | T2b |
 | B10 | 光标更新 | 60 Hz、≤ 8 B/次 | 无通道，烘进画面 → 全屏重编码 | 不可用 | T1f |
 
-> 这些数不是拍脑袋：B4 对照 RustDesk 1080p 编码目标 2.0–2.8 Mbps（`rs/libs/scrap/src/common/codec.rs:929-959`）；B1 对照 `INIT_FPS=15/FPS=30/MAX=120`（`rs/src/server/video_qos.rs:51-55`）；B7 的 0.8 MB/s 取自规格自己的 §0.2。
+> 这些数不是拍脑袋：B4 对照上游 B 1080p 编码目标 2.0–2.8 Mbps（`rs/libs/scrap/src/common/codec.rs:929-959`）；B1 对照 `INIT_FPS=15/FPS=30/MAX=120`（`rs/src/server/video_qos.rs:51-55`）；B7 的 0.8 MB/s 取自规格自己的 §0.2。
 
 ### 2.2 通用能力清单（成熟协议都有，v2 缺哪几项）
 
-| 能力 | RDP | VNC | RustDesk | v2 | 结论 |
+| 能力 | RDP | VNC | 上游 B | v2 | 结论 |
 |---|---|---|---|---|---|
 | 编码协商 | ✅ caps 版本×flags | ✅ `SetEncodings` + JPEG 质量级 | ✅ `SupportedEncoding/Decoding` | ❌ 只 JPEG q70 | **必修** |
 | 帧号/ack/队列深度 | ✅ RDPGFX ack | ⚠ 仅请求-响应 | ✅ 一帧一 ack | ❌ | **必修** |
@@ -114,7 +114,7 @@ related:
 ### P0-02 帧没有 `frame_id`/`pts`/`ack`，跨流请求-响应无法关联
 
 - **规格原文**：§2.2 通道 2 `[u32 w][u32 h][u32 len][JPEG]`（`:76`）；§6.1 `Frame{monitor}` 在 ch0 请求、答复在 ch2（`:298-301`）。
-- **证据**：RDPGFX `FrameAcknowledge{queueDepth,frameId,totalFramesDecoded}`（`frdp/channels/rdpgfx/client/rdpgfx_main.c:837-839`、`:1576-1587`）；RustDesk 每帧带 `key/pts/display`（`rs/libs/base/protos/message.proto:4-8`、`:35`）。
+- **证据**：RDPGFX `FrameAcknowledge{queueDepth,frameId,totalFramesDecoded}`（`frdp/channels/rdpgfx/client/rdpgfx_main.c:837-839`、`:1576-1587`）；上游 B 每帧带 `key/pts/display`（`rs/libs/base/protos/message.proto:4-8`、`:35`）。
 - **后果**：① 无法判断 ch2 这一帧对应哪次 `Frame` 请求（重试/并发即错配）；② 无法做 ABR；③ 无法算端到端时延；④ 丢帧后无法请求补齐。
 - **改写（§2.2）**：通道 2 载荷改为
   ```
@@ -136,7 +136,7 @@ related:
 ### P0-04 输入通道「丢了不补」却跑在可靠有序流上，且字段不足
 
 - **规格原文**：§2.2 通道 1「JSON，**只发不等**……高频、单向、丢了不补」（`:75`）；§6.2 `InputEvent` 只有 `MouseMove{x,y}`/`MouseButton`/`Wheel`/`Key{vk,down}`/`KeyText{ch,down}`（`:312-318`）。
-- **证据**：QUIC 流必可靠有序，收端明确拒绝非可靠通道（`hbb/src/webrtc.rs:741-754`）；不可靠承载是 datagram + 两级序号（`frdp/libfreerdp/core/rdpudp.c:1531-1551`）；键鼠要 vk/scancode/unicode/mods 四通道（`rs/libs/base/protos/message.proto:298-315`）；相对移动是独立类型（`rs/src/common.rs:73-80`）；RDP 每 PDU ≤15 事件（`frdp/libfreerdp/core/fastpath.c:1130-1136`）。
+- **证据**：QUIC 流必可靠有序，收端明确拒绝非可靠通道（`hbb/src/webrtc.rs:741-754`）；不可靠承载是 datagram + 两级序号（`frdp/libupC/core/rdpudp.c:1531-1551`）；键鼠要 vk/scancode/unicode/mods 四通道（`rs/libs/base/protos/message.proto:298-315`）；相对移动是独立类型（`rs/src/common.rs:73-80`）；RDP 每 PDU ≤15 事件（`frdp/libupC/core/fastpath.c:1130-1136`）。
 - **后果**：丢一个包 → 后续所有输入事件排在重传后面（延迟反而比「可靠」更差）；AltGr/死键/非美式布局/Ctrl+组合四类输入无字段可表达；pointer-lock 场景不可用。
 - **改写（§2.2 + §6.2）**：输入改走 QUIC **DATAGRAM**（`max_datagram_frame_size ≥ 1200`，每包带 `seq`，关键事件重复 2 次），或保留流并删除「丢了不补」且写死「满即 `stream.reset(0)`」。事件改 `InputBatch{seq, ts_us, monitor, events: Vec<InputEvent>}`，`InputEvent` 增 `scan: u32`(HID usage)、`mods: u16`、`MouseMoveRel{dx,dy}`、`KeyText{ch,dead}`。
 - **验收**：T2a/T2b —— 2% 随机丢包下 1000 Hz 鼠标 + 200 键/分，`inject_ts - event_ts` p95 ≤ 50 ms；德语/法语/波兰语三套布局各 20 字符零错字。
@@ -144,7 +144,7 @@ related:
 ### P0-05 caps 位图装不下参数，且与 v2 自身强制项冲突
 
 - **规格原文**：§3.2 `caps: u64`，REQUIRED=0，「缺位就不发该消息、UI 隐藏按钮」（`:128-147`）；同时 bit3 `FILE_GET`、bit7 `HEARTBEAT`、bit8 `FILE_BULK`、bit9 `FILE_RESUME`、bit10 `MTIME` 标「实现后置位/二期置位」（`:135-142`），但 §5 要求心跳判死、§10 要求续传、§13 把 `Get*` 列为 v2 项、G4 要求 500 MB 走 ch3。
-- **证据**：能力带参数/强度/偏好/子能力（`rs/libs/base/protos/message.proto:117-123`、`:656-674`）；能力位可绑版本（`frdp/libfreerdp/core/gcc.c:1095-1106`）；RDPGFX 是「版本×flags」二维（`frdp/channels/rdpgfx/client/rdpgfx_main.c:746-788`）。
+- **证据**：能力带参数/强度/偏好/子能力（`rs/libs/base/protos/message.proto:117-123`、`:656-674`）；能力位可绑版本（`frdp/libupC/core/gcc.c:1095-1106`）；RDPGFX 是「版本×flags」二维（`frdp/channels/rdpgfx/client/rdpgfx_main.c:746-788`）。
 - **后果**：按规格实现会得到「功能缺失但验收要求全绿」的僵局；以后要表达 codec profile/分辨率/帧率只能为每个组合开一位，位图耗尽就只能改版本号——直接违反 G1。
 - **改写（§3.2）**：u64 只做「有/无」快筛；新增 `caps_ext: Vec<Cap>`，`Cap{id: u16, ver: u8, body: bytes}`；每位加 `since_ver`，收端算 `effective_caps = raw & mask_for(proto_version)`；判据依赖的位在 v2 **必须置位**，推迟项从 v2 验收删除。
 - **验收**：T5a —— 构造 `caps` 全部置位但 `caps_ext` 未知的 Hello，连接必须正常工作且 `unknown_cap=1`；构造 `proto_version=1` + `CAPS` 新位的帧，老端必须按未置位处理。
@@ -152,7 +152,7 @@ related:
 ### P0-06 版本双真源，且 ALPN 不匹配时 `VersionMismatch` 不可达
 
 - **规格原文**：§3.1「ALPN 是列表，双方取第一个共同项」（`:118-126`）；§4.2 `#[serde(default = "one")] proto_version`（`:209`）；§8 code 4 `VersionMismatch`（`:411`）。
-- **证据**：RFB 只把服务端版本当上限、行为绑客户端声明值（`tvnc/rfb-sconn/RfbInitializer.cpp:81-89`）；FreeRDP `MIN(server,client)` + 白名单（`frdp/libfreerdp/core/gcc.c:210-243`）；ALPN 无交集 = TLS 握手失败，应用层拿不到说话机会（`frdp/libfreerdp/core/nego.c:1304-1383`）。
+- **证据**：RFB 只把服务端版本当上限、行为绑客户端声明值（`tvnc/rfb-sconn/RfbInitializer.cpp:81-89`）；上游 C `MIN(server,client)` + 白名单（`frdp/libupC/core/gcc.c:210-243`）；ALPN 无交集 = TLS 握手失败，应用层拿不到说话机会（`frdp/libupC/core/nego.c:1304-1383`）。
 - **后果**：v3 客户端连 v2 服务端时，ALPN 落 2 而 Hello 说 3——没有条款说谁覆盖谁；滚动升级会**静默按 2 运行而 UI 以为自己是 3**，或把「连接失败」误报成网络问题。
 - **改写（§3.1/§4.2）**：写死 `effective_ver = min(alpn_ver, hello_ver)`，合法集 `{1,2}`；`Hello.proto_version` 必填；host 在 `Welcome::Ok.proto_version` 回写生效值并权威；不一致时**照 min 继续**而不是拒绝（除 ALPN 无交集）。版本探测前移到 TLS 之前，否则明写「无 code 4」。
 - **验收**：T5b —— 构造 ALPN=`aerlyn/2` + `proto_version=3`，服务端必须回 `Ok{proto_version=2}` 且后续全按 2；ALPN=`aerlyn/9` 必须连不上，客户端错误文案不得写成「网络超时」。
@@ -160,7 +160,7 @@ related:
 ### P0-07 没有 QoS 闭环：无 ack、无队列深度、无丢包/解码耗时
 
 - **规格原文**：§6.5 只有 `Ping{seq}`/`Pong{seq}`（`:357-358`）；§9 背压表没有「客户端画得动吗」这一维（`:429-445`）。
-- **证据**：RDPGFX ack 带 `queueDepth/totalFramesDecoded`，另有 QoE ack 带 `timeDiffSE/timeDiffEDR`（`frdp/channels/rdpgfx/client/rdpgfx_main.c:837-891`）；RustDesk `TestDelay` 测的是**视频队列前**的排队延迟，并直接喂 ABR（`rs/src/server/video_qos.rs:42-47`、`:104-154`）。
+- **证据**：RDPGFX ack 带 `queueDepth/totalFramesDecoded`，另有 QoE ack 带 `timeDiffSE/timeDiffEDR`（`frdp/channels/rdpgfx/client/rdpgfx_main.c:837-891`）；上游 B `TestDelay` 测的是**视频队列前**的排队延迟，并直接喂 ABR（`rs/src/server/video_qos.rs:42-47`、`:104-154`）。
 - **后果**：ABR 无输入、卡顿无法归因、HUD 只能靠「客户端数帧」；「高性能」既做不到也验不了。
 - **改写（§6.5）**：`Ping{seq, send_ts_ms}` / `Pong{seq, echo_ts_ms, rtt_ms, target_bitrate}`；`FrameAck{frame_id, recv_ts_us, decode_done_ts_us, queue_depth}` 走 ch2 上行；新增 `Stats{fps,bitrate_bps,capture_ms,encode_ms,drop_frames}` 1s 一条（`caps::STATS=14`）。
 - **验收**：T1c —— HUD 的 `fps/bitrate/rtt` 与抓包统计一致（±1/±5%/±2 ms）；人为注入 150 ms 排队延迟后 3 s 内码率下降且不出现「降帧不降码率」。
@@ -168,7 +168,7 @@ related:
 ### P0-08 心跳与 500 MB 文件块共用严格串行的 ch0，且 ack 粒度自相矛盾
 
 - **规格原文**：§9「control 流内严格请求-响应，一次一个」（`:433`）；§5「10s 无 `Pong` → CLOSING」（`:282`）；§10.1「`PutChunk` × n … `Ok`（每 1 MiB 或 8 块回一次）」（`:459`）。
-- **证据**：RustDesk 把 `biased`（视频优先）注释掉，原话就是「大文件传输时 `test_delay_timer` 失败」（`rs/src/server/connection.rs:739-741`）。
+- **证据**：上游 B 把 `biased`（视频优先）注释掉，原话就是「大文件传输时 `test_delay_timer` 失败」（`rs/src/server/connection.rs:739-741`）。
 - **后果**：「严格一次一个」与「每 1 MiB 才回 Ok」不能同时成立（500 MB = 8000 个 64 KiB 块 / 500 个 1 MiB ack）；更重要的是**规格没规定 `Ping` 与 `PutChunk` 的交错**——客户端把上传写成「发 8 块再收 ack」时 `Ping` 排在 8 个块后，写成「只在块之间插 `Ping`」时心跳全程正常。两种实现都合规，现场行为不可预期。
 - **改写（§9/§5）**：`Ping` 走独立 `channel 5`（uni），或写死「`Ping` 可跨请求插队」；`PutChunk` 改窗口 8 的流水确认（`window=8`，服务端回 `Ack{received_upto}`）。
 - **验收**：T3b —— 500 MB 上传全程 `Ping` 的 p99 ≤ 100 ms，连接不进入 CLOSING；`Ack` 到达间隔 ≤ 8 块。
@@ -176,7 +176,7 @@ related:
 ### P0-09 未知 channel：§2.2 说「drain 到流结束」，§12 C6 说「握手即拒」
 
 - **规格原文**：§2.2 注「未声明的 channel（≥4）：**必须 drain 到流结束**（TCP 读到该通道 EOF 不可能，故按"读掉该帧+计数"处理）」（`:83`）；§12 C6「未知 channel id（如 9）→ 握手即拒 `ProtocolError`」（`:547`）。
-- **证据**：上游对未知内容一律「帧长权威 + 跳过 + 告警」，从没有「无限 drain」（`frdp/libfreerdp/core/rdp.c:1426-1429`；`frdp/libfreerdp/core/capabilities.c:4658-4677`）。
+- **证据**：上游对未知内容一律「帧长权威 + 跳过 + 告警」，从没有「无限 drain」（`frdp/libupC/core/rdp.c:1426-1429`；`frdp/libupC/core/capabilities.c:4658-4677`）。
 - **后果**：两份实现一个拒一个 drain，互不兼容；drain 无上限 = 一条流就能让服务端读 32 MiB×N。
 - **改写（§2.2/§12）**：统一为——**握手阶段**未知 channel 直接 `ChannelRejected{ProtocolError}`；**已建立流**上的未知帧按 `len` 跳过并计数，单流跳过上限 1 MiB/30 s，超限关流。
 - **验收**：C6' —— 未知 channel 9 在 `ChannelHello` 阶段被拒且 control 流不受影响；已建立流上注入 10 个未知帧，连接存活、`unknown_message=10`。
@@ -184,7 +184,7 @@ related:
 ### P0-10 「每通道首条消息必须是 Hello」与「TCP 只做一次挑战」互相矛盾
 
 - **规格原文**：§2.4「每个通道首条消息必须是 `Hello`（含 channel 字段）」（`:110`）；§4.1「TCP 兜底只有一条连接：**一次完整挑战即可**，后续通道用 `channel` 前缀区分，不需要 ChannelHello」（`:202`）；§4.2 又定义了 `ChannelHello`（`:236`）。
-- **证据**：这是纯文本矛盾，无需上游；同类设计里 FreeRDP 的 MCS 通道加入是独立 PDU（`frdp/libfreerdp/core/mcs.c`），不存在「每通道再来一次鉴权」。
+- **证据**：这是纯文本矛盾，无需上游；同类设计里上游 C 的 MCS 通道加入是独立 PDU（`frdp/libupC/core/mcs.c`），不存在「每通道再来一次鉴权」。
 - **后果**：实现者会写出两种不互通的东西（一种每通道 Hello，一种只一次），联调时表现为「第二个通道永远握不上手」。
 - **改写（§2.4/§4.1）**：QUIC：每流首消息 `ChannelHello{channel,session_id,token,proto_version}`；TCP：每连接**一次** `Hello`，通道仅由 `[u8 ch]` 前缀区分，**禁止** `ChannelHello`。删掉 §2.4 那句「每个通道首条消息必须是 Hello」。
 - **验收**：C1' —— QUIC 四流各自 `ChannelHello` 均 `Accepted`；TCP 上第二条通道只发 `[ch][payload]` 即被正确处理。
@@ -200,7 +200,7 @@ related:
 ### P0-12 未鉴权阶段无配额、无消息上限，「8 条才断」等于白送资源
 
 - **规格原文**：§2.3 `len ≤ 32 MiB`（`:89`）；§5「状态外收到消息只记日志并忽略；连续 8 条越界消息才断连」（`:269`）；§4.4 只有超时表（`:255-263`）。
-- **证据**：RustDesk 未鉴权全局 64 槽、每地址 16、单消息 128 KiB、宽限 180s，注释算过「1 GiB → 8 MiB」（`rs/src/server/connection.rs:85-105`）；帧上限默认 0x3FFF_FFFF 但预分配封顶 256 KiB（`hbb/src/bytes_codec.rs:6-8`、`:65-74`）。
+- **证据**：上游 B 未鉴权全局 64 槽、每地址 16、单消息 128 KiB、宽限 180s，注释算过「1 GiB → 8 MiB」（`rs/src/server/connection.rs:85-105`）；帧上限默认 0x3FFF_FFFF 但预分配封顶 256 KiB（`hbb/src/bytes_codec.rs:6-8`、`:65-74`）。
 - **后果**：一条未鉴权连接就能让服务端按 32 MiB 分配并「免罚」8 次；无连接数上限时是直白的远程内存 DoS。
 - **改写（§4.4/§5）**：新增 `max_unauth_conns=64`、`max_unauth_conns_per_ip=8`、`max_unauth_frame=128 KiB`、`login_grace=30s`；超限回 `Busy`(6)；未鉴权阶段收到非 `Hello` 帧**立即** `ProtocolError`，不适用 8 条阈值。
 - **验收**：C9 —— 100 条未鉴权连接并发，服务端 RSS 增量 ≤ 8 MiB；第 65 条收到 `Busy`。
@@ -216,7 +216,7 @@ related:
 ### P0-14 通道 2/3 的请求与答复没有关联 id，且 ch3 每块重复 `name`
 
 - **规格原文**：§2.3 ch3 `kind=1 → [u64 offset][u16 name_len][name][u32 data_len][data]`（`:101`）；§6.4 `PutChunk{offset,data}` 在 ch0、`FILE_BULK` 时改走 ch3（`:338`）；§10.1 不描述 ch3 的语义（`:450-462`）。
-- **证据**：RustDesk 文件块带 `file_num/blk_id` 由任务标识，不带路径（`rs/libs/base/protos/message.proto:452-458`）；v2 自己说「`task_id` 由流的生命周期承担，不需要在消息里带」（`docs/39:80`），却又在每块里塞 `name`——自相矛盾且浪费。
+- **证据**：上游 B 文件块带 `file_num/blk_id` 由任务标识，不带路径（`rs/libs/base/protos/message.proto:452-458`）；v2 自己说「`task_id` 由流的生命周期承担，不需要在消息里带」（`docs/39:80`），却又在每块里塞 `name`——自相矛盾且浪费。
 - **后果**：同一文件多块无法校验归属；每块重复 20–260 B 路径；`Frame` 请求与 ch2 帧同样无 id（见 P0-02）。
 - **改写（§2.3/§10.1）**：ch3 `kind=1` 改为 `[u64 offset][u32 data_len][data]`，`name` 只在 `PutStart`（走 ch0）出现一次；ch2 帧头带 `frame_id` 与 `request_id`（见 P0-02）。
 - **验收**：T3a 复用 —— 500 MB 上传中随机丢弃并重发一块，服务端能按 `offset` 续接且不产生第二个文件。
@@ -227,15 +227,15 @@ related:
 
 | # | 缺什么 | 现状/证据 | 改法 | 关联 |
 |---|---|---|---|---|
-| P1-01 | 脏区/矩形 | 每帧全屏 JPEG（§2.2）；TightVNC 用区域合并 + 一次更新多矩形（`tvnc/desktop/UpdateKeeper.cpp:40-54`；`tvnc/fb-update-sender/UpdateSender.cpp:490-559`） | `FrameHeader.rect_count` + `Rect{x,y,w,h}`；静态桌面不重发 | B5/T1d |
+| P1-01 | 脏区/矩形 | 每帧全屏 JPEG（§2.2）；上游 E 用区域合并 + 一次更新多矩形（`tvnc/desktop/UpdateKeeper.cpp:40-54`；`tvnc/fb-update-sender/UpdateSender.cpp:490-559`） | `FrameHeader.rect_count` + `Rect{x,y,w,h}`；静态桌面不重发 | B5/T1d |
 | P1-02 | 光标通道 | 无；上游 `CursorData/CursorPosition`（`rs/libs/base/protos/message.proto:317-331`） | channel 4 `cursor`；帧头 `CURSOR_EXCLUDED` | B10/T1f |
 | P1-03 | codec 协商与 H.264/硬编/IDR | 只 JPEG q70；上游四元组协商 + 版本×flags（`rs/.../message.proto:117-123`；`frdp/channels/rdpgfx/client/rdpgfx_main.c:746-788`） | `CodecCaps` + `VideoReady{codec,profile}` + `RequestKeyframe`（只重建 IDR，不重建 encoder） | B4/T1c |
 | P1-04 | 音频 | 四通道无音频；上游 Opus 10 ms 包、积压只丢音频（`rs/src/server/audio_service.rs:24`、`:133`） | channel 5 `audio` + `caps::AUDIO` | 通用 |
 | P1-05 | 多屏/DPI/裁剪 | `Displays{id,x,y,w,h,primary}`；上游有 `scale/orig/online/cursor_embedded`，屏可为子矩形（`rs/.../message.proto:38-48`、`:605-621`） | `DisplayInfo` 扩展 + `FrameRequest.rect` + `InputEvent.monitor` | B3 |
 | P1-06 | 剪贴板多格式/回环 | 仅 text ≤1 MiB「超出截断」；上游 7 格式 + seq/owner（`rs/.../message.proto:338-358`；`rs/src/clipboard.rs:283-289`） | `ClipItem{format,data}` + `seq/owner`；超限拒绝（E-14） | 通用 |
-| P1-07 | 会话续接 | 「断开即结束」+ token 60s；ARC cookie / resume ticket（`frdp/libfreerdp/core/info.c:246-259`） | `ResumeTicket` 300s + session/conn 解耦 | B8/T4a |
+| P1-07 | 会话续接 | 「断开即结束」+ token 60s；ARC cookie / resume ticket（`frdp/libupC/core/info.c:246-259`） | `ResumeTicket` 300s + session/conn 解耦 | B8/T4a |
 | P1-08 | 每请求超时/未知请求语义 | 无；新请求到老端会被忽略且客户端永久等待 | 写死 per-message timeout（默认 5s）与 `Unsupported` 答复 | 演进 |
-| P1-09 | 错误分层 | 一张平表，无「可重试/需用户介入」；上游三层 + 客户端策略表（`frdp/libfreerdp/core/nego.c:120-143`；`rs/src/client.rs:4473-4498`） | `ErrorClass` + `retry` + `need` + `help_url`；`reason` debug-only | UI 文案 |
+| P1-09 | 错误分层 | 一张平表，无「可重试/需用户介入」；上游三层 + 客户端策略表（`frdp/libupC/core/nego.c:120-143`；`rs/src/client.rs:4473-4498`） | `ErrorClass` + `retry` + `need` + `help_url`；`reason` debug-only | UI 文案 |
 | P1-10 | TCP 兜底降级契约 | 单连接 4 通道无优先级；300 KB 帧 @0.6 MB/s ≈0.5 s（`hbb/src/stream.rs:9-14`） | TCP 模式：帧 ≤256 KiB、`frame_q=1`、fps/分辨率上限、文件并发 1、input 短写 flush | B1/B6 |
 | P1-11 | QUIC 参数 | `receive_window` 写反、缺 MTU/ack/uni 上限、keep_alive 1s（`quinn/src/config/transport.rs:362-389`） | 重写 §9/§14.2 参数表：`stream_receive_window=8 MiB`、`initial_mtu=1200`、`keep_alive=15s`、`SO_RCVBUF=4 MiB`、BBR+回退判据 | B4 |
 | P1-12 | 承载/中继预留 | `Hello` 无 `carrier/relay_id`；上游部署面独立一层（`hbb/protos/rendezvous.proto:164-206`） | 只留位不实现：`carrier/relay_id/endpoint_v6` + `caps::CARRIER` | 「通用」定位 |
@@ -277,7 +277,7 @@ related:
 
 ### 6.2 `docs/38-protocol-vs-landesk.md` 的结论修正
 
-38 号 §3 把差距归为「下载方向/加密/Ping/版本/续传/mtime」六件，并称「这四件补上就超过 LDesk 的纸面设计」。**这个判断偏了**：本轮考古显示，真正的差距在**媒体面与 QoS**（RustDesk 的 ABR 控制器 1300+ 行、RDPGFX 的 ack/QoE 两套 PDU），而 38 号把「不迁 protobuf」的理由建立在「性能不是瓶颈」上——那个前提与 1080p 实测字节数（文字场景 443.5 KB/帧）冲突。**不迁 protobuf 的结论仍可保留**（JSON 可读性的收益真实），但理由要改成「消息层不构成带宽瓶颈；构成瓶颈的是文件块编码与媒体帧格式，这两处必须二进制」。
+38 号 §3 把差距归为「下载方向/加密/Ping/版本/续传/mtime」六件，并称「这四件补上就超过 LDesk 的纸面设计」。**这个判断偏了**：本轮考古显示，真正的差距在**媒体面与 QoS**（上游 B 的 ABR 控制器 1300+ 行、RDPGFX 的 ack/QoE 两套 PDU），而 38 号把「不迁 protobuf」的理由建立在「性能不是瓶颈」上——那个前提与 1080p 实测字节数（文字场景 443.5 KB/帧）冲突。**不迁 protobuf 的结论仍可保留**（JSON 可读性的收益真实），但理由要改成「消息层不构成带宽瓶颈；构成瓶颈的是文件块编码与媒体帧格式，这两处必须二进制」。
 
 ---
 
@@ -305,9 +305,9 @@ git -C D:\dev_ai\aerlyn status --short
 
 # 2) 关键行号抽查（本评审抽了 12 处）
 Select-String -Path C:\Users\Hugh\.cargo\registry\src\*\quinn-proto-0.11.15\src\config\transport.rs -Pattern 'receive_window: VarInt::MAX|CubicConfig::default|keep_alive_interval: None'
-Select-String -Path D:\dev_ai\_upstream\rustdesk\src\server\connection.rs -Pattern 'biased; // video has higher priority'
-Select-String -Path D:\dev_ai\_upstream\rustdesk\src\server\video_service.rs -Pattern 'timeout_millis = 3_000'
-Select-String -Path D:\dev_ai\_upstream\freerdp\libfreerdp\core\gcc.c -Pattern 'MIN\(serverVersion, clientVersion\)'
+Select-String -Path D:\dev_ai\_upstream\上游 B\src\server\connection.rs -Pattern 'biased; // video has higher priority'
+Select-String -Path D:\dev_ai\_upstream\上游 B\src\server\video_service.rs -Pattern 'timeout_millis = 3_000'
+Select-String -Path D:\dev_ai\_upstream\上游 C\libupC\core\gcc.c -Pattern 'MIN\(serverVersion, clientVersion\)'
 Select-String -Path D:\dev_ai\aerlyn\crates\opsdesk-ui\src\infra\wire.rs -Pattern 'serde_json::from_slice'
 Select-String -Path D:\dev_ai\aerlyn\crates\opsdesk-ui\src\window\session\mod.rs -Pattern 'timer\(std::time::Duration::from_millis\(250\)\)'
 

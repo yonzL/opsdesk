@@ -193,7 +193,7 @@ F2/F7 在审计时是代码/设计缺口，当时只修正文档口径；二者�
 2. ~~**TCP 降级契约常量偏低**：`transport.rs:7,9` `TCP_MAX_VIDEO_FPS=15`、`TCP_MAX_VIDEO_KBPS=4_000` 是 wire 常量，参考实现的 `TcpTier::Good` 直接用它们（`opsdesk-net/src/tcp_conn.rs:17-18,45`）。~~ **2026-11-21 关闭**：常量已从 wire 移到 `opsdesk-net/src/tcp_conn.rs`，`TcpTier::Good=30 fps/8 Mbps`、`Fair=15 fps/4 Mbps`、`Poor=8 fps/2 Mbps`；`aerlyn-wire` 不再导出 TCP 策略。
 3. ~~**engine 只有 `MemoryConnection`**：`memory.rs` 仍是「一次 send 恰好一次 recv」的内存管道。~~ **2026-11-21 推翻**：`memory.rs` 已有 `ChoppyConnection`（`:180-243` 按 `max_chunk` 随机切块写入、`send_batch` 合帧，`:193-210` `take_frame` 做 4 B 长度前缀重组，`:246-265` 循环取帧），分帧语义可被验证。原文描述的是同一文件里更早的 `MemoryConnection`。
 
-### 8.2 归属重算（对 Airhand 的「胜」）
+### 8.2 归属重算（对上游 A 的「胜」）
 
 8 项胜里，**能力完全由本 crate 承载的 5 项**：八平面 + 9 B 平面头、36 B 视频头 + 8 B/rect、文件 credit + 位图续传 + 双摘要线格式、1100 B/1024 片 DATAGRAM + 16 字 `SliceNack`、`PlanePriorities` 双向 + `AdaptivePriorities`。
 
@@ -262,19 +262,19 @@ server: Some(Io(Custom { kind: UnexpectedEof, error: "connection closed" }))
 
 ### 9.3 与上游差距（按 wire/engine vs 参考实现 分层）
 
-| 维度 | Airhand | FreeRDP | RustDesk 1.5.1 | SubnetDesk 2.0 | TightVNC | aerlyn-wire 归属 |
+| 维度 | 上游 A | 上游 C | 上游 B 1.5.1 | 上游 D 2.0 | 上游 E | aerlyn-wire 归属 |
 |---|---|---|---|---|---|---|
 | 传输底座 | QUIC | TCP/TPKT/MCS | TCP 单流 | TCP 21118 / UDP 21119 | 单 TCP | wire 中立，QUIC 在 `opsdesk-net` |
 | 握手 | 1 / 1.5 / 2 RTT | 多轮 | 无挑战应答 | 2 RTT | 3 RTT | **wire 层 2 RTT**（`handshake.rs`），胜/平 |
 | 视频机制 | 切片+1100 B 数据报+20 ms NACK+三档 ABR，默认开 | fastpath ≤16383 | 3 s 阶梯 QoS | `abr_config=false` | 编码优先级只用第一个 | **wire/engine 齐备**；DATAGRAM 默认路径仍 ❌（D22 显式 API） |
 | 文件 | 无 | rdpdr 无续传 | 128 KiB 无窗口 | 128 KiB+digest 续传 | 20k–400k 块+MD5 | **wire/engine 领先**（credit 协商+位图+双摘要+按 BDP 自适应） |
-| 音频 | RED 2 包 | 独立通道 | Opus 10 ms | 同 RustDesk | 无 | **领先**（RED 3 + EWMA + 最小二乘 skew） |
+| 音频 | RED 2 包 | 独立通道 | Opus 10 ms | 同上游 B | 无 | **领先**（RED 3 + EWMA + 最小二乘 skew） |
 | 存活 | 30 s 直判 | 无心跳 | 30 s | 30 s | 1 s 轮询 | 传输层 15 s keep-alive；**host 侧无 poll 驱动点**（参考实现） |
 | 平面隔离 | 未分平面 | 通道化 | 单流 | 双端口 | 单流 | **wire 层 8 平面 + 9 B 头**；默认多流在 `plane_conn.rs:40`，多流回归连跑 20/20（§9.6） |
 | 优先级 | 无 | 无 | 无 | 无 | 无 | **wire 层独有**（`PlanePriorities` 双向 + `AdaptivePriorities`） |
 | 底座参数 | `direct/tls.rs:31-38`：idle 10 s / keep-alive 1 s / 流窗 16 MiB / 连接 64 MiB / BBR | — | — | — | — | 我们 `transport.rs:16-22,59-62`：8 MiB / 32 MiB / 16+64 流 / idle 90 s / keep-alive 15 s / **Cubic 默认**（`:107-113` `AERLYN_CONGESTION=bbr` 仅 A/B） |
 
-结论：**wire + engine 层 0 负**（对 Airhand 至少持平，5 项纯胜：8 平面 + 9 B 头、36 B 媒体头 + 8 B/rect、文件 credit + 位图 + 双摘要、1100 B/1024 片 + 16 字 NACK + XOR FEC、双向优先级 + 自适应）。剩余 4 项差距全在参考实现：底座参数、host 存活驱动点、DATAGRAM 默认路径、TCP Good 上限（`aerlyn-wire/src/transport.rs:7,9` 15 fps / 4 000 kbps）。按 `docs/45:952` D-V4-21，WAN 参数不构成冻结门槛。
+结论：**wire + engine 层 0 负**（对上游 A 至少持平，5 项纯胜：8 平面 + 9 B 头、36 B 媒体头 + 8 B/rect、文件 credit + 位图 + 双摘要、1100 B/1024 片 + 16 字 NACK + XOR FEC、双向优先级 + 自适应）。剩余 4 项差距全在参考实现：底座参数、host 存活驱动点、DATAGRAM 默认路径、TCP Good 上限（`aerlyn-wire/src/transport.rs:7,9` 15 fps / 4 000 kbps）。按 `docs/45:952` D-V4-21，WAN 参数不构成冻结门槛。
 
 ### 9.4 固化条件判定
 
