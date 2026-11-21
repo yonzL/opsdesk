@@ -1,7 +1,8 @@
 # gpui / gpui-kit 关键结论（团队调研汇总）
 
 > 来源：官方技能包 `.dsh/skills/gpui-kit`（含 `references/gpui/layout-style.md`、`conventions.md`、`recipes.md`、`coding-guides.md`）
-> + 源码核实（gpui-pre 0.3.12 / gpui-component 0.9.1 / gpui-base 0.7.3 / gpui-pre-windows）
+> + 源码核实（gpui-pre 0.3.12 / gpui-component 0.10.0 / gpui-base 0.10.0 / gpui-pre-windows）
+> + 2026-11-21 升级到 gpui-kit 0.10.0，上游源码 `D:\dev_ai\_upstream\gpui-kit-main`（monorepo，crates/kit + crates/base + crates/component 各自 version 0.10.0）；0.9.1→0.10.0 无破坏性 API 变更，见文末「0.10.0 升级核对」
 > + 探针实测（`crates/ldesk-ui/examples/layout_probe.rs`，10 个 case，日志 `%TEMP%\ldesk-layout-probe.log`）。
 > 每条都可回溯，**不是推测**。
 
@@ -27,13 +28,14 @@
 |---|---|
 | `open_window` | **内部已经包好 `Root`**（gpui-kit lib.rs:181-196）→ 不要再手动 `Root::new`，否则双包 |
 | `gpui_kit::init(cx)` | 就是 `gpui_component::init(cx)`（lib.rs:207-212）；必须先调 |
-| `TitleBar` | Windows 上**无条件绘制**右侧三个窗口控制按钮，固定 3×34px（title_bar.rs:16/213），**不要再自绘一套**；控件图标取 `cx.theme().foreground`，在深色标题栏上若主题是 Light 就**隐形** → 要让控制键可见，得把主题切 Dark |
-| `TitleBar` children | 落进内部 `flex_1` 区（title_bar.rs:379-407），`WindowControls` 是它的兄弟（408-410） |
+| `TitleBar` | Windows 上**无条件绘制**右侧三个窗口控制按钮，固定 3×35px（0.10.0 `crates/component/src/title_bar.rs:20` 高度 34、`:492` `id:"window-controls"`），**不要再自绘一套**；控件图标取 `cx.theme().foreground`，在深色标题栏上若主题是 Light 就**隐形** → 要让控制键可见，得把主题切 Dark。三键由 `window.window_controls()`（`:317`）过滤，Windows 平台走 `WindowControls::default()`（`gpui-pre-0.3.12/src/platform.rs:861`）**恒为 minimize/maximize/close 全 true**，`WindowOptions` 无开关 → **「只要最小化+关闭」做不到**（0.9.1 与 0.10.0 同） |
+| `TitleBar` children | 落进内部 `flex_1` 区（0.10.0 title_bar.rs:468），`WindowControls` 是它的兄弟（`:492`） |
 | `zoom_window()` | Windows 上只做 `SW_MAXIMIZE`，**不 toggle**（gpui-pre-windows window.rs:949-960）→ 最大化/还原应交给 `window_control_area(WindowControlArea::Max)` |
 | `Button` | 默认 medium = 32px；icon-only `xsmall`=20、`small`=24；`compact()` 只砍水平 padding 和 min_w，不改高度 |
 | `Input` | 内部 `.flex().size_full()`（input.rs:786-787），外部样式经 `refine_style` 在后（:808）可以覆盖；官方规则是应用层不写 px，限宽用外层 `div().w_64()` / `max_w_64()` |
 | `Toolbar` | `.content(div().flex_1())` 就是官方尾部对齐写法；之前「后面项不渲染」真因是容器没有确定宽度 + 缺 `min_w_0()` |
-| `Tree` | `TreeState` 留在 view 每帧 clone（共享展开态）；`render_item` 返回 `ListItem`，ElementId 用 `entry.item().id`；**选中不发事件**，只有 `TreeEvent::{Expanded,Collapsed}` |
+| `Tree` | `TreeState` 留在 view 每帧 clone（共享展开态）；`render_item` 返回 `ListItem`，ElementId 用 `entry.item().id`；**选中不发事件**，只有 `TreeEvent::{Expanded,Collapsed}`（`crates/base/src/tree.rs:94`）。**但选择态可读可写**：`selected_index()`/`set_selected_index()`/`selected_entry()`/`entry(ix)`/`index_of(id)`/`scroll_to_item(ix,strategy)`（`base/src/tree.rs:229-272`） |
+| `Tree::context_menu` | **0.9.1 起就有，不需要给数据加行号字段**：`Tree::context_menu(F)`，`F: Fn(ix: usize, &TreeEntry, PopupMenu, &mut Window, &mut Context<TreeState>) -> PopupMenu`（`crates/component/src/tree.rs:55`，0.9.1 与 0.10.0 该文件逐字相同 145 行）。`ix` 就是条目行号 → 可直接映射回业务下标给「主机菜单/分组菜单/空白菜单」分派；`entry.is_folder()/depth()/is_root()` 区分分组行与主机行。`PopupMenu` 提供 `new(label)/separator()/label()/icon()/action()/on_click()/disabled()/checked()/submenu()` |
 | `Tooltip` | 没有 `Root` 时不报错但**永不显示**（root.rs:605-611） |
 
 ## 四、主题
@@ -105,3 +107,26 @@
 
 服务端侧对应约束：**每条连接一个线程**。串行 `accept` 会让会话的第二条连接（输入）
 永远连不上，表现为"钩子转发静默失效"，与钩子本身无关。
+
+## 0.10.0 升级核对（2026-11-21）
+
+依赖从 `gpui-kit / gpui-component 0.9.1` 升到 `0.10.0`（`Cargo.toml` 里 `gpui-kit = "=0.10.0"`、`gpui-component = "=0.10.0"`）。`cargo update -p gpui-kit -p gpui-component` 实际升级 5 个包：`gpui-base`、`gpui-component`、`gpui-component-macros`、`gpui-kit`、`gpui-kit-assets`。**底层 `gpui-pre` 仍锁 `=0.3.12` 未变**——这是零破坏的根因。
+
+验证：
+
+| 命令 | 结果 |
+|---|---|
+| `cargo check -p opsdesk-ui --features ui --all-targets` | exit 0，29 warnings（全是既有 dead_code/unused），零 error |
+| `cargo test -p opsdesk-ui --features ui --lib` | **173 passed; 0 failed** |
+
+对 0.9.1 缓存源码（`~/.cargo/registry/src/*/gpui-component-0.9.1/src`）与上游 monorepo（`_upstream/gpui-kit-main/crates/component/src`）做逐文件 diff 得到：
+
+| 结论 | 证据 |
+|---|---|
+| **公共 API 零增删**（除 `select`） | 对 `tree / title_bar / button / input / list / table / dialog / setting / toolbar / select / resizable` 逐个对比 `pub fn` 集合，只有 `select` 新增 `highlight_matches`；`100+` 个文件的差异是内部重构与修复 |
+| `tree.rs` **逐字相同**（145 行） | `diff` 无输出 → `Tree::context_menu(F)` 在 0.9.1 就存在，**「主机行右键菜单要先给数据加行号字段」这个前提是错的**，见上文组件事实表 |
+| `title_bar.rs` 442 → 637 行（+195） | 变化集中在 Linux/RTL 布局（`window_button_layout`、`supported_buttons`）与点击漂移测试；**Windows 行为不变**：三键仍由 `window.window_controls()`（`:317`）过滤，Windows 取 `WindowControls::default()` 恒 true |
+| `Progress` 仍无内嵌文本 API | `progress/progress.rs` 只有 `new/loading/color/value/accessibility_label`，要「条内嵌百分比」仍得自绘 |
+| 组件目录结构变了 | `setting.rs` → `setting/`（`item.rs:62` 仍有 `SettingItem::render`）、`progress.rs` → `progress/`、`list.rs` → `list/`、`menu/`、`dialog/`、`table/` 等目录化 → **旧文档里按行号定位的引用要按新路径重查** |
+
+上游源码里没有 `CHANGELOG`/migration 文档；`release-notes.md` 只到 v0.8.0，**不要把它当 0.9→0.10 的依据**。

@@ -67,7 +67,7 @@
 
 newdocs 是**产品视角**的文档，依据是仓库代码与 `docs/22`–`docs/67` 的需求/决策。它与下列文档冲突时，以代码与协议规格为准：
 
-- 协议细节：[`docs/45`](../docs/45-protocol-spec-v4.md)、[`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)；
+- 协议细节：协议库的 `docs/protocol.md`（权威）、本仓库的 [`docs/45`](../docs/45-protocol-spec-v4.md) 与 [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（设计档案）；
 - 分层契约：[`docs/63`](../docs/63-aerlyn-wire-layering.md)；
 - 决策原件：[`docs/25`](../docs/25-decisions.md)；
 - 验收矩阵：[`docs/53`](../docs/53-t1-t22-acceptance-matrix.md)。

@@ -61,14 +61,15 @@ release profile 在 workspace 里定死：`lto = "thin"`、`codegen-units = 1`�
 cargo test -p opsdesk-ui --lib
 
 # 协议与传输
-cargo test -p aerlyn-wire
+# 协议库 aerlyn-wire 不在本仓库，它的单测在协议库自己的仓库里跑：
+#   git clone git@github.com:yonzL/Aerlyn.git && cargo test        （在协议库目录内）
 cargo test -p opsdesk-net
 
 # 整个 workspace
 cargo test --workspace
 ```
 
-`cargo test --workspace` 在 2026-11-21 的实测是 **307 passed / 1 failed / 3 ignored**；那 1 个失败与 3 个 ignored 的来龙去脉见[开发与测试](development.md)与 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。提交前至少跑 UI 层与 `aerlyn-wire` 的测试，因为这两块是本项目最容易悄悄改坏的地方。
+`cargo test --workspace` 在 2026-11-21 的实测是 **307 passed / 1 failed / 3 ignored**；那 1 个失败与 3 个 ignored 的来龙去脉见[开发与测试](development.md)与 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。提交前至少跑 UI 层与 `opsdesk-net` 的测试，因为这两块是本项目最容易悄悄改坏的地方（协议库 `aerlyn-wire` 不在本仓库，它的测试在它自己的仓库里跑）。
 
 ## 常见报错
 

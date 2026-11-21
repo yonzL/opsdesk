@@ -10,7 +10,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 | 文档 | 你会在这里找到 |
 |---|---|
-| [协议规范](protocol.md) | **Aerlyn Wire 1.1.0 正式规范（唯一权威）**：传输契约、八平面线格式、握手与恢复、编码协商、文件/剪贴板/音频/反馈、control 注册表、错误码、超时预算、不变量 |
+| 协议规范（**外仓**） | Aerlyn Wire 1.1.0 正式规范，在独立协议库 `git@github.com:yonzL/Aerlyn.git` 的 `docs/protocol.md`。传输契约、八平面线格式、握手与恢复、编码协商、文件/剪贴板/音频/反馈、control 注册表、错误码、超时预算、不变量。本仓库以 git 依赖（tag `v1.1.0`）引用，不保存副本 |
 | [工作原理](architecture.md) | 一次连接里发生了什么、协议分层、视频与分发链路、代码目录 |
 | [使用指南](usage.md) | 主窗口、右键菜单、推送、两栏传输、远程会话、密钥设置 |
 | [部署](deploy.md) | 被控端装在哪、端口与防火墙、数据目录、批量铺开 50 台 |
@@ -36,7 +36,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 - **现场运维**：[使用指南](usage.md) → [已知限制](limitations.md)。先知道哪些按钮今天能按、哪些还不能。
 - **负责铺开的人**：[部署](deploy.md) → [安全](security.md) → [Windows 平台](windows.md)。
-- **改代码的人**：[工作原理](architecture.md) → [构建](building.md) → [开发与测试](development.md) → [协议规范](protocol.md)（线格式权威）→ [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
+- **改代码的人**：[工作原理](architecture.md) → [构建](building.md) → [开发与测试](development.md) → 协议规范（线格式权威，在协议库 `github.com/yonzL/Aerlyn` 的 `docs/protocol.md`）→ [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
 
 ## 先把五个词说清楚
 
@@ -74,7 +74,7 @@ opsDesk 是局域网工控机的运维台：**批量文件分发为主，远程�
 
 - 产品视角的一页纸：[`docs/67`](../docs/67-product-description.md)。
 - 需求与决策的原始依据：[`docs/22`](../docs/22-user-stories.md)（22 条用户故事）、[`docs/23`](../docs/23-requirement-analysis.md)（真需求/伪需求）、[`docs/25`](../docs/25-decisions.md)（全部已定决策）。
-- 协议规范：[protocol.md](protocol.md)——**Aerlyn Wire 1.1.0 正式规范，线格式与状态机的唯一权威**。
+- 协议规范：**在协议库** `git@github.com:yonzL/Aerlyn.git`（`docs/protocol.md`）——Aerlyn Wire 1.1.0 正式规范，线格式与状态机的唯一权威。本仓库以 git 依赖引用：`aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.1.0" }`，不自带副本。
 - 分层与命名：[`docs/63`](../docs/63-aerlyn-wire-layering.md)（分层契约）、[`docs/61`](../docs/61-naming.md)（命名）、[`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)（需求条款与代码追溯）。
 - 历史档案（设计过程、同类产品对比、审计记录；**不作为规范**）：[`docs/41`](../docs/41-protocol-spec-v3.md)、[`docs/45`](../docs/45-protocol-spec-v4.md)、[`docs/55`](../docs/55-aerlyn-wire-vs-upstream-direct-connect.md)、[`docs/62`](../docs/62-aerlyn-wire-doc55-implementation-audit.md)。
 

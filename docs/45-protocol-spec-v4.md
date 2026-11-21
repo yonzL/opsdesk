@@ -13,7 +13,9 @@ references:
 tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
 ---
 
-# Aerlyn Wire 协议 0.5.0（开发线）
+> **规范正文见协议库 `git@github.com:yonzL/Aerlyn.git` 的 `docs/protocol.md`（Aerlyn Wire 1.1.0）。** 本文是 1.0.0 冻结前的设计与决策档案：保留设计过程、上游对比、决策登记与逐轮实测旁注，**不作为线格式权威**。线格式、状态机、常量与不变量一律以协议库的 `docs/protocol.md` 为准。
+
+# Aerlyn Wire 协议 1.0.0（设计档案）
 
 > **V4 = V3 的直连 QUIC 基线 + 五编码矩阵。**
 > **目标：在直连场景胜出或持平上游 A（0 负为底线，允许平局）。** 传输/通道/握手/会话/文件/剪贴板/音频/安全/错误/背压**沿用 V3**（`docs/41`），

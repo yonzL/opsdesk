@@ -27,12 +27,11 @@
 
 ```bash
 cargo test -p opsdesk-ui --lib      # 173 个单测，UI 行为的真值
-cargo test -p aerlyn-wire           # 协议库
 cargo test -p opsdesk-net           # 传输
 cargo test --workspace
 ```
 
-2026-11-21 的 workspace 实测：**307 passed / 1 failed / 3 ignored**。协议库侧另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞），见 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
+2026-11-21 的 workspace 实测：**307 passed / 1 failed / 3 ignored**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
 
 UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥裁决、抓屏参数、`SendInput` 调用序列、续传、分发调度、传输队列、审计轮转。它不能证明“窗口画得对”，只能证明“算得对”。
 
@@ -70,7 +69,7 @@ UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥�
 
 ## 约定
 
-- **协议改动先改规格**：README 顶部写着“任何协议改动先改对应规格（v2 附录 B / V3 附录 A–C 登记），再改代码”。现在的线格式权威是 [`docs/45`](../docs/45-protocol-spec-v4.md)（0.6.1 开发线），分层契约是 [`docs/63`](../docs/63-aerlyn-wire-layering.md)，代码反推的需求规格是 [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md)。
+- **协议改动先改规格**：任何协议改动都要去协议库（`git@github.com:yonzL/Aerlyn.git`）改它的 `docs/protocol.md` 再改代码，本仓库只消费 tag。线格式权威是协议库的 `docs/protocol.md`；[`docs/45`](../docs/45-protocol-spec-v4.md) 与 [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md) 是设计档案，分层与消费契约是本仓库的 [`docs/63`](../docs/63-aerlyn-wire-layering.md)。
 - **每个 PR 的检查表**在 [`docs/27`](../docs/27-refactor-execution.md) §6。
 - **依赖只加必要的**：GUI 只有 `gpui-kit` 一栈，版本硬钉；`serde`/`anyhow`/`log` 是基础件。
 - **`scripts/` 只有截图与标定脚本**：`_shot.ps1`、`_shot-all.ps1`、`_shot-screen.ps1`、`_shot-title.ps1`、`_calib-input.ps1`。没有构建脚本，构建就是 cargo 命令。
