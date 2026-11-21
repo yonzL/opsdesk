@@ -378,7 +378,7 @@ if let Some(pkt) = jitter.pop(now_us) {
 - 一个 `MessageIo` 只承载一条协议连接；多连接由上层管理；
 - `aerlyn-wire` 不提供文件系统/编码器/剪贴板/音频设备/UI/重连循环；
 - `PlaneIo` 与异步视频泵不在本 crate；它们属于 `opsdesk-net` 的 `Transport`；
-- 1.0.0 尚未冻结；任何线格式改动都要先改 `docs/45` 并提升版本。
+- 1.0.0 已于 2026-11-21 冻结（tag `v1.0.0`）；此后的线格式改动必须先改 `docs/45` 并提升到 2.0.0。
 
 ## 11. 最小验收清单
 

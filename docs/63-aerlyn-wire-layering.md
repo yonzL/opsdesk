@@ -77,7 +77,7 @@ docs/45 中的条款分两类，必须写清楚：
 - 截断的半条消息报 `UnexpectedEof`，不静默截断；
 - 8 帧、跨帧乱序、每帧多片的重组全部还原。
 
-测试计数：`aerlyn-wire --lib` = 174 passed；五包合计 = **308 passed / 4 ignored**。
+测试计数：`aerlyn-wire --lib` = 174 passed；六包合计（wire/net/service/client-core/codec/lan）= **316 passed / 4 ignored**。
 
 ## 5. 命名
 

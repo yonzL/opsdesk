@@ -45,7 +45,7 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | 4 个 ignored | `p0_memory_baseline`、`p0_quic_baseline`、`heartbeat_detects_15s_udp_blackhole`、idle 长跑 |
 | 判据矩阵 | `matrix=22/0/0`（T1–T22 全绿） |
 | 冻结状态 | `freeze=blocked-user-approval` |
-| 线格式 | `proto_version=400`（0.5.0 已发布；1.0.0 未冻结） |
+| 线格式 | `proto_version=400`（1.0.0 已冻结，tag `v1.0.0`；`proto_version` 仍 400） |
 
 ### 0.2 统一计数表（唯一口径，65 条）
 

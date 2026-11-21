@@ -3,8 +3,8 @@ type: audit-report
 status: applied-code
 date: 2026-11-19
 audience: 协议库维护者
-scope: crates/aerlyn-wire（0.5.0 审计 → 0.6.0 复核）
-audited-against: docs/55-aerlyn-wire-vs-upstream-direct-connect.md; docs/45-protocol-spec-v4.md @ 0.5.0 tag 2a8c38f; docs/65-aerlyn-wire-requirements-from-code.md; 0.6.0 复核 @ c32bf6d
+scope: crates/aerlyn-wire（0.5.0 审计 → 0.6.0 复核 → 0.6.1 固化前终审 → 1.0.0 冻结）
+audited-against: docs/55-aerlyn-wire-vs-upstream-direct-connect.md; docs/45-protocol-spec-v4.md @ 0.5.0 tag 2a8c38f; docs/65-aerlyn-wire-requirements-from-code.md; 0.6.0 复核 @ c32bf6d; 0.6.1 终审 @ c753ed6
 method: 源码逐条核对 + cargo test 实测
 ---
 
@@ -326,10 +326,100 @@ HEAD = `c32bf6d`「release: Aerlyn Wire 0.6.0」（2026-11-21 14:46:41 +0800，�
 
 结论：B1 关闭，固化判据 3 由 ⚠️ 转 ✅；剩余卡点只有判据 4（文档文本）与判据 5（用户批准）。
 
+> 2026-11-21 0.6.1 终审更新：判据 3 因两个 P0 基线用例自锁回落为 ⚠️，见 §10.3。
+
 ### 9.7 0.6.1 最终守门（2026-11-21）
 
 - `docs/65` 的 51 条需求 ID（45 个 `AW-REQ-*` + 6 个 `INV-*`）与关键常量由 `spec_consistency` 锁定，测试数 6 → 7。
 - `opsdesk-net/tests/tcp_profile.rs` 锁定 TCP Good = 30 fps / 8 000 kbps / 256 KiB，并校验 docs/55 的 `Good 30fps/8Mbps/256KiB` 判据。
 - 全量 **316 passed / 0 failed / 4 ignored**；`P0_AUDIT_OK package=aerlyn-wire version=0.6.1 matrix=22/0/0 freeze=blocked-user-approval`。
+## 10 固化前最终审计：0.6.1（2026-11-21）
+
+目标：在 tag `0.6.1` = `c753ed6` 上重跑 docs/45:950 D-V4-19 的五条固化判据，判定「能不能冻」。
+
+### 10.0 复现命令与结果
+
+```
+# 六包全量（wire/net/service/client-core/codec/lan，--offline）
+cargo test -p aerlyn-wire -p opsdesk-net -p opsdesk-service \
+           -p opsdesk-client-core -p opsdesk-codec -p opsdesk-lan --offline
+→ 316 passed / 0 failed / 4 ignored
+   分项：aerlyn-wire 187（174 unit + 1 plane_loopback + 7 spec_consistency + 5 v4_flow）
+         opsdesk-net 36 / 1 ignored（30 lib + datagram + m2_transport + plane_conn 2 + sync_conn + tcp_profile）
+         opsdesk-service 75 / 3 ignored（35 unit + loopback + multi_session + full_plane 30 + quic_session 5 + tcp_session 2 + multistream 1）
+         opsdesk-client-core 12、opsdesk-codec 6、opsdesk-lan 0
+
+for i in $(seq 1 20); do cargo test -p opsdesk-service --offline --test multistream_session; done
+→ pass=20 fail=0
+
+bash tools/p0_audit.sh      → P0_AUDIT_OK package=aerlyn-wire version=0.6.1 matrix=22/0/0 freeze=blocked-user-approval
+bash tools/check_layering.sh → LAYERING_OK wire=L0/L1 net=L2 service/client=L3
+cargo fmt -p aerlyn-wire -p opsdesk-net -- --check → 干净（WIRE_NET_FMT_OK）
+cargo clippy --workspace --all-targets --offline → 0 error / 20+ warning（非 gating）
+
+# 4 个 ignored 手工回归
+cargo test -p opsdesk-net --test idle --offline -- --ignored          → ok，95.01 s
+cargo test -p opsdesk-service --test quic_session --offline -- --ignored --exact heartbeat_detects_15s_udp_blackhole → ok，15.05 s
+cargo test -p opsdesk-service --test p0_baseline --offline -- --ignored → 挂起（timeout 90 s 被杀，exit 124）
+cargo test -p opsdesk-service --test p0_quic     --offline -- --ignored → 挂起（>60 s，timeout 150 s 被杀）
+```
+
+### 10.1 五条判据逐条
+
+| # | 判据 | 判定 | 依据 |
+|---|---|---|---|
+| 1 | 全平面库完成 | ✅ | 8 平面常量在 `channel.rs:12-25`；`PlaneIo` 在 `opsdesk-net/src/plane_io.rs:53`（0.6.x 归属迁移后），wire 侧 `channel.rs`/`MessageIo` 契约完整 |
+| 2 | T1–T22 达标 | ✅ | `tools/p0_audit.sh` 报 `matrix=22/0/0`；`v4_flow` 5 个、`full_plane` 30 个用例覆盖平面矩阵 |
+| 3 | P0 R1/R3/R4/R2 结构 + 回归 | ⚠️ | 结构全绿（`multistream_session` 20/20、`idle` 95 s、`heartbeat` 15 s）；但两个 P0 基线用例自锁不可运行，见 §10.3 |
+| 4 | 审计无漂移 | ✅ | 本轮修掉 5 类文本漂移（§10.2）；`docs/65` 的旧 A-1/A-2 附注在 0.6.1 已闭合（:133 七段超时逐项一致、:130 AW-REQ-051 收录 `clock_skew_ppm`） |
+| 5 | 用户批准 | ❌ | `freeze=blocked-user-approval`，脚本硬编码 |
+
+### 10.2 本轮修掉的文档漂移（工作树，未提交）
+
+1. **trait 拆分没进规格（真实漂移）**：`transport.rs:11-37` 的 `MessageIo` 有 6 个动作，其中 `recv_control`（`:17-19`，默认退化 `recv`）是 B1 修复引入的，`docs/45` §7.10.1 与 `docs/65` AW-REQ-001 都还写着 5 个 → 已在 `docs/45` §7.10.1 增补 `recv_control()` 契约（只取 ch0、多流实现必须覆写），`docs/65` AW-REQ-001 改为 6 个动作。
+2. **`docs/65` 基线过期**：frontmatter `basis` 由 `0.5.0 代码线` → `0.6.1 代码线（tag 0.6.1 = c753ed6）`；`:49`、AW-REQ-010 的「0.5.0 只有单版本」→「0.6.x 只有单版本」。
+3. **`docs/51` §1 基线表数字自相矛盾**：原表只列 4 包、`opsdesk-net: 8 lib`（实际 30）、缺 `multi_session`/`m2_transport`/`tcp_profile`，按表加总只有 288 而合计写 316 → 已改为六包分项（wire 187 / net 36+1i / service 75+3i / client-core 12 / codec 6 / lan 0）。
+4. **`docs/55:290` 开放问题 6 已闭合**：TCP 30 fps 确由 `opsdesk-service/src/lib.rs:790-804、:862` 强制，改为「已闭合（0.6.1 复核）」。
+5. **历史文档未标历史**：`docs/41` 加 banner（§4.1 的 idle 30 s / BBR / `receive_window` 与 §4.2 的 `aerlyn/3-tcp` 已被 R1 参数取代）；`docs/59:3`、`docs/60:1` 的「0.5.0 开发线」→「0.6.1 开发线」；`docs/63:80` 改为六包合计 316。
+
+改完后重跑 `cargo test -p aerlyn-wire --test spec_consistency --offline` → 7 passed（守卫未被破坏）。
+
+### 10.3 唯一的技术阻断：两个 P0 基线用例自锁（stale harness）
+
+现象：`p0_memory_baseline`（`crates/opsdesk-service/tests/p0_baseline.rs:96`）与 `p0_quic_baseline`（`crates/opsdesk-service/tests/p0_quic.rs:95`）在 0.6.1 上永不返回。
+
+根因（同一处，两个用例共用写法）：
+
+1. 两个用例都只发不 ACK——除 `ClientSession::connect` 内部的第 100 帧回执外，全程没有 `send_ack`。
+2. 0.6.x 的 `HostSession` 引入了在途窗口：`media_window.rs:11` `MAX_IN_FLIGHT_FRAMES = 32`、`:13` `MAX_IN_FLIGHT_BYTES = 4 MiB`，接线在 `opsdesk-service/src/lib.rs:407` `media_in_flight: Some(MediaInFlightWindow::new(selected.max_kbps))`。
+3. 窗口满后 `send_video_rects` 不是阻塞而是**静默丢帧**：`lib.rs:876-881` `if !window.can_send(media_bytes) { window.record_drop(); self.force_keyframe = true; return Ok(()); }`。
+4. 用例却按「每轮必须凑到 2 个 `PlaneEvent::Frame`（视频 + 文件块）」死等：`p0_baseline.rs:155-159`、`p0_quic.rs:173-177` `while received < (frame_id as usize - 1) * 2 { ... }`。视频被丢后计数永远补齐不了 → 自锁。
+
+判定：这是**测试夹具过期**，不是 wire/engine 缺陷（协议层丢帧行为符合 docs/45 的在途窗口设计）。影响面：`docs/51` 里 P0 基线的数字（首帧、input p95、文件+视频交织）在 0.6.1 上不可复现，判据 3 的「回归完成」不能算全绿。
+
+**2026-11-21 已修（冻结前）**，两个用例各改三处：
+
+1. 每收到视频帧立即回 `FrameAck`（`p0_baseline.rs`、`p0_quic.rs` 的 `ack_video` 位置内联）：`MediaHeader::decode(&frame.payload)` 取 `frame_id` 后 `client.send_ack(&FrameAck { ack_frame_id, recv_ts_us: 1_000_010, decode_done_us: 3_000, queue_depth: 0, dropped: 0 })`。
+2. host 侧排空回执：内存用例 `host.recv_timeout(0ms)` 循环；QUIC 用例必须阻塞 `host.recv()`——`QuicConnection` 未覆盖 `MessageIo::recv_timeout`，走默认实现返回 `Unsupported`（`crates/aerlyn-wire/src/transport.rs:23-33`），非阻塞排空永远拿不到 ack。
+3. 在途窗口只在 `post_recv`（`opsdesk-service/src/lib.rs:1505-1539`）里释放，所以 host 必须读；用例本来的「只发不读」写法与 0.6.x 窗口化发送不兼容。
+
+修后实测（`--ignored --nocapture`，debug 构建，本机 loopback）：
+
+| 用例 | connect_us | first_frame_us | file_video_us(200 帧) | input_p95_us | viewers |
+|---|---|---|---|---|---|
+| `p0_memory_baseline`（0.6.1 修复首跑） | 398.3 | 11.9 | 266.7 | 1.5 | 870 / 600 |
+| `p0_quic_baseline`（0.6.1 修复首跑） | 3141.2 | 114.0 | 8396.2 | 50.0 | 870 / 600 |
+| `p0_memory_baseline`（1.0.0 冻结复跑） | 499.1 | 13.9 | 353.5 | 0.6 | 870 / 600 |
+| `p0_quic_baseline`（1.0.0 冻结复跑） | 2545.8 | 52.2 | 6912.4 | 42.3 | 870 / 600 |
+
+两轮都是 `test result: ok. 1 passed`，差异属本机 loopback 噪声（未取多次中位数）；`idle_90s` 仍指向 `opsdesk-net/tests/idle.rs` 的 95.01 s 实测。
+
+### 10.4 结论
+
+- 实现侧 **0 阻断**：1.0.0 冻结线六包 **316 passed / 0 failed / 4 ignored**、`multistream_session` 20/20（1.0.0 验收时追加 10/10）、`P0_AUDIT_OK package=aerlyn-wire version=1.0.0 matrix=22/0/0 freeze=frozen-1.0.0`、`LAYERING_OK wire=L0/L1 net=L2 service/client=L3`；`clippy` 与 `fmt` 无 gating 问题。
+- 文档侧：本轮修掉 5 类漂移，其中 `MessageIo::recv_control` 是真实规格缺失（会影响任何自研传输实现），其余是版本号/统计口径。
+- 负债清零：两个 P0 基线用例已修通（§10.3 修后实测），`docs/65` 的旧附注（A-1 超时表、A-2 `clock_skew_ppm`）早已闭合——`docs/65:133` 七段超时与 `timeouts.rs:9-21` 逐项一致（3/3/2/2/3/1/5 s），`clock_skew_ppm` 已单列为 AW-REQ-051（`docs/65:130`）。
+- **固化判定：1.0.0 已冻结（2026-11-21 用户批准，tag `v1.0.0`）**：判据 1/2/3/4/5 全部满足——316 passed / 0 failed / 4 ignored（两个 P0 基线 `--ignored` 单独跑通）、`multistream` 20/20、`P0_AUDIT_OK version=1.0.0 matrix=22/0/0 freeze=frozen-1.0.0`、`LAYERING_OK`。
+
 
 

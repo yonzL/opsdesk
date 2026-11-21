@@ -1,6 +1,6 @@
 # 1.0.0 冻结准备路线
 
-状态：进行中（0.5.0 开发线，未冻结）  
+状态：已冻结（1.0.0，2026-11-21 用户批准）  
 日期：2026-11-19  
 目标：`aerlyn-wire` 通过条款级符合性审计后，再评估是否具备 `1.0.0` 冻结条件；测试全绿不等于条款落地，用户未批准前不冻结。
 
@@ -36,7 +36,7 @@
 - `aerlyn-wire --lib`：187 passed（D1 新增 4 项，D3 新增 4 项，D6 新增 1 项，D7 新增 4 项，D8 新增 3 项，D9 新增 1 项，文件浏览 2 项，D18 caps 2 项，D22 视频 datagram 4 项，D21 背压 5 项，D23 优先级 2 项）。
 - D1 新增测试：`transcript_covers_alpn_caps_required_and_ext_hash`、`client_and_server_sign_same_extended_transcript`、`client_rejects_short_challenge_nonce`、`server_rejects_short_nonce_before_hello`。
 - D3 新增测试：`fragments_and_reassembles_large_frame`、`single_fragment_sets_last_and_reassembles`、`rejects_bad_flags_sizes_and_duplicates`、`rejects_oversize_and_empty`，以及 `large_video_frame_fragments_and_reassembles_over_session`。
-- `docs/57` 的结论为 **1.0.0 未冻结（用户未批准）**；严格符合 53/65，P2 按 OP-6 降级关闭。
+- `docs/57` 的结论为 **1.0.0 已冻结（2026-11-21 用户批准，tag `v1.0.0`）**；严格符合 53/65，P2 按 OP-6 降级关闭。
 
 ## 5. 里程碑
 

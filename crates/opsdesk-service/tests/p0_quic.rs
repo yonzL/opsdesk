@@ -12,6 +12,7 @@ use aerlyn_wire::{
     bit_depth, chroma,
     data::{InputBatch, InputEvent},
     payload::FileChunk,
+    CH_VIDEO, FrameAck, MediaHeader,
     ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ServerConfig, Signer,
     Verifier, VideoConfig,
 };
@@ -81,6 +82,7 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     (service, client)
 }
 
+
 fn p95(mut values: Vec<u128>) -> f64 {
     if values.is_empty() {
         return 0.0;
@@ -129,6 +131,17 @@ fn p0_quic_baseline() {
         match client.recv().unwrap() {
             PlaneEvent::Frame(frame) => {
                 assert!(frame.payload.len() >= 11);
+                if frame.channel == CH_VIDEO {
+                    if let Ok(header) = MediaHeader::decode(&frame.payload) {
+                        let _ = client.send_ack(&FrameAck {
+                            ack_frame_id: header.frame_id,
+                            recv_ts_us: 1_000_010,
+                            decode_done_us: 3_000,
+                            queue_depth: 0,
+                            dropped: 0,
+                        });
+                    }
+                }
                 break;
             }
             _ => continue,
@@ -170,11 +183,27 @@ fn p0_quic_baseline() {
             data: vec![0x5A; 4096],
         })
         .unwrap();
+
+
         while received < (frame_id as usize - 1) * 2 {
-            if let PlaneEvent::Frame(_) = client.recv().unwrap() {
+            if let PlaneEvent::Frame(frame) = client.recv().unwrap() {
+                if frame.channel == CH_VIDEO {
+                    if let Ok(header) = MediaHeader::decode(&frame.payload) {
+                        let _ = client.send_ack(&FrameAck {
+                            ack_frame_id: header.frame_id,
+                            recv_ts_us: 1_000_010,
+                            decode_done_us: 3_000,
+                            queue_depth: 0,
+                            dropped: 0,
+                        });
+                    }
+                }
                 received += 1;
             }
         }
+        // QUIC 的 `recv_timeout` 走 aerlyn_wire 默认实现（Unsupported），只能用阻塞 recv：
+        // 每帧 client 恰好回一条 FrameAck，在途窗口（32 帧 / 4 MiB）靠它释放。
+        let _ = host.recv();
     }
     let file_video_us = started.elapsed().as_nanos() as f64 / 1000.0;
 

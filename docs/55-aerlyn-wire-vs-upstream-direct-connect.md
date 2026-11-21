@@ -287,7 +287,7 @@ related:
 3. **R1 前的默认行为**：quinn 默认 idle timeout 下 LAN 空闲多久断开（决定 R3 紧迫度）。
 4. **自适应 block×credit 是否匹配 LAN BDP**：固定 1 MiB×credit 8 时在途 8 MiB；当前自适应按 BDP 取 block/credit，本机 200 ms/100 Mbps A/B 为 311296 B×9≈2.8 MiB，LAN BDP 约 25 KB 时仍应按实际路径重算。
 5. **zstd(3) 2.112 s→1.051 s 的收益**在真实磁盘（非内存源）上的复现。
-6. **TCP profile 的 30 fps** 是否被 app 侧强制（常量与 TcpQos 都已存在，运行时注入点仍需复核）。
+6. **TCP profile 的 30 fps** 已闭合（0.6.1 复核）：`HostSession::on_net_report`（`opsdesk-service/src/lib.rs:790-804`）在 `TcpQos::observe` 判定换档后写回 `selected.max_fps/max_kbps` 与 `fps_cap`，并下发 `VideoAdjusted`；发送节拍用 `effective_fps_cap()`（`:862`）计算周期，Good 档 30 fps 会被真正执行，而非只存在于常量。
 7. **4 会话共享编码器**的真实 CPU/内存曲线。
 8. **QUIC DATAGRAM ≤1100 B 在两个 MTU 不同路径上的丢弃率**（影响 R7 设计）。
 9. **音频真实 Opus 打包**后 p95 是否仍 ≤80 ms（现为本地链路）。

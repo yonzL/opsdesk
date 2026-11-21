@@ -1,10 +1,10 @@
 ---
 id: aerlyn-wire-v4
 type: architecture-design
-title: Aerlyn Wire 协议 0.5.0（开发线）
-status: 0.6.1                # 已发布开发线；最终冻结版本为 1.0.0
+title: Aerlyn Wire 协议 1.0.0（已冻结）
+status: 1.0.0                # 2026-11-21 冻结（tag v1.0.0）
 date: 2026-11-16
-version: 0.6.1                # 接口/功能/修补 = 0.6.1；wire proto_version = 400
+version: 1.0.0                # 接口/功能/修补 = 1.0.0；wire proto_version = 400
 supersedes: docs/41-protocol-spec-v3.md
 references:
   - docs/44-v3-vs-rustdesk-vnc-rdp.md
@@ -698,6 +698,7 @@ BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 
 - `send(bytes)` 一次必须且只能提交**一条完整消息**；
 - `recv()` 一次必须返回**一条完整消息**，不得返回半条，也不得把两条合并；
 - 底层是 QUIC/TCP 字节流时，由该 `MessageIo` 实现自行完成长度前缀、`read_exact` 和重组；调用方不得再按字节切片二次分帧；
+- `recv_control()` 只取控制面（ch0）的下一条消息；默认实现退化为 `recv()`。按平面多流实现必须覆写它，控制面读端不得从多通道汇聚队列取消息，否则会把 ch2/其它平面的帧头当 ch0 长度前缀解析（0.6.0 起的硬契约，见 `crates/aerlyn-wire/src/transport.rs` 与 `crates/opsdesk-net/src/plane_conn.rs` 的 `recv_control`）；
 - `recv()` 返回 `Ok(None)` 表示对端正常关闭；读到半条长度前缀/半条消息必须返回 `UnexpectedEof`，不得静默截断或死循环；
 - 违反上述任一条属于传输实现缺陷，不是协议可容忍的输入；`channel.rs` 的 `len + 4 != buf.len()` 是在检查该契约是否被遵守，而不是替代实现方的分帧。
 

@@ -1,7 +1,7 @@
 ---
 status: draft
 scope: aerlyn-wire
-basis: 0.5.0 代码线（工作树；tag 0.5.0 = 2a8c38f）
+basis: 1.0.0 冻结线（tag v1.0.0）
 method: 从 public API、类型不变量、编码器/解码器校验和测试反推；不以旧规格中的计划项为依据
 ---
 
@@ -46,7 +46,7 @@ method: 从 public API、类型不变量、编码器/解码器校验和测试反
 - 真实编码/解码、像素转换、压缩、SHA-256 计算；
 - 文件系统、剪贴板、音频设备、输入注入；
 - UI、会话窗口、重连循环；
-- 版本协商（0.5.0 线只有单版本；2.0.0 才设计协商）。
+- 版本协商（0.6.x 线只有单值 `version`；不做区间协商，2.0.0 才设计协商）。
 
 ## 2. 不变量
 
@@ -65,7 +65,7 @@ method: 从 public API、类型不变量、编码器/解码器校验和测试反
 
 | ID | 需求 | 代码证据 | 验收 |
 |---|---|---|---|
-| AW-REQ-001 | `aerlyn-wire` 只依赖 `MessageIo` 的 5 个动作：`recv`、`recv_timeout`、`send`、`flush`、`close`；不依赖 socket/async 运行时。 | `src/transport.rs`；`tools/check_layering.sh` | `LAYERING_OK`；`MessageIo` 可在 `MemoryConnection`/`ChoppyConnection` 上实现 |
+| AW-REQ-001 | `aerlyn-wire` 只依赖 `MessageIo` 的 6 个动作：`recv`、`recv_control`（默认退化 `recv`，多流实现只取 ch0）、`recv_timeout`、`send`、`flush`、`close`；不依赖 socket/async 运行时。 | `src/transport.rs`；`tools/check_layering.sh` | `LAYERING_OK`；`MessageIo` 可在 `MemoryConnection`/`ChoppyConnection` 上实现 |
 | AW-REQ-002 | `recv_timeout` 超时返回 `WouldBlock`，正常关闭返回 `Ok(None)`；默认实现可返回 `Unsupported`。 | `src/transport.rs` | `memory::tests`、`channel` timeout 测试 |
 | AW-REQ-003 | ch0 使用 `[u32 len][JSON]`；长度必须等于实际缓冲减 4，空消息/超限/尾随都拒绝。 | `src/channel.rs::read_control_bytes_limit` | control 长度越界测试 |
 | AW-REQ-004 | 非 ch0 帧头固定 9 B：`u8 channel`、`u16 type`、`u16 flags`、`u32 len`，后接 payload；单帧 ≤16 MiB。 | `src/channel.rs::encode_frame`/`parse_frame` | `channel` 单测；分帧 property 测试 |
@@ -76,7 +76,7 @@ method: 从 public API、类型不变量、编码器/解码器校验和测试反
 
 | ID | 需求 | 代码证据 | 验收 |
 |---|---|---|---|
-| AW-REQ-010 | 0.5.0 使用单值 `version`，双方必须相等；不做版本区间协商。 | `ClientConfig.version`、`ServerConfig.version`、`handshake` | 版本不等返回 `VersionMismatch` |
+| AW-REQ-010 | 0.6.x 使用单值 `version`，双方必须相等；不做版本区间协商。 | `ClientConfig.version`、`ServerConfig.version`、`handshake` | 版本不等返回 `VersionMismatch` |
 | AW-REQ-011 | 握手为 Hello →（Challenge+Welcome）→ Auth；Challenge/Welcome 可同航班发出，Auth 通过后才接受业务消息。 | `src/handshake.rs:229-317` | 握手/签名失败测试 |
 | AW-REQ-012 | `nonce` 与 `host_fp` 必须各 32 B；`caps_required` 必须是 host `caps` 的子集。 | `require_32`、`server_handshake` | 32 B/required 缺失测试 |
 | AW-REQ-013 | 签名转录固定为 `nonce(32) ‖ u16be alpn_major ‖ u16be version ‖ host_fp(32) ‖ u64be caps ‖ u64be caps_required ‖ sha256(caps_ext) ‖ public_key`。 | `src/handshake.rs::transcript` | `transcript_covers_alpn_caps_required_and_ext_hash` |

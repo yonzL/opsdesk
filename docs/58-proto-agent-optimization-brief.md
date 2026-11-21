@@ -1,6 +1,6 @@
 # aerlyn-wire 待办任务单（交给执行 agent）
 
-> 更新时间：**2026-11-19 21:15（v7）** ｜ 对象：`crates/aerlyn-wire` ｜ 版本：0.5.0 开发线（未冻结）
+> 更新时间：**2026-11-19 21:15（v7）** ｜ 对象：`crates/aerlyn-wire` ｜ 版本：1.0.0 已冻结（tag `v1.0.0`）；本文是 2026-11-19 v7 历史快照
 >
 > **v7 变更**：OP-7（超时/最后 channel）与 OP-16（冻结口径冲突）已关闭；协议库不再有未关闭的 P0/P1 代码缺口。
 > 现行事项只剩 **2 条**：OP-14（应用/服务接线，非协议库缺陷）、OP-15（文档命名治理）。
@@ -48,7 +48,7 @@ cargo test --workspace --offline --exclude opsdesk-ui   # UI 需 --features ui�
 | **OP-14** | 应用层 | 9 类关键 control 消息库能接住，但 service/client/app 没有发送点 | 16–24 h | UI 两栏传输窗、多屏下拉、截图、SAS、剪贴板、音频 |
 | OP-15 | P2 | `docs/` 下两个 58 号文件并存 | 0.2 h | 文档检索 |
 
-OP-7 已由 `Connection::recv_timeout`/`last_channel` 关闭；OP-16 已由 docs/57/58/59 统一“1.0.0 未冻结（用户未批准）”关闭。
+OP-7 已由 `Connection::recv_timeout`/`last_channel` 关闭；OP-16 已由 docs/57/58/59 与 README 统一口径关闭——**1.0.0 已于 2026-11-21 冻结（用户批准，tag `v1.0.0`）**。
 
 **执行顺序**
 
@@ -134,7 +134,7 @@ done; echo
 
 ### OP-16（已关闭）"能不能冻"两份文档口径相反
 
-**关闭结论**：docs/57/58/59 与 README 已统一为 **1.0.0 未冻结（用户未批准）**；docs/58 当前 **53 符合 / 6 部分 / 4 漂移 / 0 缺失（53/65 = 81.5%）**，并明确 53/65 不是冻结批准。`tools/p0_audit.sh` 输出 `freeze=blocked-user-approval`。
+**关闭结论**：docs/57/58/59 与 README 已统一为 **1.0.0 已冻结（2026-11-21 用户批准，tag `v1.0.0`）**；docs/58 在 0.6.x 曾为 **53 符合 / 6 部分 / 4 漂移 / 0 缺失（53/65 = 81.5%）**，1.0.0 冻结后 `tools/p0_audit.sh` 输出 `freeze=frozen-1.0.0`。
 
 **证据**：`docs/57` 结论行、`docs/59` 结论行、`README` 0x 行一致；审计脚本通过。
 

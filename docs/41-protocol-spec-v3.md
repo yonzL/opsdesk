@@ -15,6 +15,8 @@ tags: [protocol, quic, datagram, remote-desktop, h264]
 
 # aerlyn 协议 V3
 
+> **历史文档（V3）**：现行协议规格为 1.0.0（2026-11-21 冻结），见 [`docs/45-protocol-spec-v4.md`](45-protocol-spec-v4.md)。本文 §4.1 的 QUIC 参数（idle 30 s、BBR 默认、`receive_window=VarInt::MAX`）与 §4.2 的 ALPN `aerlyn/3-tcp` 已被 docs/45 的 R1 参数（idle 90 s、keep-alive 15 s、Cubic 默认、`aerlyn/4-tcp`）取代，仅作 V3 历史参考。
+
 > **一句话**：控制面继续用可读 JSON，**媒体 / 输入 / 文件面全部二进制**；可靠流负责"必须到"，
 > QUIC DATAGRAM 负责"晚了没用"；每一帧都有 `frame_id / pts / ack`，每个 SLO 都有字段支撑。
 > V3 不是 v2 的补丁，是**实时桌面协议**；v2 的线只作为过渡期双栈保留。

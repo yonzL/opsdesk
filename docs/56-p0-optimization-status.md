@@ -97,6 +97,6 @@ cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core -p opsdesk-c
 
 ## 7. 下一步
 
-1. P0-0 v1 已闭环（`tools/p0.sh`）；P0-5 复核见 `docs/57-p0-freeze-audit.md`，结论为“1.0.0 未冻结（用户未批准）”：P0/P1 已按协议库层面关闭（D1–D23 全部关闭；D21 为异步泵默认路径），P2 按 OP-6 降级关闭。
+1. P0-0 v1 已闭环（`tools/p0.sh`）；P0-5 复核见 `docs/57-p0-freeze-audit.md`，结论为“1.0.0 已冻结（2026-11-21 用户批准，tag v1.0.0）”：P0/P1 已按协议库层面关闭（D1–D23 全部关闭；D21 为异步泵默认路径），P2 按 OP-6 降级关闭。
 2. 主场景 LAN-only 判据已闭环；WAN 16 MiB 3.30 Mbps、R4 ready 738/1891 ms 作为“协议可在 WAN 直连运行”的参考数据，不参与冻结判定。
 3. 剩余：`docs/59` 的 P0/P1 已关闭；保持全量回归与 `bash tools/p0_audit.sh` 绿，等待用户明确批准 1.0.0；0.5.0 tag 不动。

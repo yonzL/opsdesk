@@ -13,6 +13,7 @@ use aerlyn_wire::{
     data::{InputBatch, InputEvent},
     pair,
     payload::FileChunk,
+    CH_VIDEO, FrameAck, MediaHeader,
     ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ServerConfig, Signer,
     Verifier, VideoConfig,
 };
@@ -82,6 +83,7 @@ fn configs() -> (ServiceConfig, ClientConfig) {
     (service, client)
 }
 
+
 fn p95(mut values: Vec<u128>) -> u128 {
     if values.is_empty() {
         return 0;
@@ -111,6 +113,17 @@ fn p0_memory_baseline() {
         match client.recv().unwrap() {
             PlaneEvent::Frame(frame) => {
                 assert!(frame.payload.len() >= 11);
+                if frame.channel == CH_VIDEO {
+                    if let Ok(header) = MediaHeader::decode(&frame.payload) {
+                        let _ = client.send_ack(&FrameAck {
+                            ack_frame_id: header.frame_id,
+                            recv_ts_us: 1_000_010,
+                            decode_done_us: 3_000,
+                            queue_depth: 0,
+                            dropped: 0,
+                        });
+                    }
+                }
                 break;
             }
             _ => continue,
@@ -152,8 +165,29 @@ fn p0_memory_baseline() {
             data: vec![0x5A; 4096],
         })
         .unwrap();
+
+        // 排空 client 回来的 FrameAck：在途窗口（32 帧 / 4 MiB）只在 host 的
+        // `post_recv`（lib.rs:1505-1539）里释放，host 不读就永远是满的，
+        // `send_video_rects` 会静默丢帧（lib.rs:876-881）。
+        loop {
+            match host.recv_timeout(std::time::Duration::from_millis(0)) {
+                Ok(_) => continue,
+                Err(_) => break,
+            }
+        }
         while received < (frame_id as usize - 1) * 2 {
-            if let PlaneEvent::Frame(_) = client.recv().unwrap() {
+            if let PlaneEvent::Frame(frame) = client.recv().unwrap() {
+                if frame.channel == CH_VIDEO {
+                    if let Ok(header) = MediaHeader::decode(&frame.payload) {
+                        let _ = client.send_ack(&FrameAck {
+                            ack_frame_id: header.frame_id,
+                            recv_ts_us: 1_000_010,
+                            decode_done_us: 3_000,
+                            queue_depth: 0,
+                            dropped: 0,
+                        });
+                    }
+                }
                 received += 1;
             }
         }
