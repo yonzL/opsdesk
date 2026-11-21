@@ -7,7 +7,7 @@ date: 2026-11-16
 version: 1.0.0                # 接口/功能/修补 = 1.0.0；wire proto_version = 400
 supersedes: docs/41-protocol-spec-v3.md
 references:
-  - docs/44-v3-vs-rustdesk-vnc-rdp.md
+  - docs/44-v3-vs-upstream-b-vnc-rdp.md
   - docs/43-rtc-webrtc-assessment.md
   - docs/40-protocol-review-v2.md
 tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
@@ -16,7 +16,7 @@ tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
 # Aerlyn Wire 协议 0.5.0（开发线）
 
 > **V4 = V3 的直连 QUIC 基线 + 五编码矩阵。**
-> **目标：在直连场景胜出或持平 Airhand（0 负为底线，允许平局）。** 传输/通道/握手/会话/文件/剪贴板/音频/安全/错误/背压**沿用 V3**（`docs/41`），
+> **目标：在直连场景胜出或持平上游 A（0 负为底线，允许平局）。** 传输/通道/握手/会话/文件/剪贴板/音频/安全/错误/背压**沿用 V3**（`docs/41`），
 > 本文件定义编码协商、码流封装、编解码切换、质量档，以及为不落后补齐的音频同步/多观看者/验收判据。
 >
 > **分层契约见 [`docs/63-aerlyn-wire-layering.md`](63-aerlyn-wire-layering.md)**：本文件的“wire 保证”由 `aerlyn-wire` 实现；“reference host 要求”由 `opsdesk-service`/`opsdesk-client-core` 实现。`aerlyn-wire` 一个 crate 不等于完整协议。
@@ -76,7 +76,7 @@ P0-5 冻结审计见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)：**�
 冻结为 **1.0.0** 的条件（全部满足才冻结）：
 
 1. `aerlyn-wire`、`opsdesk-service`、`opsdesk-client-core` 的全平面实现完成，单元/集成/回环测试全绿；
-2. T1–T22 有可复现证据，且直连场景对 Airhand 为 **0 负、胜或平**；
+2. T1–T22 有可复现证据，且直连场景对上游 A 为 **0 负、胜或平**；
 3. P0 的 R1（TransportConfig）、R3（心跳）、R4（2 RTT 握手结构/单版本）、R2（默认多流）完成并有基准/回归证据；T1–T22 全绿本身不等于冻结；WAN 延迟、吞吐、跨 NAT 时长只作参考，不作门槛；
 4. `docs/45` 与代码的一致性审计无未解释漂移（消息、错误码、字段、默认值、方向）；
 5. 用户明确批准冻结。
@@ -96,15 +96,15 @@ P0-5 冻结审计见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)：**�
 | **FULL** | 5 种编解码 + RAW | — |
 
 - RAW 是兜底，BASE 也必须实现（实现成本低，避免"无编码器即黑屏"）。
-- `MEDIA` 是本项目目标档；`FULL` 是覆盖 Airhand 编码面的扩展档，不等于实战已胜出。
+- `MEDIA` 是本项目目标档；`FULL` 是覆盖上游 A 编码面的扩展档，不等于实战已胜出。
 - 声明某档却缺任一必需项 → `UnsupportedCapability`。
 
-### 0.2 竞争目标：直连场景胜出或持平 Airhand
+### 0.2 竞争目标：直连场景胜出或持平上游 A
 
 **战场**：直连 QUIC、原生客户端、五编码、协议/可测性、输入/光标/音频/文件/剪贴板、多观看者。
 **不比**：relay、NAT 穿透、浏览器控制台、成熟度——这些是非直连或实现维度；按"不考虑非直连"的要求，V4 不把它们列入胜负。
 
-| 维度 | Airhand（直连） | V4 | 判定 |
+| 维度 | 上游 A（直连） | V4 | 判定 |
 |---|---|---|---|
 | codec 数量 | H.264/H.265/AV1（`session.rs:382-386`） | 5 种 + RAW 兜底 | **V4** |
 | codec 参数 | `QualitySettings.codec` + 支持列表（`session.rs:550`） | `CodecCap`（profile/level/chroma/bit depth/hw/temporal）+ 有序 `codec_pref` | **V4** |
@@ -122,13 +122,13 @@ P0-5 冻结审计见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)：**�
 | 安全（直连） | TLS 1.3 + 应用层身份 | TLS 1.3 + 签名含 host_fp | 平 |
 | 可观测性 | ack/统计 | `FrameAck/NetReport/HostStats` + SLO | **V4** |
 | 零依赖兜底 | 无 | RAW（id 5） | **V4** |
-| 成熟度 | 0.2.3 已发布 | draft，无实现 | Airhand（不计入协议胜负） |
+| 成熟度 | 0.2.3 已发布 | draft，无实现 | 上游 A（不计入协议胜负） |
 
-**结论**：直连协议维度，V4 设计上 **8 胜 0 负 8 平**（音频/每 viewer 按平局计，§5.1/§5.2 已补设计）；这些都是**设计判据**，未实现、未实测。目标不是每个维度都胜，而是 **0 负、胜或平**；Airhand 的成熟度不在协议胜负内，V4 在 T18–T22 + T1–T15 全绿之前不具备宣称达标的证据。
+**结论**：直连协议维度，V4 设计上 **8 胜 0 负 8 平**（音频/每 viewer 按平局计，§5.1/§5.2 已补设计）；这些都是**设计判据**，未实现、未实测。目标不是每个维度都胜，而是 **0 负、胜或平**；上游 A 的成熟度不在协议胜负内，V4 在 T18–T22 + T1–T15 全绿之前不具备宣称达标的证据。
 
 ### 0.3 达标（胜或平）的最后 3 步（2 个设计已补 + 1 个验收）
 
-1. **音频 jitter buffer + A/V sync**（§5.1）：设计已补，待实现；目标是对齐 Airhand，按平局验收。
+1. **音频 jitter buffer + A/V sync**（§5.1）：设计已补，待实现；目标是对齐上游 A，按平局验收。
 2. **每 viewer 独立账本**（§5.2）：`ViewerLedger`/`ViewerSet` 已实现并完成 4 viewer 公平调度模拟；目标是慢 viewer 不拖前台，按平局验收；真实 4 条 QUIC 会话与共享编码器待接线。
 3. **可测的达标判据**（§6.1）：T18–T22 全绿 + T1–T15 全绿，代表五个战场和基础协议都不落后；允许平局，不要求每维度都胜。
 
@@ -147,7 +147,7 @@ P0-5 冻结审计见 [`docs/57-p0-freeze-audit.md`](57-p0-freeze-audit.md)：**�
 
 > **id 5 RAW 不是第 6 种性能编码**：它不做帧间预测、不做码率控制，只在"5 种都不可用"或显式排障时启用；平时不应被选为默认。
 
-- **编码 id 是本协议私有命名空间**，不复用 RustDesk/Airhand 的编号。
+- **编码 id 是本协议私有命名空间**，不复用上游 B/上游 A 的编号。
 - 所有编码：**无 B 帧、低延迟模式、长 GOP**；关键帧只由 IDR/KEY 触发，不做场景切换自动插帧（除显式请求）。
 - `hdr_len`/`layer`/`frame_id`/`pts` 沿用 V3 帧头（§11.2）；`codec` 必须与本表一致。
 
@@ -185,7 +185,7 @@ VideoConfig{req_id, display, codec_pref [u8], max_fps u16, max_kbps u32,
 | 规则 | 条款 |
 |---|---|
 | 客户端顺序优先 | `codec_pref` 非空 → host **按该顺序**取第一个"双方都支持且满足约束"的 codec（VNC `SetEncodings` 的有序偏好） |
-| 空列表 | `codec_pref=[]` → host 用自己的默认排序：`AV1 > H265 > VP9 > H264 > VP8`（Airhand 的效率排序） |
+| 空列表 | `codec_pref=[]` → host 用自己的默认排序：`AV1 > H265 > VP9 > H264 > VP8`（上游 A 的效率排序） |
 | 约束过滤 | 分辨率/fps/码率/chroma/bit depth 任一不满足 → 跳到下一个 |
 | 硬件优先 | 同一 codec 下优先硬编；不可用则软编；`priority=1`（延迟）可要求 H.264 优先 |
 | 初始化失败 | 编码器 init 失败 → 自动下一个，发 `VideoAdjusted{reason=ENCODER_INIT, codec}`，不中断会话 |
@@ -285,7 +285,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 - **LOSSLESS 仍受 `max_kbps` 约束**：无损码率超限时先降 fps（15→10→5），再回 `TEXT` 档，不静默超带宽。
 - **RAW 兜底**：5 种性能编码全部不可用（无共同 codec / 编码器 init 失败 / 解码连续失败）时，若双方都置 `RAW`，host 切到 `RAW`：每帧独立 KEY、只发脏矩形、≤5 fps、≤1080p；HUD 显示 `RAW 兜底`。RAW 不参与正常质量档排序，也不作为默认选择。
 
-### 5.1 音频 jitter 与 A/V sync（补 Airhand 领先项）
+### 5.1 音频 jitter 与 A/V sync（补上游 A 领先项）
 
 - Opus 10 ms 包，走 QUIC DATAGRAM；每包带前 2 包副本（RED），丢 1–2 包由下一包补齐。
 - 接收端 jitter buffer：目标 50 ms，按到达抖动在 20–200 ms 自适应；队列 >200 ms 丢音频，不阻塞视频。
@@ -294,7 +294,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 - 音频 SLO：`SLO-AUDIO-1` 端到端 p95 ≤150 ms（LAN）；`SLO-AUDIO-2` 音画漂移 ≤20 ms（同步开启时）。
 - 音频不可用时（无 Opus/设备）会话继续，只关音频平面。
 
-### 5.2 每 viewer 独立账本（补 Airhand 领先项）
+### 5.2 每 viewer 独立账本（补上游 A 领先项）
 
 - 每个 viewer 独立维护：在途字节、`FrameAck` 基线、`max_fps` 上限、暂停/后台状态；实现见 `opsdesk-service::viewers::ViewerLedger`。
 - 共享编码器，但**慢 viewer 只跳过自己的帧**并在下一个 KEY 恢复；不得让一个慢 viewer 把前台 viewer 拖到 5 fps；`ViewerSet::tick` 独立选择接收者。
@@ -304,7 +304,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 - 当前实现覆盖 4 viewer 账本/公平调度模拟；`ViewerSet::switch_active` 可把 foreground 从 1 切到 2/3/4，旧 active 立即降为后台 10 fps 上限，新的 `plan()` 跟随新 active codec（T14，调度器模拟）。
 - R9 基准：`broadcast_host_four_viewers_share_one_encoder` 用 120 帧 1920×1080 合成帧过真实 H.264 编码器（81.6 fps、CPU 125.3%、1,245,234 B），再向 4 个 `HostSession` 分发；1 active 102/120、3 后台各 24/120、`encode_calls=120`。真实采集与 4 条真实 QUIC 会话仍未接。
 
-> 这两节是"胜出或持平 Airhand"的前置：Airhand 已有 jitter/A-V sync 与每 viewer 账本（`architecture.md:64`、`:139-160`）。
+> 这两节是"胜出或持平上游 A"的前置：上游 A 已有 jitter/A-V sync 与每 viewer 账本（`architecture.md:64`、`:139-160`）。
 
 ---
 
@@ -323,7 +323,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 - T13 已实现：`HostSession::apply_video_config` 运行时按 `max_fps` 用 pts 隔帧；`max_fps=0` 只保持流、停止发帧；恢复发 `VideoReady` 并强制下一帧 KEY。测试 `max_fps_pauses_and_resumes_with_keyframe` 覆盖 60→30→0→60、暂停无帧、恢复非 KEY 拒绝与 KEY 首帧。T15 已实现 `HostSession::notify_focus`：失焦降为 10 fps、恢复回协商上限，并发 `VideoAdjusted{actual_fps}`；测试 `focus_loss_updates_actual_fps_and_throttles_video` 验证 200 ms 内通知与失焦 3 帧只发 1 帧。每种 codec 的 T1 实时基线、切换 T16、解码失败 T17 仍按矩阵逐项验证。
 - 目标值是**合同**，需真机实测；没有实测前不得对外承诺码率数字。
 
-### 6.1 对 Airhand 直连的达标判据（胜或平）
+### 6.1 对上游 A 直连的达标判据（胜或平）
 
 | # | 判据 | 通过条件 |
 |---|---|---|
@@ -945,7 +945,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | D-V4-13 | **RAW（id 5）作为零依赖兜底**，5 种都不可用时启用；≤1080p/≤5fps/仅脏矩形 | 〔定〕 |
 | D-V4-14 | 音频 jitter 20–200 ms 自适应 + RED + 可选 A/V sync（≤300 ms 视频延迟） | 〔定〕 |
 | D-V4-15 | 每 viewer 独立账本；慢 viewer 只跳过自己，不拖前台 | 〔定〕 |
-| D-V4-16 | 直连目标为“胜出或持平 Airhand”：0 负为底线，允许平局；T18–T22 + T1–T15 全绿 = 达标 | 〔定〕 |
+| D-V4-16 | 直连目标为“胜出或持平上游 A”：0 负为底线，允许平局；T18–T22 + T1–T15 全绿 = 达标 | 〔定〕 |
 | D-V4-17 | 不比较 relay/NAT/浏览器/成熟度（非直连或非协议维度） | 〔定〕 |
 | D-V4-18 | 目标由“全胜”改为“胜出或持平”（2026-11-17 用户指令）；音频/多 viewer 按平局计，设计比分 8 胜 0 负 8 平 | 〔定〕 |
 | D-V4-19 | 0.5.0 是开发线；1.0.0 才冻结，冻结前不做版本协商。冻结条件：全平面库完成 + T1–T22 达标 + P0 的 R1/R3/R4/R2 结构/回归完成 + 审计无漂移 + 用户批准；WAN 延迟/吞吐仅参考；冻结后只增不改 | 〔定〕 |
@@ -975,7 +975,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 
 ## 附录 B：与参考实现的映射
 
-| V4 | RustDesk | Airhand | FreeRDP/RDP | VNC |
+| V4 | 上游 B | 上游 A | 上游 C/RDP | VNC |
 |---|---|---|---|---|
 | H.264 | `h264s`（`message.proto:30`） | `Codec::H264=0`（`session.rs:382`） | AVC444/AVC420 | — |
 | H.265 | `h265s`（`:31`） | `Codec::H265=1`（`:384`） | HEVC（RDPGFX 新版） | — |
@@ -989,8 +989,8 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 
 | 来源 | 采纳 |
 |---|---|
-| RustDesk | 五编码 oneof、`SupportedEncoding/Decoding`、`custom_fps` 上限、多帧封装（V4 用 `layer` 预留） |
-| Airhand | AV1>HEVC>H264 的效率排序、硬件优先、低延迟无 B 帧、长 GOP、`QualitySettings.fps` |
+| 上游 B | 五编码 oneof、`SupportedEncoding/Decoding`、`custom_fps` 上限、多帧封装（V4 用 `layer` 预留） |
+| 上游 A | AV1>HEVC>H264 的效率排序、硬件优先、低延迟无 B 帧、长 GOP、`QualitySettings.fps` |
 | RDP | AVC444 的 4:4:4、RDPGFX caps、ack/QoE、auto-reconnect |
 | VNC | 有序编码偏好、质量/压缩级、cursor 伪编码、无损回退 |
 | V3 | 直连 QUIC/TLS1.3、帧头/ack/ABR、多平面、文件块级续传、resume |
