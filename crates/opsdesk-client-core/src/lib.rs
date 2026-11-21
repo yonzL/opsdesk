@@ -19,14 +19,15 @@ use aerlyn_wire::{
     payload::{AudioFrame, ClipData, FileChunk, FileChunkZstdPayload, PayloadError},
     plane::type_id,
     plane_message::PlaneMessage,
-    ClientConfig as HandshakeClientConfig, CodecConfig, Connection, ControlMessage,
-    DecodedPlaneEvent, FileEnd, FileResumeHint, FragmentError, FrameAck, HandshakeError,
-    MachineError, MediaError, MediaHeader, NetReport, PlaneEvent, PlaneIo, Pong, ReassembledFrame,
-    RequestKeyframe, Role, Session, SessionMachine, Side, Signer, SliceNack, SliceRecovery,
-    StreamEnd, StreamHello, VideoConfig, VideoDatagram, VideoDatagramError, VideoDatagramFrame,
-    VideoDatagramReassembler, VideoReady, VideoReassembler, CH_AUDIO, CH_CLIPBOARD, CH_CURSOR,
-    CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
+    ClientConfig as HandshakeClientConfig, CodecConfig, ControlMessage, FileEnd, FileResumeHint,
+    FragmentError, FrameAck, HandshakeError, MachineError, MediaError, MediaHeader, NetReport,
+    Pong, ReassembledFrame, RequestKeyframe, Role, Session, SessionMachine, Side, Signer,
+    SliceNack, SliceRecovery, StreamEnd, StreamHello, VideoConfig, VideoDatagram,
+    VideoDatagramError, VideoDatagramFrame, VideoDatagramReassembler, VideoReady, VideoReassembler,
+    CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
+
+use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
 
 pub struct ClientConfig {
     pub handshake: HandshakeClientConfig,
@@ -98,7 +99,7 @@ impl From<VideoDatagramError> for ClientError {
     }
 }
 
-pub fn connect<C: Connection>(
+pub fn connect<C: Transport>(
     mut conn: C,
     cfg: &ClientConfig,
     signer: &dyn Signer,
@@ -174,7 +175,7 @@ pub struct ClientResumeState {
 }
 
 /// 常驻 client 会话：协商只做一次，之后 control 与六个数据平面共用一条连接。
-pub struct ClientSession<C: Connection> {
+pub struct ClientSession<C: Transport> {
     pub session: Session,
     pub ready: VideoReady,
     pub codec_config: CodecConfig,
@@ -183,7 +184,7 @@ pub struct ClientSession<C: Connection> {
     pub recovery: SliceRecovery,
 }
 
-impl<C: Connection> ClientSession<C> {
+impl<C: Transport> ClientSession<C> {
     pub fn connect(
         mut conn: C,
         cfg: &ClientConfig,
@@ -352,6 +353,18 @@ impl<C: Connection> ClientSession<C> {
         payload: &[u8],
     ) -> Result<(), ClientError> {
         self.io.send_frame(channel, type_id, flags, payload)?;
+        Ok(())
+    }
+
+    /// 排空异步写队列（文件/音频/剪贴板与视频泵）。
+    pub fn flush(&mut self) -> Result<(), ClientError> {
+        self.io.flush()?;
+        Ok(())
+    }
+
+    /// 优雅关闭：排空写队列并结束所有发送流。
+    pub fn close(&mut self) -> Result<(), ClientError> {
+        self.io.close()?;
         Ok(())
     }
 
@@ -700,6 +713,38 @@ impl<C: Connection> ClientSession<C> {
         };
         let datagram = VideoDatagram::decode(&bytes)?;
         Ok(reassembler.push(datagram)?)
+    }
+
+    /// 接收视频 DATAGRAM，并自动用扩展 `SliceNack` 报告 >64 片大帧的缺片。
+    ///
+    /// 20 ms 仍未补齐时发送一次 `RequestKeyframe`；无 datagram 时只轮询恢复状态。
+    pub fn recv_video_datagram_with_recovery(
+        &mut self,
+        reassembler: &mut VideoDatagramReassembler,
+        recovery: &mut SliceRecovery,
+        now_ms: u64,
+    ) -> Result<Option<VideoDatagramFrame>, ClientError> {
+        let Some(bytes) = self.io.recv_datagram()? else {
+            if let Some(request) = recovery.poll(now_ms) {
+                self.request_keyframe(&request)?;
+            }
+            return Ok(None);
+        };
+        let datagram = VideoDatagram::decode(&bytes)?;
+        let frame_id = datagram.header.frame_id;
+        let complete = reassembler.push(datagram)?;
+        if complete.is_some() {
+            recovery.complete(frame_id);
+            return Ok(complete);
+        }
+        let missing = reassembler.missing_words(frame_id);
+        if let Some(nack) = recovery.observe_words(frame_id, &missing, now_ms) {
+            self.send_slice_nack(&nack)?;
+        }
+        if let Some(request) = recovery.poll(now_ms) {
+            self.request_keyframe(&request)?;
+        }
+        Ok(None)
     }
 
     pub fn recv_decoded(&mut self) -> Result<DecodedPlaneEvent, ClientError> {

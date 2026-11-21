@@ -40,23 +40,27 @@ use std::collections::{BTreeMap, BTreeSet, VecDeque};
 use std::io;
 use std::sync::Arc;
 
+use opsdesk_net::tcp_conn::TcpQos;
+
+use aerlyn_wire::timeouts::unix_ms;
 use aerlyn_wire::{
     bit_depth, channel, chroma,
     data::{ClipAck, CursorPos, FileAck, InputBatch},
-    fragment_video, fragment_video_datagram,
+    fragment_video, fragment_video_datagram, fragment_video_fec_datagram,
     payload::{AudioFrame, ClipData, CursorShape, FileChunk, FileChunkZstdPayload, PayloadError},
     plane::{type_id, AudioFmt, CursorReset},
     plane_message::PlaneMessage,
     select_codec, server_handshake, server_resume_with_request, server_resume_with_validator,
-    AdjustReason, Bye, ClockBaseline, Codec, CodecCap, CodecConfig, Connection, ControlMessage,
-    DecodeError, DecodedPlaneEvent, ErrorCode, ErrorReply, FileEnd, FileResumeHint, FragmentError,
-    FrameAck, HandshakeError, HostStats, InputStatus, MachineError, MediaError, MediaHeader,
-    NetReport, PlaneEvent, PlaneIo, QualityMode, Rect, ResumeSnapshot, ResumeTicket, Role,
-    SelectError, SelectedCodec, ServerConfig, Session, SessionMachine, Side, SliceNack, StreamEnd,
-    StreamHello, TicketStore, Verifier, VideoAdjusted, VideoConfig, VideoConstraints,
-    VideoDatagramError, VideoReady, CH_AUDIO, CH_CLIPBOARD, CH_CURSOR, CH_FEEDBACK, CH_FILE,
-    CH_INPUT, CH_VIDEO,
+    AdjustReason, Bye, ClockBaseline, Codec, CodecCap, CodecConfig, ControlMessage, DecodeError,
+    ErrorCode, ErrorReply, FileEnd, FileResumeHint, FragmentError, FrameAck, HandshakeError,
+    HostStats, InputStatus, MachineError, MediaError, MediaHeader, NetReport, QualityMode, Rect,
+    ResumeSnapshot, ResumeTicket, Role, SelectError, SelectedCodec, ServerConfig, Session,
+    SessionMachine, Side, SliceNack, StreamEnd, StreamHello, TicketStore, Verifier, VideoAdjusted,
+    VideoConfig, VideoConstraints, VideoDatagramError, VideoReady, CH_AUDIO, CH_CLIPBOARD,
+    CH_CURSOR, CH_FEEDBACK, CH_FILE, CH_INPUT, CH_VIDEO,
 };
+
+use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
 
 #[derive(Clone)]
 pub struct ServiceConfig {
@@ -240,7 +244,7 @@ fn codec_config_for(cfg: &ServiceConfig, selected: SelectedCodec, display: u8) -
         })
 }
 
-pub fn serve<C: Connection>(
+pub fn serve<C: Transport>(
     mut conn: C,
     cfg: &ServiceConfig,
     verifier: &dyn aerlyn_wire::Verifier,
@@ -326,7 +330,7 @@ pub fn serve<C: Connection>(
 /// 与 [`serve`] 的一次性演示不同，`HostSession` 不替调用方发帧、不等待 ack；
 /// 调用方通过 [`HostSession::recv`] 处理 control/文件/剪贴板/音频/光标帧，
 /// 通过 `send_*` 主动发送。
-pub struct HostSession<C: Connection> {
+pub struct HostSession<C: Transport> {
     pub session: Session,
     pub selected: SelectedCodec,
     pub io: PlaneIo<C>,
@@ -357,9 +361,11 @@ pub struct HostSession<C: Connection> {
     pub input_clock: ClockBaseline,
     /// 本会话走显式 TCP 降级 profile；音频关闭，fps/码率受硬上限约束。
     pub tcp: bool,
+    /// TCP 三档 QoS 控制器；非 TCP 会话为 `None`。
+    pub tcp_qos: Option<TcpQos>,
 }
 
-impl<C: Connection> HostSession<C> {
+impl<C: Transport> HostSession<C> {
     /// 完成握手与 `VideoConfig` 协商；遇到 `Bye` 或非协商消息前一直等待。
     pub fn accept(
         mut conn: C,
@@ -377,8 +383,8 @@ impl<C: Connection> HostSession<C> {
                     let mut selected = negotiate(cfg, &session, &video)?;
                     if tcp {
                         selected.max_fps =
-                            selected.max_fps.min(aerlyn_wire::TCP_MAX_VIDEO_FPS).max(1);
-                        selected.max_kbps = selected.max_kbps.min(aerlyn_wire::TCP_MAX_VIDEO_KBPS);
+                            selected.max_fps.min(opsdesk_net::TCP_MAX_VIDEO_FPS).max(1);
+                        selected.max_kbps = selected.max_kbps.min(opsdesk_net::TCP_MAX_VIDEO_KBPS);
                     }
                     let fps_cap = selected.max_fps.max(1);
                     let paused = video.max_fps == 0;
@@ -404,6 +410,7 @@ impl<C: Connection> HostSession<C> {
                         last_refine_pass: None,
                         actual_fps: if paused { 0 } else { selected.max_fps },
                         tcp,
+                        tcp_qos: tcp.then(|| TcpQos::new(unix_ms())),
                     });
                 }
                 PlaneEvent::Control(ControlMessage::Bye(bye)) => {
@@ -476,6 +483,7 @@ impl<C: Connection> HostSession<C> {
                 selected.max_fps
             },
             tcp,
+            tcp_qos: tcp.then(|| TcpQos::new(unix_ms())),
         })
     }
 
@@ -529,6 +537,7 @@ impl<C: Connection> HostSession<C> {
                 selected.max_fps
             },
             tcp,
+            tcp_qos: tcp.then(|| TcpQos::new(unix_ms())),
         })
     }
 
@@ -587,6 +596,7 @@ impl<C: Connection> HostSession<C> {
                         selected.max_fps
                     },
                     tcp,
+                    tcp_qos: tcp.then(|| TcpQos::new(unix_ms())),
                 })
             }
             Err(HandshakeError::ResumeRejected(_)) => Self::accept(conn, cfg, verifier),
@@ -763,6 +773,37 @@ impl<C: Connection> HostSession<C> {
     /// 处理 `NetReport.queue_ms`：更新 ABR，必要时要求下一帧 KEY，并向客户端
     /// 发 `VideoAdjusted{reason=CONGESTION}`。返回新的目标码率。
     pub fn on_net_report(&mut self, report: &NetReport) -> Result<Option<u32>, ServiceError> {
+        if report.queue_ms > 0 {
+            let q = u64::from(report.queue_ms);
+            let backlog = [
+                q * 16,
+                q * 64,
+                q * 512,
+                q * 32,
+                q * 64,
+                q * 128,
+                q * 8,
+                q * 32,
+            ];
+            self.io.adapt_priorities(backlog)?;
+        }
+        if let Some(qos) = &mut self.tcp_qos {
+            let changed = qos.observe(report.rtt_us / 1000, report.loss_ppm / 1000, unix_ms());
+            if changed {
+                let (fps, kbps) = qos.clamp(self.selected.max_fps, self.selected.max_kbps);
+                self.selected.max_fps = fps;
+                self.selected.max_kbps = kbps;
+                self.fps_cap = fps.max(1);
+                self.send_control(&ControlMessage::VideoAdjusted(VideoAdjusted {
+                    display: 0,
+                    max_fps: fps,
+                    actual_fps: self.actual_fps,
+                    reason: AdjustReason::Congestion,
+                    retry_after_ms: 0,
+                }))?;
+                return Ok(Some(kbps));
+            }
+        }
         let Some(abr) = &mut self.abr else {
             return Ok(None);
         };
@@ -883,6 +924,31 @@ impl<C: Connection> HostSession<C> {
             ));
         }
         let fragments = fragment_video_datagram(frame_id, pts_us, key, codec, payload)?;
+        for fragment in fragments {
+            self.io.send_datagram(&fragment.encode()?)?;
+        }
+        self.last_video_pts_us = Some(pts_us);
+        Ok(())
+    }
+
+    /// 与 `send_video_datagram` 相同，但每 `group_size` 个数据分片追加一个
+    /// XOR parity；调用方需保证 group_size 在 2..=64。
+    pub fn send_video_datagram_fec(
+        &mut self,
+        frame_id: u32,
+        pts_us: u64,
+        key: bool,
+        codec: Codec,
+        payload: &[u8],
+        group_size: u8,
+    ) -> Result<(), ServiceError> {
+        if self.tcp {
+            return Err(ServiceError::Protocol(
+                "video datagram is disabled on the TCP downgrade profile".into(),
+            ));
+        }
+        let fragments =
+            fragment_video_fec_datagram(frame_id, pts_us, key, codec, payload, group_size)?;
         for fragment in fragments {
             self.io.send_datagram(&fragment.encode()?)?;
         }
@@ -1088,6 +1154,18 @@ impl<C: Connection> HostSession<C> {
         self.send_frame(CH_FILE, type_id::file::FILE_END, 0, &end.encode())
     }
 
+    /// 排空异步写队列（文件/音频/剪贴板与视频泵）。
+    pub fn flush(&mut self) -> Result<(), ServiceError> {
+        self.io.flush()?;
+        Ok(())
+    }
+
+    /// 优雅关闭：排空写队列并结束所有发送流。
+    pub fn close(&mut self) -> Result<(), ServiceError> {
+        self.io.close()?;
+        Ok(())
+    }
+
     pub fn send_ack(&mut self, ack: &FrameAck) -> Result<(), ServiceError> {
         self.send_frame(CH_FEEDBACK, type_id::feedback::FRAME_ACK, 0, &ack.encode())
     }
@@ -1177,6 +1255,7 @@ impl<C: Connection> HostSession<C> {
             if stream.is_complete() {
                 let end = stream.finish()?;
                 self.send_file_end(&end)?;
+                self.io.flush()?;
                 return Ok(end);
             }
             if sent {
@@ -1215,6 +1294,7 @@ impl<C: Connection> HostSession<C> {
             if stream.is_complete() {
                 let end = stream.finish()?;
                 self.send_file_end(&end)?;
+                self.io.flush()?;
                 return Ok(end);
             }
             if sent {
@@ -1222,6 +1302,18 @@ impl<C: Connection> HostSession<C> {
             }
             self.await_file_ack(stream)?;
         }
+    }
+
+    /// 用 RTT/可用带宽自适应文件窗口，再按自适应压缩策略发送。
+    pub fn send_file_stream_adaptive_window(
+        &mut self,
+        path: impl AsRef<std::path::Path>,
+        rtt_ms: u32,
+        available_kbps: u32,
+        level: i32,
+    ) -> Result<FileEnd, ServiceError> {
+        let mut stream = FileSendStream::open_adaptive(path, rtt_ms, available_kbps)?;
+        self.send_file_stream_adaptive(&mut stream, level)
     }
 
     /// 驱动自适应文件发送：只发送压缩收益达到阈值的 zstd 块，否则发原始块。
@@ -1242,6 +1334,7 @@ impl<C: Connection> HostSession<C> {
             if stream.is_complete() {
                 let end = stream.finish()?;
                 self.send_file_end(&end)?;
+                self.io.flush()?;
                 return Ok(end);
             }
             if sent {
@@ -1457,8 +1550,8 @@ impl<C: Connection> HostSession<C> {
 
 fn clamp_tcp_selected(tcp: bool, selected: &mut SelectedCodec) {
     if tcp {
-        selected.max_fps = selected.max_fps.min(aerlyn_wire::TCP_MAX_VIDEO_FPS).max(1);
-        selected.max_kbps = selected.max_kbps.min(aerlyn_wire::TCP_MAX_VIDEO_KBPS);
+        selected.max_fps = selected.max_fps.min(opsdesk_net::TCP_MAX_VIDEO_FPS).max(1);
+        selected.max_kbps = selected.max_kbps.min(opsdesk_net::TCP_MAX_VIDEO_KBPS);
     }
 }
 
@@ -1539,7 +1632,7 @@ fn video_ready(video: &VideoConfig, selected: SelectedCodec) -> VideoReady {
     }
 }
 
-fn send_video_ready<C: Connection>(
+fn send_video_ready<C: Transport>(
     io: &mut PlaneIo<C>,
     cfg: &ServiceConfig,
     video: &VideoConfig,

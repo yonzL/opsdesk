@@ -5,12 +5,12 @@
 
 use std::time::{Instant, SystemTime, UNIX_EPOCH};
 
+use aerlyn_wire::{Codec, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{
     client_endpoint_with_ca, client_handshake, read_msg, server_endpoint_from_pem_on,
     server_handshake, write_msg,
 };
-use aerlyn_wire::{Codec, MediaHeader};
-use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 
 const FRAMES: u32 = 120;
@@ -163,9 +163,10 @@ async fn run_client() -> Result<()> {
         moov,
         samples,
     };
-    opsdesk_media::rebuild_mp4(&split, "target/e2e_samples_recv.mp4").map_err(|e| anyhow!("{e}"))?;
-    let decode =
-        opsdesk_media::decode_h264_mp4("target/e2e_samples_recv.mp4").map_err(|e| anyhow!("{e}"))?;
+    opsdesk_media::rebuild_mp4(&split, "target/e2e_samples_recv.mp4")
+        .map_err(|e| anyhow!("{e}"))?;
+    let decode = opsdesk_media::decode_h264_mp4("target/e2e_samples_recv.mp4")
+        .map_err(|e| anyhow!("{e}"))?;
     let total_ms = encode_ms + transfer_ms + decode.ms;
     let effective_fps = decode.frames as f64 * 1000.0 / total_ms.max(1) as f64;
     let stream_fps = split.samples.len() as f64 * 1000.0 / transfer_ms.max(1) as f64;

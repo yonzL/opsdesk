@@ -4,14 +4,14 @@ use std::sync::{Arc, Barrier};
 use std::thread;
 use std::time::{Duration, Instant};
 
-use opsdesk_client_core::{ClientConfig, ClientSession};
-use opsdesk_net::sync_conn::QuicConnection;
-use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_service::{BandwidthBudget, HostSession, ServiceConfig};
 use aerlyn_wire::{
     bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
-    MediaHeader, PlaneEvent, ServerConfig, Signer, Verifier, VideoConfig,
+    MediaHeader, ServerConfig, Signer, Verifier, VideoConfig,
 };
+use opsdesk_client_core::{ClientConfig, ClientSession};
+use opsdesk_net::sync_conn::QuicConnection;
+use opsdesk_net::{client_endpoint, server_endpoint, PlaneEvent, TestVerifier};
+use opsdesk_service::{BandwidthBudget, HostSession, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {

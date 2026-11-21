@@ -296,7 +296,7 @@ fn data_plane_registry_matches_spec() {
         (5, 2, "AudioFrame", "12 B"),
         (6, 1, "FrameAck", "20 B"),
         (6, 2, "NetReport", "18 B"),
-        (6, 3, "SliceNack", "12 B"),
+        (6, 3, "SliceNack", "12 B + 8n（n≤16）"),
         (7, 1, "ClipData", "10 B"),
         (7, 2, "ClipAck", "10 B"),
     ];

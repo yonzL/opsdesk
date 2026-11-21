@@ -1,10 +1,10 @@
-use opsdesk_client_core::{connect_multistream, ClientConfig};
-use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use opsdesk_service::{serve_multistream, ServiceConfig};
 use aerlyn_wire::{
     bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     ServerConfig, Signer, Verifier, VideoConfig,
 };
+use opsdesk_client_core::{connect_multistream, ClientConfig};
+use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
+use opsdesk_service::{serve_multistream, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {

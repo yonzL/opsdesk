@@ -6,18 +6,18 @@ use std::sync::{mpsc, Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant};
 
+use aerlyn_wire::{
+    bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
+    ControlMessage, InputBatch, InputEvent, Ping, PlaneMessage, Pong, ServerConfig, Signer,
+    TicketStore, Verifier, VideoConfig,
+};
 use opsdesk_client_core::watchdog::{
     run_session_with_watchdog, SessionRunError, WatchdogPolicy, WatchdogSession,
 };
 use opsdesk_client_core::{ClientConfig, ClientError, ClientResumeState, ClientSession, Heartbeat};
 use opsdesk_net::sync_conn::QuicConnection;
-use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
+use opsdesk_net::{client_endpoint, server_endpoint, DecodedPlaneEvent, TestVerifier};
 use opsdesk_service::{HostSession, ServiceConfig};
-use aerlyn_wire::{
-    bit_depth, chroma, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
-    ControlMessage, DecodedPlaneEvent, InputBatch, InputEvent, Ping, PlaneMessage, Pong,
-    ServerConfig, Signer, TicketStore, Verifier, VideoConfig,
-};
 
 struct FakeSigner;
 impl Signer for FakeSigner {

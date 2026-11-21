@@ -5,12 +5,12 @@
 
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aerlyn_wire::{Codec, FrameAck, InputBatch, InputEvent, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{
     client_endpoint, client_handshake, read_msg, server_endpoint, server_handshake, write_msg,
     TestVerifier,
 };
-use aerlyn_wire::{Codec, FrameAck, InputBatch, InputEvent, MediaHeader};
-use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 use tokio::time::{sleep, timeout};
 

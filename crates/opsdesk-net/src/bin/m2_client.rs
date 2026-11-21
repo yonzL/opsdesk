@@ -4,9 +4,9 @@
 
 use std::time::{Duration, Instant};
 
-use opsdesk_net::{client_endpoint_with_ca, client_handshake, read_msg, write_msg};
 use aerlyn_wire::{FrameAck, InputBatch, InputEvent, MediaHeader};
 use anyhow::{Context, Result};
+use opsdesk_net::{client_endpoint_with_ca, client_handshake, read_msg, write_msg};
 use serde_json::json;
 
 const INPUT_BATCHES: usize = 1000;

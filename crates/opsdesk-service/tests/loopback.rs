@@ -3,12 +3,12 @@
 
 use std::thread;
 
-use opsdesk_client_core::{connect, ClientConfig};
-use opsdesk_service::{serve, ServiceConfig};
 use aerlyn_wire::{
     bit_depth, chroma, pair, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
     ServerConfig, Signer, Verifier, VideoConfig,
 };
+use opsdesk_client_core::{connect, ClientConfig};
+use opsdesk_service::{serve, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {

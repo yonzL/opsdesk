@@ -1,9 +1,10 @@
 use std::collections::BTreeSet;
 use std::thread;
 
+use aerlyn_wire::MessageIo;
 use opsdesk_net::plane_conn::PlaneConnection;
+use opsdesk_net::Transport;
 use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
-use aerlyn_wire::Connection;
 use tokio::runtime::Runtime;
 
 #[test]

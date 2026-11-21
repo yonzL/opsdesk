@@ -17,11 +17,11 @@ use std::time::{Duration, Instant};
 use anyhow::{anyhow, bail, Context, Result};
 use opsdesk_client_core::{ClientConfig, ClientSession};
 use opsdesk_net::{
-    client_endpoint_with_ca, server_endpoint_from_pem_on, sync_conn::QuicConnection,
+    client_endpoint_with_ca, server_endpoint_from_pem_on, sync_conn::QuicConnection, PlaneEvent,
 };
 use aerlyn_wire::{
     bit_depth, chroma, type_id, AudioFmt, AudioFrame, AudioHeader, AudioPacket, AudioRed,
-    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, MediaHeader, PlaneEvent,
+    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, MediaHeader,
     ServerConfig, Signer, StreamEnd, StreamHello, Verifier, VideoConfig,
 };
 use opsdesk_service::{HostSession, ServiceConfig};

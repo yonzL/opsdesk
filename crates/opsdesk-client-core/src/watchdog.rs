@@ -9,7 +9,8 @@ use std::io;
 use std::thread;
 use std::time::Duration;
 
-use aerlyn_wire::{Connection, DecodedPlaneEvent};
+use opsdesk_net::DecodedPlaneEvent;
+use opsdesk_net::Transport;
 
 use crate::{ClientError, ClientResumeState, ClientSession};
 
@@ -179,7 +180,7 @@ where
     }
 }
 
-impl<C: Connection> WatchdogSession for ClientSession<C> {
+impl<C: Transport> WatchdogSession for ClientSession<C> {
     type Event = DecodedPlaneEvent;
     type State = ClientResumeState;
 
@@ -192,7 +193,7 @@ impl<C: Connection> WatchdogSession for ClientSession<C> {
     }
 }
 
-impl<C: Connection> ClientSession<C> {
+impl<C: Transport> ClientSession<C> {
     /// 用已有恢复状态重建会话；`op` 内部走 `resume_or_connect_from_state`。
     pub fn reconnect_with_watchdog<F>(
         policy: WatchdogPolicy,

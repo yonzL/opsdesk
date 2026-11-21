@@ -250,6 +250,7 @@ fn six_planes_roundtrip_over_memory_connection() {
     let nack = SliceNack {
         frame_id: 42,
         missing_bitmap: 0b101,
+        ..Default::default()
     };
     aerlyn_wire::channel::write_frame(
         &mut client,

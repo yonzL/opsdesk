@@ -8,16 +8,17 @@
 use std::thread;
 use std::time::Instant;
 
-use opsdesk_client_core::{ClientConfig, ClientSession};
-use opsdesk_service::{HostSession, ServiceConfig, ViewerConfig, ViewerSet};
 use aerlyn_wire::{
     bit_depth, chroma,
     data::{InputBatch, InputEvent},
     pair,
     payload::FileChunk,
-    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, PlaneEvent, ServerConfig,
-    Signer, Verifier, VideoConfig,
+    ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig, ServerConfig, Signer,
+    Verifier, VideoConfig,
 };
+use opsdesk_client_core::{ClientConfig, ClientSession};
+use opsdesk_net::PlaneEvent;
+use opsdesk_service::{HostSession, ServiceConfig, ViewerConfig, ViewerSet};
 use serde_json::json;
 
 struct FakeSigner;

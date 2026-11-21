@@ -1,5 +1,5 @@
-use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
 use bytes::Bytes;
+use opsdesk_net::{client_endpoint, server_endpoint, TestVerifier};
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn quic_datagram_roundtrip_uses_optimized_transport() {

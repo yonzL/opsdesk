@@ -231,6 +231,22 @@ impl FileSendStream {
         })
     }
 
+    /// 按 RTT/可用带宽估算块大小与 credit；只在新传输开始时调用。
+    pub fn open_adaptive(
+        path: impl AsRef<Path>,
+        rtt_ms: u32,
+        available_kbps: u32,
+    ) -> Result<Self, FileStreamError> {
+        let file = File::open(path)?;
+        let size = file.metadata()?.len();
+        let config = FileWindowConfig::adaptive(size, rtt_ms, available_kbps)?;
+        Ok(Self {
+            file,
+            window: FileSendWindow::new(config),
+            hasher: Sha256::new(),
+        })
+    }
+
     /// 从已经确认的前缀偏移继续读源。前缀仍会被哈希，保证 `FileEnd` 覆盖整文件。
     pub fn open_at(
         path: impl AsRef<Path>,

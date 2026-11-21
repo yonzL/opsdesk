@@ -4,18 +4,19 @@
 //! [`ViewerSet`]. Video is encoded once for the active plan and the resulting
 //! payload is delivered to every viewer selected by its own ledger.
 
-use aerlyn_wire::{Connection, FrameAck};
+use aerlyn_wire::FrameAck;
+use opsdesk_net::Transport;
 
 use crate::viewers::{SharedVideoPlan, ViewerConfig, ViewerId, ViewerSet};
 use crate::{HostSession, ServiceError};
 
 /// Several host sessions sharing one encoder and one viewer plan.
-pub struct BroadcastHost<C: Connection> {
+pub struct BroadcastHost<C: Transport> {
     sessions: Vec<HostSession<C>>,
     viewers: ViewerSet,
 }
 
-impl<C: Connection> BroadcastHost<C> {
+impl<C: Transport> BroadcastHost<C> {
     /// Build a coordinator. Viewer ids are session indices; the first session
     /// is the foreground viewer and the rest start as background viewers.
     pub fn new(sessions: Vec<HostSession<C>>) -> Self {

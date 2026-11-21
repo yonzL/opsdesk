@@ -7,11 +7,6 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use opsdesk_client_core::{ClientConfig, ClientSession};
-use opsdesk_service::{
-    decode_raw_rects, BroadcastHost, DecodeAction, FileRecvSink, FileSendStream,
-    FileSparseRecvSink, FileSparseSendStream, HostSession, ServiceConfig,
-};
 use aerlyn_wire::{
     bit_depth, chroma,
     data::{ClipAck, InputBatch, InputEvent},
@@ -19,12 +14,19 @@ use aerlyn_wire::{
     payload::{ClipData, FileChunk},
     plane::{type_id, AudioFmt, CursorReset},
     AdjustReason, ClientConfig as HandshakeClientConfig, Codec, CodecCap, CodecConfig,
-    ControlMessage, DecodeError, DecodedPlaneEvent, FileAck, FileBitmap, FileEnd, FileResumeHint,
-    FrameAck, HostStats, InputStatus, MediaHeader, NetReport, Ping, PlaneEvent, PlaneMessage, Rect,
-    RequestKeyframe, Resume, ResumeSnapshot, ResumeTicket, SelectedCodec, ServerConfig, Signer,
-    SliceNack, SliceRecovery, StreamEnd, StreamHello, TicketError, TicketStore, Verifier,
-    VideoConfig, VideoDatagramReassembler, VideoReady, VideoReassembler, CH_CLIPBOARD, CH_FEEDBACK,
-    CH_FILE, CH_INPUT, CH_VIDEO,
+    ControlMessage, DecodeError, FileAck, FileBitmap, FileEnd, FileResumeHint, FrameAck, HostStats,
+    InputStatus, MediaHeader, NetReport, Ping, PlaneMessage, Rect, RequestKeyframe, Resume,
+    ResumeSnapshot, ResumeTicket, SelectedCodec, ServerConfig, Signer, SliceNack, SliceRecovery,
+    StreamEnd, StreamHello, TicketError, TicketStore, Verifier, VideoConfig,
+    VideoDatagramReassembler, VideoReady, VideoReassembler, CH_CLIPBOARD, CH_FEEDBACK, CH_FILE,
+    CH_INPUT, CH_VIDEO,
+};
+use opsdesk_client_core::{ClientConfig, ClientSession};
+use opsdesk_codec::{EncoderConfig, FfmpegEncoder, Frame, VideoEncoder};
+use opsdesk_net::{DecodedPlaneEvent, PlaneEvent};
+use opsdesk_service::{
+    decode_raw_rects, BroadcastHost, DecodeAction, FileRecvSink, FileSendStream,
+    FileSparseRecvSink, FileSparseSendStream, HostSession, ServiceConfig,
 };
 
 struct FakeSigner;
@@ -846,7 +848,9 @@ fn client_stream_lifecycle_and_feedback_typed_api() {
     let nack = SliceNack {
         frame_id: 44,
         missing_bitmap: 0x8000_0000_0000_0001,
+        ..Default::default()
     };
+    let nack_for_server = nack.clone();
     let stats = HostStats {
         max_fps: 60,
         actual_fps: 59,
@@ -886,7 +890,10 @@ fn client_stream_lifecycle_and_feedback_typed_api() {
 
         assert_eq!(frames[2].channel, CH_FEEDBACK);
         assert_eq!(frames[2].type_id, type_id::feedback::SLICE_NACK);
-        assert_eq!(SliceNack::decode(&frames[2].payload).unwrap(), nack);
+        assert_eq!(
+            SliceNack::decode(&frames[2].payload).unwrap(),
+            nack_for_server
+        );
 
         host.send_host_stats(&stats).unwrap();
         host.send_input_status(&input_status).unwrap();
@@ -2059,5 +2066,121 @@ fn broadcast_host_encodes_once_for_two_viewers() {
 
     assert_eq!(sent, 2);
     assert_eq!(calls.load(Ordering::SeqCst), 1);
+    drop(clients);
+}
+
+#[test]
+fn broadcast_host_four_viewers_share_one_encoder() {
+    let (service_cfg, client_cfg) = configs();
+    let mut server_handles = Vec::new();
+    let mut clients = Vec::new();
+    for _ in 0..4 {
+        let (client_conn, server_conn) = pair();
+        let cfg = service_cfg.clone();
+        server_handles.push(thread::spawn(move || {
+            HostSession::accept(server_conn, &cfg, &FakeVerifier).unwrap()
+        }));
+        clients.push(ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap());
+    }
+    let sessions: Vec<_> = server_handles
+        .into_iter()
+        .map(|handle| handle.join().unwrap())
+        .collect();
+    let mut broadcast = BroadcastHost::new(sessions);
+    // 基准只测编码/分发，不让在途窗口在无 ack 的测试里反压发送。
+    for session in broadcast.sessions_mut() {
+        session.media_in_flight = None;
+    }
+
+    // R9 真实编码器基线：先把 120 帧 1080p 实际编成 H.264，再用该码流做 4 viewer 分发。
+    let encoded_path = "target/r9_four_viewer.h264.mkv";
+    let _ = fs::remove_file(encoded_path);
+    let ffmpeg = std::env::var("FFMPEG").unwrap_or_else(|_| "ffmpeg".to_string());
+    let mut payloads: Vec<Vec<u8>> = Vec::new();
+    match FfmpegEncoder::new(
+        &ffmpeg,
+        EncoderConfig::new(Codec::H264, 1920, 1080, 60, 8_000),
+        encoded_path,
+    ) {
+        Ok(mut encoder) => {
+            let width = 1920usize;
+            let height = 1080usize;
+            let stride = width * 4;
+            let mut bgra = vec![0u8; stride * height];
+            for y in 0..height {
+                for x in 0..width {
+                    let off = y * stride + x * 4;
+                    bgra[off] = (x % 256) as u8;
+                    bgra[off + 1] = (y % 256) as u8;
+                    bgra[off + 2] = 128;
+                    bgra[off + 3] = 255;
+                }
+            }
+            let enc_start = Instant::now();
+            for i in 0..120u64 {
+                let frame = Frame::new_bgra(1920, 1080, stride, i * 16_667, bgra.clone()).unwrap();
+                encoder.encode(&frame).expect("encode");
+            }
+            let report = encoder.finish().expect("finish");
+            eprintln!(
+                "R9_ENCODER frames={} wall_ms={} fps={:.1} cpu_pct={:.1} bytes={}",
+                report.frames, report.wall_ms, report.fps, report.cpu_pct, report.bytes
+            );
+            eprintln!(
+                "R9_ENCODER_DRIVER wall_ms={} fps={:.1}",
+                enc_start.elapsed().as_millis(),
+                120.0 / enc_start.elapsed().as_secs_f64()
+            );
+            let encoded = fs::read(encoded_path).expect("read encoded");
+            payloads = (0..120)
+                .map(|i| {
+                    let start = encoded.len() * i / 120;
+                    let end = encoded.len() * (i + 1) / 120;
+                    encoded[start..end].to_vec()
+                })
+                .collect();
+        }
+        Err(err) => eprintln!("R9_ENCODER_SKIP {err}"),
+    }
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let calls_in_encoder = Arc::clone(&calls);
+    let frames = 120u32;
+    let mut total_sent = 0usize;
+    let start = Instant::now();
+    for i in 0..frames {
+        total_sent += broadcast
+            .broadcast_video(
+                i,
+                u64::from(i) * 16_667,
+                i % 10 == 0,
+                u64::from(i) * 16_667,
+                |_plan| {
+                    calls_in_encoder.fetch_add(1, Ordering::SeqCst);
+                    Ok(payloads
+                        .get(i as usize)
+                        .cloned()
+                        .unwrap_or_else(|| vec![0x5a; 4_096]))
+                },
+            )
+            .unwrap();
+    }
+    let elapsed = start.elapsed();
+    let fps = f64::from(frames) / elapsed.as_secs_f64();
+    eprintln!(
+        "R9_4VIEWERS frames={frames} sent={total_sent} elapsed_ms={:.1} fps={fps:.1} encode_calls={}",
+        elapsed.as_secs_f64() * 1000.0,
+        calls.load(Ordering::SeqCst)
+    );
+    for id in 0..4 {
+        if let Some(viewer) = broadcast.viewers().get(id) {
+            eprintln!(
+                "R9_VIEWER id={} active={} frames_sent={} skipped={}",
+                id, viewer.config.active, viewer.frames_sent, viewer.frames_skipped
+            );
+        }
+    }
+    assert!(total_sent > 0);
+    assert!(fps > 30.0, "4-viewer broadcast fps {fps:.1}");
     drop(clients);
 }

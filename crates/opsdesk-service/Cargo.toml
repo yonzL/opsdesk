@@ -17,6 +17,7 @@ serde_json = { workspace = true }
 base64 = "0.23.1"
 
 [dev-dependencies]
+opsdesk-codec = { path = "../opsdesk-codec" }
 opsdesk-client-core = { path = "../opsdesk-client-core" }
 opsdesk-net = { path = "../opsdesk-net" }
 quinn = "0.11.12"

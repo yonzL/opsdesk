@@ -303,28 +303,85 @@ impl NetReport {
     }
 }
 
-/// ch6 `type=3`，12 B。
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+/// ch6 `type=3`，最小 12 B；当缺片超过 64 时追加 `u64` 字。
+///
+/// 线格式：`frame_id:u32 | bitmap[0]:u64 | bitmap[1..]:u64*`。
+/// 小于等于 64 片的旧实现保持 12 B 不变；最多 16 个 `u64`（1024 片）。
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct SliceNack {
     pub frame_id: u32,
     pub missing_bitmap: u64,
+    pub extra: Vec<u64>,
 }
 
 impl SliceNack {
+    /// 兼容旧 12 B 线格式的最小长度。
     pub const LEN: usize = 12;
+    pub const MAX_WORDS: usize = 16;
+    pub const MAX_LEN: usize = Self::LEN + (Self::MAX_WORDS - 1) * 8;
 
-    pub fn encode(&self) -> [u8; Self::LEN] {
-        let mut out = [0u8; Self::LEN];
-        out[0..4].copy_from_slice(&self.frame_id.to_be_bytes());
-        out[4..12].copy_from_slice(&self.missing_bitmap.to_be_bytes());
+    pub fn new(frame_id: u32, missing_bitmap: u64) -> Self {
+        Self {
+            frame_id,
+            missing_bitmap,
+            extra: Vec::new(),
+        }
+    }
+
+    /// 用最多 16 个 `u64` 构造；第一个字写入 `missing_bitmap`。
+    pub fn with_words(frame_id: u32, words: &[u64]) -> Self {
+        let mut iter = words.iter().copied();
+        let first = iter.next().unwrap_or(0);
+        let extra: Vec<u64> = iter.take(Self::MAX_WORDS - 1).collect();
+        Self {
+            frame_id,
+            missing_bitmap: first,
+            extra,
+        }
+    }
+
+    pub fn words(&self) -> impl Iterator<Item = u64> + '_ {
+        std::iter::once(self.missing_bitmap).chain(self.extra.iter().copied())
+    }
+
+    pub fn missing_count(&self) -> u32 {
+        self.words().map(|word| word.count_ones()).sum()
+    }
+
+    pub fn encode(&self) -> Vec<u8> {
+        let extra = &self.extra[..self.extra.len().min(Self::MAX_WORDS - 1)];
+        let mut out = Vec::with_capacity(Self::LEN + extra.len() * 8);
+        out.extend_from_slice(&self.frame_id.to_be_bytes());
+        out.extend_from_slice(&self.missing_bitmap.to_be_bytes());
+        for word in extra {
+            out.extend_from_slice(&word.to_be_bytes());
+        }
         out
     }
 
     pub fn decode(buf: &[u8]) -> Result<Self, InputError> {
-        need(buf, Self::LEN)?;
+        if buf.len() < Self::LEN || (buf.len() - Self::LEN) % 8 != 0 {
+            return Err(InputError::TooShort);
+        }
+        if buf.len() > Self::MAX_LEN {
+            return Err(InputError::Trailing);
+        }
+        let mut frame_id = [0u8; 4];
+        frame_id.copy_from_slice(&buf[0..4]);
+        let mut missing = [0u8; 8];
+        missing.copy_from_slice(&buf[4..12]);
+        let extra = (Self::LEN..buf.len())
+            .step_by(8)
+            .map(|offset| {
+                let mut word = [0u8; 8];
+                word.copy_from_slice(&buf[offset..offset + 8]);
+                u64::from_be_bytes(word)
+            })
+            .collect();
         Ok(Self {
-            frame_id: get_u32(buf, 0),
-            missing_bitmap: get_u64(buf, 4),
+            frame_id: u32::from_be_bytes(frame_id),
+            missing_bitmap: u64::from_be_bytes(missing),
+            extra,
         })
     }
 }
@@ -441,6 +498,7 @@ mod tests {
         let s = SliceNack {
             frame_id: 7,
             missing_bitmap: 0b1010,
+            ..Default::default()
         };
         assert_eq!(SliceNack::decode(&s.encode()).unwrap(), s);
     }

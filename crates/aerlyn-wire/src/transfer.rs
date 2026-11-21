@@ -165,6 +165,24 @@ impl FileWindowConfig {
         })
     }
 
+    /// 按单程 RTT 与可用带宽估算 BDP，再折算每块大小与在途 credit。
+    ///
+    /// 只应在文件任务开始时调用：传输中途改变块大小会改变 offset 边界。
+    pub fn adaptive(size: u64, rtt_ms: u32, available_kbps: u32) -> Result<Self, TransferError> {
+        if available_kbps == 0 {
+            return Err(TransferError::BadConfig("available bandwidth must be > 0"));
+        }
+        let bdp_bytes = u64::from(available_kbps) * u64::from(rtt_ms.max(1)) / 8;
+        let target_block = (bdp_bytes / u64::from(DEFAULT_FILE_CREDIT))
+            .clamp(u64::from(MIN_FILE_BLOCK), u64::from(MAX_FILE_BLOCK));
+        // 4 KiB 对齐，避免无意义的奇数块。
+        let block_size = ((target_block / 4096) * 4096)
+            .clamp(u64::from(MIN_FILE_BLOCK), u64::from(MAX_FILE_BLOCK))
+            as u32;
+        let credit = bdp_bytes.div_ceil(u64::from(block_size)).clamp(2, 64) as u16;
+        Self::with_block(size, block_size, credit)
+    }
+
     pub fn block_count(&self) -> u64 {
         self.size.div_ceil(u64::from(self.block_size))
     }
@@ -302,7 +320,7 @@ impl FileBitmap {
 
 /// 校验 `FileOffer` 的块参数与摘要长度，返回可用的文件窗口配置。
 pub fn validate_file_offer(offer: &FileOffer) -> Result<FileWindowConfig, TransferError> {
-    let config = FileWindowConfig::with_block(offer.size, offer.block_size, DEFAULT_FILE_CREDIT)?;
+    let config = FileWindowConfig::with_block(offer.size, offer.block_size, offer.credit)?;
     if !offer.sha256.is_empty() && offer.sha256.len() != 32 {
         return Err(TransferError::BadDigestLen {
             field: "FileOffer.sha256",
@@ -1175,6 +1193,20 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_file_window_scales_with_bdp() {
+        let low = FileWindowConfig::adaptive(8 << 20, 10, 1_000).unwrap();
+        assert_eq!(low.block_size, MIN_FILE_BLOCK);
+        assert_eq!(low.credit, 2);
+
+        let high = FileWindowConfig::adaptive(8 << 20, 100, 100_000).unwrap();
+        assert!(high.block_size > MIN_FILE_BLOCK);
+        assert!(high.block_size <= MAX_FILE_BLOCK);
+        assert!(high.credit > 2);
+        assert!(high.credit <= 64);
+        assert!(high.block_count() <= MAX_FILE_BLOCKS);
+    }
+
+    #[test]
     fn file_cursor_and_buffer_roundtrip_source() {
         let data: Vec<u8> = (0..130_000).map(|i| (i % 251) as u8).collect();
         let cfg = FileWindowConfig::with_block(data.len() as u64, 64 << 10, 8).unwrap();
@@ -1359,6 +1391,41 @@ mod tests {
     }
 
     #[test]
+    fn file_offer_carries_credit_into_window() {
+        use crate::control::FileOffer;
+
+        let offer = FileOffer {
+            task_id: 1,
+            dir: String::new(),
+            name: "a.bin".into(),
+            size: 150_000,
+            sha256: Vec::new(),
+            block_size: 64 << 10,
+            credit: 3,
+            block_sha_root: Vec::new(),
+            mtime_ms: 0,
+            conflict: 1,
+            compress: false,
+            resume: false,
+            extensions: Vec::new(),
+        };
+        let config = validate_file_offer(&offer).unwrap();
+        assert_eq!(config.credit, 3);
+    }
+
+    #[test]
+    fn ack_keeps_receiver_credit() {
+        let config = FileWindowConfig::with_block(150_000, 64 << 10, 3).unwrap();
+        let mut send = FileSendWindow::new(config);
+        let mut recv = FileRecvWindow::new(config);
+        assert!(send.next_chunk().is_some());
+        let ack = recv.accept(0, 64 << 10).unwrap();
+        assert_eq!(ack.credit, 3);
+        send.on_ack(ack).unwrap();
+        assert_eq!(send.peer_credit(), 3);
+    }
+
+    #[test]
     fn file_offer_and_accept_validate_digests_and_bitmap() {
         use crate::control::{FileAccept, FileOffer};
 
@@ -1369,6 +1436,7 @@ mod tests {
             size: 300_000,
             sha256: vec![1; 32],
             block_size: 64 << 10,
+            credit: DEFAULT_FILE_CREDIT,
             block_sha_root: vec![2; 32],
             mtime_ms: 0,
             conflict: 1,

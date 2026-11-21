@@ -10,8 +10,9 @@ use sha2::{Digest, Sha256};
 use crate::channel;
 use crate::codec::CodecCap;
 use crate::control::{Resume, ResumeError, ResumeResult, ResumeTicket};
+use crate::ext::{Extension, Extensions};
 use crate::message::{Auth, Bye, Challenge, ControlMessage, Hello, Welcome};
-use crate::transport::Connection;
+use crate::transport::MessageIo;
 
 pub trait Signer {
     fn sign(&self, transcript: &[u8]) -> Vec<u8>;
@@ -116,7 +117,7 @@ pub fn transcript(
     out
 }
 
-fn send_bye<C: Connection>(conn: &mut C, code: u16, reason: &str) -> io::Result<()> {
+fn send_bye<C: MessageIo>(conn: &mut C, code: u16, reason: &str) -> io::Result<()> {
     channel::write_control_msg(
         conn,
         &ControlMessage::Bye(Bye {
@@ -126,11 +127,36 @@ fn send_bye<C: Connection>(conn: &mut C, code: u16, reason: &str) -> io::Result<
     )
 }
 
-pub fn client_handshake<C: Connection>(
+/// 握手 TLV 标签：1=wire version，2=协商能力位图。
+pub const EXT_WIRE_VERSION: u16 = 1;
+pub const EXT_CAPS: u16 = 2;
+
+/// 生成握手扩展：`wire_version(u16)` 与 `caps(u64)`。
+///
+/// `Hello.caps_ext` 使用它的编码字节，`Hello.extensions` / `Welcome.extensions`
+/// 使用解码后的同一组条目；这样签名转录不再对空字节串做常量哈希。
+pub fn handshake_extensions(version: u16, caps: u64) -> Extensions {
+    let mut ext = Extensions::new();
+    ext.push(EXT_WIRE_VERSION, version.to_be_bytes().to_vec())
+        .expect("fixed handshake extension");
+    ext.push(EXT_CAPS, caps.to_be_bytes().to_vec())
+        .expect("fixed handshake extension");
+    ext
+}
+
+fn handshake_extension_items(version: u16, caps: u64) -> Vec<Extension> {
+    handshake_extensions(version, caps).into_items()
+}
+
+pub fn client_handshake<C: MessageIo>(
     conn: &mut C,
     cfg: &ClientConfig,
     signer: &dyn Signer,
 ) -> Result<Session, HandshakeError> {
+    let hello_ext = handshake_extensions(cfg.version, cfg.caps);
+    let caps_ext = hello_ext
+        .encode()
+        .map_err(|_| HandshakeError::Protocol("handshake extensions too large"))?;
     channel::write_control_msg(
         conn,
         &ControlMessage::Hello(Hello {
@@ -139,9 +165,9 @@ pub fn client_handshake<C: Connection>(
             caps: cfg.caps,
             caps_required: cfg.caps_required,
             codec_caps: cfg.codec_caps.clone(),
-            caps_ext: Vec::new(),
+            caps_ext,
             actor_host: cfg.actor_host.clone(),
-            extensions: Vec::new(),
+            extensions: hello_ext.into_items(),
         }),
     )?;
 
@@ -200,7 +226,7 @@ pub fn client_handshake<C: Connection>(
     })
 }
 
-pub fn server_handshake<C: Connection>(
+pub fn server_handshake<C: MessageIo>(
     conn: &mut C,
     cfg: &ServerConfig,
     verifier: &dyn Verifier,
@@ -248,7 +274,11 @@ pub fn server_handshake<C: Connection>(
             token: cfg.token.clone(),
             host_fp: cfg.host_fp.clone(),
             resume_ticket: cfg.resume_ticket,
-            extensions: Vec::new(),
+            extensions: if hello.extensions.is_empty() {
+                handshake_extension_items(version, caps)
+            } else {
+                hello.extensions.clone()
+            },
         }),
     )?;
 
@@ -295,7 +325,7 @@ fn resume_code(err: ResumeError) -> u16 {
 
 /// TLS 后的恢复路径：客户端用上一会话的票据发 `Resume`，成功后拿到新票。
 /// 失败返回 `ResumeDenied`，调用方应在同一连接上改走完整 `Hello`。
-pub fn client_resume<C: Connection>(
+pub fn client_resume<C: MessageIo>(
     conn: &mut C,
     session: &Session,
     last_frame_id: u32,
@@ -330,7 +360,7 @@ pub fn client_resume<C: Connection>(
 }
 
 /// 服务端恢复路径：调用方提供上一会话快照；成功时必须换发新票。
-pub fn server_resume<C: Connection>(
+pub fn server_resume<C: MessageIo>(
     conn: &mut C,
     session: &Session,
     now_ms: u64,
@@ -341,7 +371,7 @@ pub fn server_resume<C: Connection>(
 
 /// 与 [`server_resume`] 相同，但把客户端的 `Resume` 一并返回，供会话层校验
 /// `last_frame_id` / `last_input_seq` 是否超前。
-pub fn server_resume_with_request<C: Connection>(
+pub fn server_resume_with_request<C: MessageIo>(
     conn: &mut C,
     session: &Session,
     now_ms: u64,
@@ -362,7 +392,7 @@ pub fn server_resume_with_validator<C, F>(
     validate: F,
 ) -> Result<(Session, Resume), HandshakeError>
 where
-    C: Connection,
+    C: MessageIo,
     F: FnOnce(&Resume) -> Result<Option<ResumeTicket>, ResumeError>,
 {
     let resume = match channel::read_control_msg_limit(conn, channel::MAX_HANDSHAKE_CONTROL_LEN)? {
@@ -409,6 +439,7 @@ mod tests {
     use super::*;
     use crate::memory::pair;
     use crate::message::Bye;
+    use crate::transport::MessageIo;
     use std::thread;
 
     struct FakeSigner;
@@ -488,6 +519,19 @@ mod tests {
         assert_eq!(u64::from_be_bytes(t[76..84].try_into().unwrap()), 0x03);
         assert_eq!(&t[84..116], Sha256::digest(caps_ext).as_slice());
         assert_eq!(&t[116..], &public_key);
+    }
+
+    #[test]
+    fn handshake_extensions_are_non_empty_and_roundtrip() {
+        let ext = handshake_extensions(400, 0x3);
+        assert_eq!(ext.len(), 2);
+        assert_eq!(ext.get(EXT_WIRE_VERSION), Some(&400u16.to_be_bytes()[..]));
+        assert_eq!(ext.get(EXT_CAPS), Some(&0x3u64.to_be_bytes()[..]));
+        let wire = ext.encode().unwrap();
+        let (decoded, skipped) = Extensions::decode(&wire, &[EXT_WIRE_VERSION, EXT_CAPS]).unwrap();
+        assert_eq!(skipped, 0);
+        assert_eq!(decoded, ext);
+        assert!(!wire.is_empty());
     }
 
     #[test]

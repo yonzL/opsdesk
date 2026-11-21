@@ -395,6 +395,7 @@ mod tests {
         let nack = SliceNack {
             frame_id: 5,
             missing_bitmap: 6,
+            ..Default::default()
         };
         assert_eq!(
             PlaneMessage::decode(&frame(CH_FEEDBACK, 3, nack.encode().to_vec())).unwrap(),

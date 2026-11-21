@@ -6,13 +6,13 @@ use std::net::{TcpListener, TcpStream};
 use std::sync::Arc;
 use std::thread;
 
-use opsdesk_client_core::{ClientConfig, ClientSession};
-use opsdesk_net::tcp_conn::{TcpConnection, TcpProfile};
-use opsdesk_service::{HostSession, ServiceConfig};
 use aerlyn_wire::{
     bit_depth, chroma, AudioFmt, ClientConfig as HandshakeClientConfig, Codec, CodecCap,
     CodecConfig, ServerConfig, Signer, Verifier, VideoConfig,
 };
+use opsdesk_client_core::{ClientConfig, ClientSession};
+use opsdesk_net::tcp_conn::{TcpConnection, TcpProfile};
+use opsdesk_service::{HostSession, ServiceConfig};
 
 struct FakeSigner;
 impl Signer for FakeSigner {
@@ -118,8 +118,8 @@ fn tcp_tls_runs_full_handshake_and_negotiation() {
         assert_eq!(host.session.session_id, 42);
         assert_eq!(host.selected.codec, Codec::H264);
         assert!(host.tcp);
-        assert_eq!(host.selected.max_fps, 15);
-        assert_eq!(host.selected.max_kbps, 4_000);
+        assert_eq!(host.selected.max_fps, 30);
+        assert_eq!(host.selected.max_kbps, 8_000);
         assert!(host
             .send_video_datagram(1, 0, true, Codec::H264, &[0u8; 64])
             .is_err());
@@ -149,7 +149,7 @@ fn tcp_tls_runs_full_handshake_and_negotiation() {
     let client = ClientSession::connect(conn, &client_cfg(), &FakeSigner).unwrap();
     assert_eq!(client.session.session_id, 42);
     assert_eq!(client.ready.codec, Codec::H264.id());
-    assert_eq!(client.ready.max_fps, 15);
+    assert_eq!(client.ready.max_fps, 30);
     assert_eq!(client.codec_config.codec, Codec::H264.id());
     let alpn = client
         .io
@@ -159,14 +159,14 @@ fn tcp_tls_runs_full_handshake_and_negotiation() {
         .alpn_protocol()
         .map(|p| p.to_vec());
     assert_eq!(alpn.as_deref(), Some(b"aerlyn/4-tcp".as_ref()));
-    println!("CLIENT_HUD transport=TCP alpn=aerlyn/4-tcp max_fps=15 max_kbps=4000");
+    println!("CLIENT_HUD transport=TCP alpn=aerlyn/4-tcp max_fps=30 max_kbps=8000");
     server_thread.join().unwrap();
 }
 
 #[test]
 fn tcp_connection_exposes_eof_and_frame_limit() {
     // 该契约已由 opsdesk-net 单测覆盖；这里锁住 T10 profile 常量。
-    assert!(TcpProfile::video_frame_ok(256 * 1024, 15, 4_000));
-    assert!(!TcpProfile::video_frame_ok(256 * 1024, 15, 4_001));
+    assert!(TcpProfile::video_frame_ok(256 * 1024, 30, 8_000));
+    assert!(!TcpProfile::video_frame_ok(256 * 1024, 30, 8_001));
     assert!(!TcpProfile::AUDIO);
 }

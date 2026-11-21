@@ -369,6 +369,7 @@ impl SessionMachine {
             }
             ControlMessage::ClipPull(_) => {}
             ControlMessage::ClipOffer(o) => {
+                o.validate().map_err(MachineError::Protocol)?;
                 if let Some(expected) = self.clip_seq {
                     if o.seq < expected {
                         return Err(MachineError::ClipSequenceMismatch {
@@ -837,6 +838,7 @@ mod tests {
             size: 10,
             sha256: Vec::new(),
             block_size: 1 << 20,
+            credit: crate::transfer::DEFAULT_FILE_CREDIT,
             block_sha_root: Vec::new(),
             mtime_ms: 0,
             conflict: 1,

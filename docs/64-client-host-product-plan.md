@@ -1,0 +1,314 @@
+# 64 · client 与 host 产品实现规划（推倒重建版）
+
+> 状态：规划稿（未开工）
+> 日期：2026-11-20
+> 前提：**Aerlyn Wire 冻结后不动，其余可推倒重来**
+> 对齐：`docs/63-aerlyn-wire-layering.md` 的 L0–L4 分层
+> 取代：`docs/63-client-host-product-plan.md`（旧版以"不重写 UI"为前提，已作废）
+
+---
+
+## 0. 一页纸结论
+
+| 问题 | 答案 |
+|---|---|
+| 冻结边界 | **只有 L0/L1（`aerlyn-wire`：线格式 + 协议引擎）。** L2 传输、L3 参考宿主、L4 产品全部可重建 |
+| 推倒什么 | 会话层、链路层、host 侧编排层——即所有"接口形状错了"的代码 |
+| 不推倒什么 | 窗口渲染层（11,000 行纯 gpui，与协议无关）、编解码内核、传输层 |
+| 新建 | `crates/opsdesk-host`（OS 调用）、`crates/opsdesk-client` 的 `link/`（会话与链路） |
+| 重建 | `opsdesk-service` 的会话编排、`opsdesk-ui` 的 state/infra 会话部分 |
+| 删除 | `infra/wire.rs`（v1 协议）、`infra/agent.rs`（host 逻辑错位）、`infra/client.rs`、`service/v2.rs` |
+| 工期 | **82 人日**（UI 渲染层保留）/ **112 人日**（连 UI 一起重写） |
+| 第一个可用品 | M3 结束（第 17–22 人日）：能看画面、能操作键鼠 |
+
+---
+
+## 1. 冻结边界：L0/L1 到底冻什么
+
+按 `docs/63-aerlyn-wire-layering.md`：
+
+| 层 | 内容 | 冻结后 |
+|---|---|---|
+| **L0 线格式** | 字节布局、59 条消息 schema、媒体头 36 B、错误码、`proto_version 400`、ALPN | **不动**：字段不改、不删、不加 |
+| **L1 协议引擎** | 握手、状态机、分片重组、ack、credit 窗口、位图续传、抖动缓冲、背压策略、优先级、RTT 基线 | **不动**：算法不改、签名不改 |
+| L2 传输 | QUIC/TCP、TLS、八平面流、DATAGRAM、async writer | 可重建（实测 `opsdesk-net` 2,800 行能跑，建议保留） |
+| L3 参考宿主 | `HostSession` / `ClientSession` / 文件 IO / 编解码 / 音频 | **要重建**（接口形状错） |
+| L4 产品 | UI、CLI、示例、运维工具 | **要重建**（链路是 v1） |
+
+**判断标准**：一个接口如果让调用方"阻塞到某件事做完"，它就是错的形状，不管它跑不跑得动。L3 里这类接口有一整批（见 §5）。
+
+---
+
+## 2. 重建决策表
+
+### 2.1 代码级决策（实测行数）
+
+| 文件 / 模块 | 行数 | 决策 | 依据 |
+|---|---|---|---|
+| `crates/opsdesk-ui/src/infra/wire.rs` | 269 | **删除** | v1 JSON+TCP 协议，与新栈零共享 |
+| `crates/opsdesk-ui/src/infra/agent.rs` | 961 | **删除**（能力搬进 `opsdesk-host`） | host 逻辑错位在 client crate；`TcpListener::bind(("127.0.0.1", port))` 硬编码 ×2（`:562` `:603`） |
+| `crates/opsdesk-ui/src/infra/client.rs` | 696 | **删除**（重写为 `link/`） | v1 会话；唯一消费者是 `window/session`（5 处）与 `window/transfer`（2 处） |
+| `crates/opsdesk-ui/src/infra/screen.rs` | 396 | **搬走** → `opsdesk-host/capture.rs` + `displays.rs` | `BitBlt` 只在这里，但它是 host 能力 |
+| `crates/opsdesk-ui/src/infra/input.rs` | 251 | **搬走** → `opsdesk-host/input.rs` | `SendInput` 是 host 能力 |
+| `crates/opsdesk-ui/src/infra/clipboard.rs` | 124 | **搬走** → `opsdesk-host/clipboard.rs` | `OpenClipboard` 是 host 能力 |
+| `crates/opsdesk-ui/src/infra/input_hook.rs` | 362 | **删掉**（v1 的本地键鼠钩子） | 新架构里 client 直接发 `InputEvent`，不需要全局钩子 |
+| `crates/opsdesk-ui/src/infra/local_copy.rs` | 231 | **删除** | 这是"上传/下载其实是本地复制"的来源 |
+| `crates/opsdesk-service/src/v2.rs` | 241 | **删除** | v2 兼容层；LAN 内全网升级，不需要兼容旧版 |
+| `crates/opsdesk-service/src/lib.rs` | 1,751 | **重建**（拆成 `runtime.rs` + `outbound.rs` + `policy.rs`） | 58 个 `send_*` 直摸传输层 |
+| `crates/opsdesk-client-core/src/lib.rs` | 771 | **重建** | `recv_file_chunks` 闭包式阻塞 API |
+| `crates/opsdesk-client-core/src/watchdog.rs` | 359 | **保留思路，重写实现** | 重连逻辑对，但绑在 `ClientSession` 上 |
+| `crates/opsdesk-client-core/src/heartbeat.rs` | 238 | **保留** | 纯逻辑，无形状问题 |
+| `crates/opsdesk-ui/src/state/*`（7 文件） | 2,185 | **4 个重写 / 3 个保留** | `book.rs` `perm.rs` `prefs.rs` 与协议无关→保留；`push.rs` `push_run.rs` `transfer.rs` 绑 v1→重写 |
+| `crates/opsdesk-ui/src/window/*`（12 文件） | 6,764 | **9 个保留 / 3 个重写** | `session` `transfer` `push` 绑 v1；其余（book/menu/tree/edit/key_pick/settings/perm/audit）是纯渲染 |
+| `crates/opsdesk-ui/src/infra/*`（其余 14 个） | 2,400 | **保留** | book_io / config / keys / perm_io / theme / audit_log / hash / geom / file_dialog / logfile / push_log / preflight / mod | 
+| `crates/opsdesk-media` | 2,992 | 保留 | 纯工具（缩放/zstd/SHA） |
+| `crates/opsdesk-codec` | 894 | 保留 | ffmpeg 封装 |
+| `crates/opsdesk-net` | 2,800 | 保留 | 八平面流已实测通过 |
+| `crates/opsdesk-lan` | 998 | 保留 | 验收探针 |
+
+### 2.2 为什么窗口渲染层不推倒
+
+推倒的价值在**接口形状**，不在**像素**。`window/book/tree.rs` 804 行里没有一行协议代码，全是 gpui 组件的组合与事件绑定。重写它等于重打一遍已经调好的排版，换不来任何架构收益，还要再踩一遍 gpui-kit 0.9.1 的浮层坐标坑（`docs/gpui/findings.md`）。
+
+真正绑死 v1 的引用点很少——实测全 UI 只有 **22 处**：
+
+| 引用 | 处数 |
+|---|---|
+| `infra::client` | 7（session 5 + transfer 2） |
+| `infra::input` | 7 |
+| `infra::input_hook` | 7 |
+| `infra::wire` | 5 |
+| `infra::local_copy` | 2 |
+| `infra::clipboard` | 1 |
+| `infra::agent` | 0（只被 `apps/opsdesk-client/src/main.rs:241,272` 用） |
+| `infra::screen` | 0（被 `infra/agent.rs` 内部用） |
+
+22 个点集中在 3 个窗口，所以「重写 3 个窗口 + 换掉 `link/`」就能完成链路替换，其余 9 个窗口不动。
+
+> 如果你要连像素也重做（视觉一致性、交互重设计），工期 +30 人日，收益是设计可控，不影响架构。这个决定留给你。
+
+---
+
+## 3. 目标结构
+
+### 3.1 crate 图
+
+```
+crates/
+  aerlyn-wire/         L0+L1   冻结
+  opsdesk-net/         L2      保留
+  opsdesk-media/               保留（缩放/zstd/SHA）
+  opsdesk-codec/               保留（ffmpeg 封装）
+  opsdesk-host/        L3h     新建 ← OS 调用
+  opsdesk-service/     L3h     重建 ← HostRuntime（会话编排）
+  opsdesk-client/      L3c     新建 ← Link（会话与链路）
+  opsdesk-ui/          L4      改造 ← 窗口渲染 + 调 client
+  opsdesk-lan/                 保留（验收探针）
+apps/
+  opsdesk-host/        bin     新建 ← 被控端（服务 + session agent）
+  opsdesk-client/      bin     改造 ← 控制端 UI
+  opsdesk-cli/         bin     新建 ← 推送/权限/探针（从 main.rs 抽出）
+```
+
+依赖方向（无环）：
+
+```
+aerlyn-wire
+    ↑
+opsdesk-net
+    ↑
+opsdesk-host → opsdesk-service      opsdesk-client
+                    ↑                    ↑
+                opsdesk-codec      opsdesk-ui
+```
+
+`opsdesk-host` 不依赖 `opsdesk-service`（host 不认识编排）。`opsdesk-ui` 不依赖 `opsdesk-service`（client 不需要 host 代码）。
+
+### 3.2 为什么把 client 会话抽成独立 crate
+
+现在是 `opsdesk-client-core`（会话）+ `opsdesk-ui`（界面），但 `ui` **完全不依赖** `client-core`——它自己写了 `infra/client.rs`。两套东西并存。
+
+新结构把会话层定在 `opsdesk-client`，UI 只依赖它。这样：
+- 会话逻辑可单测（不需要开窗口）
+- CLI 工具也能复用同一套 link
+
+---
+
+## 4. host 侧设计
+
+### 4.1 `crates/opsdesk-host`（新建，OS 调用层）
+
+```
+src/
+  lib.rs        HostBackend trait + HostError
+  displays.rs   EnumDisplayMonitors / GetMonitorInfoW / GetDpiForMonitor
+  capture.rs    GDI BitBlt（M2）→ DXGI Desktop Duplication（M7）
+  input.rs      SendInput（键鼠滚轮）+ 坐标归一化
+  clipboard.rs  文本 + HDROP 文件列表
+  files.rs      FindFirstFileW / 分块读写 / mkdir / rename / delete
+  desktop.rs    OpenInputDesktop / 锁屏检测 / SendSAS
+  session.rs    WTSQueryUserToken + CreateProcessAsUser（Session 1 投递）
+  fake.rs       FakeHost：无人桌面环境的确定性实现
+```
+
+**铁律**：这个 crate 不认识 `aerlyn-wire` 的任何消息类型，只认识数据（`Frame` / `FileEntry` / `ClipPayload`）。换 DXGI、换音频后端都不碰协议。
+
+### 4.2 `HostBackend` trait
+
+```rust
+pub trait HostBackend: Send + Sync {
+    fn displays(&self) -> Result<Vec<Display>, HostError>;
+    fn watch_displays(&self, tx: Sender<()>) -> Result<(), HostError>;
+    fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError>;
+    fn inject(&mut self, events: &[InputEvent]) -> Result<Injected, HostError>;
+    fn clipboard_get(&mut self) -> Result<Option<ClipPayload>, HostError>;
+    fn clipboard_set(&mut self, payload: &ClipPayload) -> Result<(), HostError>;
+    fn fs_list(&self, root: &Path, dir: &str, offset: u32, limit: u16) -> Result<Vec<FileEntry>, HostError>;
+    fn fs_read_block(&self, root: &Path, dir: &str, name: &str, offset: u64, len: u32) -> Result<Vec<u8>, HostError>;
+    fn fs_write_block(&self, root: &Path, dir: &str, name: &str, offset: u64, data: &[u8]) -> Result<(), HostError>;
+    fn fs_stat(&self, root: &Path, dir: &str, name: &str) -> Result<FileStat, HostError>;
+    fn fs_mkdir(&self, root: &Path, dir: &str) -> Result<(), HostError>;
+    fn fs_rename(&self, root: &Path, dir: &str, from: &str, to: &str) -> Result<(), HostError>;
+    fn fs_delete(&self, root: &Path, dir: &str, name: &str) -> Result<(), HostError>;
+    fn screenshot_to_file(&self, path: &Path) -> Result<(), HostError>;
+    fn send_sas(&self) -> Result<(), HostError>;
+    fn session_info(&self) -> Result<SessionInfo, HostError>;
+}
+```
+
+`FakeHost` 让 `opsdesk-service` 的 59 条消息分派能在 CI 里跑完整单测——这是把分派逻辑锁住的关键，也是现在最缺的测试。
+
+### 4.3 `crates/opsdesk-service` 重建
+
+形状从「58 个 `send_*`」改成「一个出口 + 一个入口」：
+
+```rust
+pub struct HostRuntime<B: HostBackend> {
+    backend: B,
+    out: Outbound,          // 唯一出口：按平面排队
+    policy: Policy,         // 角色 → 允许的消息
+    audit: AuditSink,
+    video: VideoLoop,       // capture → encode → push
+    files: FileTable,       // 任务表
+}
+
+impl<B: HostBackend> HostRuntime<B> {
+    pub fn on_control(&mut self, msg: ControlMessage) -> Result<(), ErrorCode>;
+    pub fn on_input(&mut self, batch: &[u8]) -> Result<(), ErrorCode>;
+    pub fn on_tick(&mut self, now: Instant) -> Result<(), ErrorCode>;
+}
+
+pub struct Outbound { /* 三平面各有 BackpressureQueue */ }
+impl Outbound {
+    pub fn push(&mut self, plane: Plane, msg: impl Into<WireMsg>);
+    pub fn flush(&mut self, conn: &mut dyn Connection) -> Result<(), ErrorCode>;
+}
+```
+
+`on_control` 用 `match` 穷尽 59 条消息——编译器保证不漏，这是替代"人肉检查"的手段。
+
+---
+
+## 5. client 侧设计
+
+### 5.1 要被消灭的四种接口形状
+
+| 旧形状 | 具体问题 | 新形状 |
+|---|---|---|
+| `recv_file_chunks<E,F>(&mut self, accept: F)`（`client-core/src/lib.rs:525`） | 阻塞到整个文件收完；期间收到的控制消息被 4 处 `PlaneEvent::Control(_) => Ok(())` 吞掉（`service/src/lib.rs:1297/1307/1355/1378`） | `LinkEvent::FileProgress { task_id, done, total }`：进度是事件流，不是返回值 |
+| `ClientSession<C: Connection>` 泛型 | UI 里要为 QUIC/TCP 两种写枚举包装 | `Link` 内部持 `Box<dyn Connection>`，对外无泛型 |
+| `HostSession` 58 个 `send_*` | 业务代码直摸传输层，平面边界靠人记 | `Outbound::push(plane, msg)` 单一出口 |
+| `recv()` 阻塞（`client-core/src/lib.rs:558`） | UI 线程不能调 | 独立线程 + mpsc（本来就必须这样） |
+
+### 5.2 `crates/opsdesk-client`
+
+```
+src/
+  lib.rs        Link：连接、握手、重连、命令/事件通道
+  conn.rs       Connection 适配（QuicConnection / TcpConnection 统一）
+  event.rs      LinkEvent（UI 消费的唯一事件源）
+  video.rs      帧队列 + 解码（调 opsdesk-codec）
+  input.rs     InputEvent 编码与合并
+  files.rs      文件任务的发起/进度/取消
+```
+
+**`LinkEvent` 是 client 侧唯一的对外接口**：
+
+```rust
+pub enum LinkEvent {
+    Connected { caps: u32, host_fp: String, version: u16 },
+    Disconnected { reason: ErrorCode, retry_in: Option<Duration> },
+    VideoReady { codec: Codec, w: u32, h: u32 },
+    Frame { rgba: Vec<u8>, w: u32, h: u32, id: u32 },
+    Displays(Vec<DisplayInfo>),
+    FileProgress { task_id: u32, done: u64, total: u64 },
+    FileListed { task_id: u32, entries: Vec<FileEntry> },
+    FileDone { task_id: u32, ok: bool, err: Option<ErrorCode> },
+    Clipboard(ClipPayload),
+    Stats { fps: f32, mbps: f32, rtt_ms: u32 },
+    Error { code: ErrorCode, hint: String },
+}
+```
+
+UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`**。
+
+### 5.3 `crates/opsdesk-ui` 改造范围
+
+| 动作 | 文件 | 行数 |
+|---|---|---|
+| 删 | `infra/wire.rs` / `infra/agent.rs` / `infra/client.rs` / `infra/input_hook.rs` / `infra/local_copy.rs` | 2,519 |
+| 搬出 | `infra/screen.rs` / `infra/input.rs` / `infra/clipboard.rs` → `opsdesk-host` | 771 |
+| 重写 | `window/session` / `window/transfer` / `window/push` + `state/push` / `state/push_run` / `state/transfer` | 4,925 |
+| 新增 | 7 个窗口与 `Link` 的接线（事件循环 + 命令发送） | ~1,200 |
+| 保留 | 其余 9 个窗口 + 3 个 state + 14 个 infra | ~11,000 |
+
+---
+
+## 6. 里程碑
+
+| # | 内容 | 人日 | 验收判据 |
+|---|---|---|---|
+| **M0** 骨架 | `opsdesk-host` crate + `HostBackend` + `FakeHost`；`opsdesk-client` 空壳 + `LinkEvent` 定义 | 3–4 | `cargo test -p opsdesk-host -p opsdesk-client` 全绿；`FakeHost` 返回 2 屏 + 3 文件 |
+| **M1** DisplayList 端到端 | host `displays()` → service `on_control` → client 请求 → UI 下拉 | 2–3 | VM 里客户端下拉出现 `\\.\DISPLAY1 1024×768 (100%)` |
+| **M2** 画面 | capture → encode → 传输 → 解码 → 上屏 | 8–10 | VM 桌面可见 ≥25 fps；HUD 帧率/码率/RTT 与 host 日志误差 <5% |
+| **M3** 输入 | `SendInput` + 坐标映射 + 键位映射 | 4–5 | 客户端点开始菜单能开；记事本打「opsdesk 测试」逐字正确 |
+| **M4** 文件平面 | `FileList`/`FileGet`/`FileCancel` + 两栏窗接线 | 8–10 | 双向传 100 MB SHA-256 一致；「×」能停；断线重连续传 |
+| **M5** 剪贴板/截图/SAS/多屏 | 四项独立能力 | 6–8 | 文本双向粘贴；截图落控制端；VM 内 Ctrl+Alt+Del 生效；双屏可切 |
+| **M6** 监视态 + 多 viewer + 审计 | 角色差异、监视态无工具条、公平调度、审计落盘 | 8–10 | 监视角色无工具条；两 client 各 ≥20 fps；审计含 6 类事件 |
+| **M7** 产品化 | 三个 exe 拆开、Session 1 部署、安装包、VM 全流程 | 10–14 | VM 冷启动后 host 服务自启、client 免配连接、卸载干净 |
+| | **合计** | **49–64** | |
+
+加联调返工 12–16 → **61–80 人日**（UI 渲染层保留）。
+若要连 UI 像素也重做：**+30 人日**。
+
+---
+
+## 7. 风险
+
+| 风险 | 等级 | 对策 |
+|---|---|---|
+| **Session 1 投递** | 高 | VM 已复现：SSH / GA / schtasks 三条路全部落 Session 0，`CopyFromScreen` 报 `The handle is invalid`。方案是 `WTSQueryUserToken(1)` + `CreateProcessAsUser`，M0 就要做掉 |
+| GDI 抓屏性能 | 中 | 1080p `BitBlt` 约 3–4 ms，够 60 fps 抓屏；不够就上 DXGI（M7） |
+| VM 无 GPU 编码、4 GB 内存 | 中 | 软件编码实测 18–20 fps（`docs/54`）。**验收判据 ≥25 fps 必须用真工控机**，VM 只做功能验证 |
+| ffmpeg 子进程 | 中 | 现在走 CLI 子进程（`crates/opsdesk-codec/src/ffmpeg.rs`），延迟与稳定性都差；M2 先用，M7 评估换 in-process |
+| 59 条消息分派漏项 | 中 | `FakeHost` + `match` 穷尽性（编译器保证）+ 每消息一个单测 |
+| 推倒期间双栈并存 | 中 | 新链路在 feature flag 后跑通再删旧的；`apps/opsdesk-client` 的入口分阶段切 |
+| wire 冻结后发现有缺陷 | 低 | 在 L3 适配，不改 wire；确需改的走 1.0.0 前的需求清单 |
+
+---
+
+## 8. 与 wire 1.0.0 的衔接（现在不施工能做的）
+
+1. **契约清单定死**：本文 §4.2 / §5.2 的 trait 与事件枚举就是 L3 对 L1 的全部依赖面。1.0.0 冻结时逐条比对。
+2. **记需求，不改 wire**：`FileGet` 的断点参数、`ClipOffer` 是否带 HDROP 文件列表、`Screenshot` 的落盘路径由谁定、`InputStatus` 节流频率是否进协议。
+3. **Session 1 投递**可以先做——它只碰 Windows API，不碰 wire。
+
+---
+
+## 9. 我不做的事
+
+- 不改 `aerlyn-wire` 的任何线格式、消息字段、状态机、算法。
+- 不在 `opsdesk-service` 里再写一份队列（用 wire 的 `BackpressureQueue`）。
+- 不把 OS 调用塞回 UI crate。
+- 不为了"先跑起来"保留 `infra/wire.rs` 的双栈。
+- 不重写 9 个与协议无关的窗口（除非你要求连像素也重做）。

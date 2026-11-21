@@ -6,7 +6,7 @@
 
 > 2026-11-19 用户明确：“协议库这套东西不能作为 1.0.0 冻下来”。在用户重新批准前，1.0.0 不成立；本文只记录未冻结状态和待复审项。
 
-结论：**1.0.0 未冻结（用户未批准）**。T1–T22 全绿、291 tests、审计通过只证明验收闭环；docs/58 当前 53 符合 / 6 部分 / 4 漂移 / 0 缺失，P0/P1 已按协议库层面关闭（D1–D23 全部关闭），P2 按 OP-6 降级关闭（realtime 示例迁移仍归应用层 P2；D13 多会话广播已由 `BroadcastHost` 覆盖）。D9 TCP 强制降级与 128 KiB 读限、FileGet/FileList/FileCancel 已于 2026-11-19 关闭；D22 视频 1100 B DATAGRAM 已按显式 API 关闭；D21 四队列在 `PlaneConnection` 异步视频泵上默认生效，video 队列满丢最旧整帧，单流同步回退仍走显式 batch；D23 跨端流优先级已通过 `PlanePriorities` + ack + `set_stream_priorities` 闭环。WAN 实测仅作协议可适用性参考，不是冻结门槛。
+结论：**1.0.0 未冻结（用户未批准）**。T1–T22 全绿、308 tests、审计通过只证明验收闭环；docs/58 当前 53 符合 / 6 部分 / 4 漂移 / 0 缺失，P0/P1 已按协议库层面关闭（D1–D23 全部关闭），P2 按 OP-6 降级关闭（realtime 示例迁移仍归应用层 P2；D13 多会话广播已由 `BroadcastHost` 覆盖）。D9 TCP 强制降级与 128 KiB 读限、FileGet/FileList/FileCancel 已于 2026-11-19 关闭；D22 视频 1100 B DATAGRAM 已按显式 API 关闭；D21 四队列在 `PlaneConnection` 异步视频泵上默认生效，video 队列满丢最旧整帧，单流同步回退仍走显式 batch；D23 跨端流优先级已通过 `PlanePriorities` + ack + `set_stream_priorities` 闭环。WAN 实测仅作协议可适用性参考，不是冻结门槛。
 
 ## 1. 版本与发布状态
 
@@ -36,18 +36,18 @@
 
 | 项 | 结果 |
 |---|---|
-| 全量测试 | **291 passed, 0 failed, 4 ignored** |
+| 全量测试 | **308 passed, 0 failed, 4 ignored** |
 | ignored 回归 | 4 个：95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞 |
 | 规格一致性 | `spec_consistency` 6 passed |
 | T1–T22 | **22 绿 / 0 黄 / 0 红** |
-| `aerlyn-wire` lib | 173 passed（D1 七段转录 + 4 项，D3 切片 4 项，D6 恢复 1 项，D7 时序 4 项，D8 超时/token 3 项，D9 128 KiB 读限 1 项，文件浏览 2 项，D18 caps 2 项，D21 背压 8 项，D22 视频 datagram 4 项，D23/OP-7 4 项） |
+| `aerlyn-wire` lib | 187 passed（D1 七段转录 + 4 项，D3 切片 4 项，D6 恢复 1 项，D7 时序 4 项，D8 超时/token 3 项，D9 128 KiB 读限 1 项，文件浏览 2 项，D18 caps 2 项，D21 背压 8 项，D22 视频 datagram 4 项，D23/OP-7 4 项） |
 | 工作树 | 已提交 0.5.0；`0.4.0` 保留，`0.5.0` 新增 |
 | 可执行审计 | `bash tools/p0_audit.sh` → `P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-approval` |
 
 ## 4. 文档与版本一致性
 
 - `docs/45`：`I.F.P` 版本三元组、`Hello.version` 单值、`Challenge`+`Welcome` 同航班、R4 删 `version_range`、冻结条件含 R1–R4。
-- `docs/51`：0.5.0 开发线、291 tests、P0-0～P0-5 状态；历史状态：D1/D3/D4/D5/D6/D7/D8/D9 与文件浏览三消息已关闭；后续 D10–D23 亦关闭（D12/D13 为协议库层面）。
+- `docs/51`：0.5.0 开发线、308 tests、P0-0～P0-5 状态；历史状态：D1/D3/D4/D5/D6/D7/D8/D9 与文件浏览三消息已关闭；后续 D10–D23 亦关闭（D12/D13 为协议库层面）。
 - `docs/52`：0.5.0 漂移审计、R4/R2 证据、22/0/0 仅证明验收闭环。
 - `docs/53`：T1–T22 矩阵 22/0/0，是验收输入，不是冻结结论；LAN 主场景闭环，WAN 仅参考。
 - `docs/56`：P0 路线、R1/R3/R4/R2 状态；WAN 数据作为参考，不作门槛。

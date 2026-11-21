@@ -4,7 +4,7 @@
 //! 分片头、分片顺序和重组，不解码视频，也不依赖 QUIC 类型。真正的
 //! `send_datagram`/`recv_datagram` 由 `Connection` 实现。
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use crate::codec::Codec;
@@ -20,6 +20,11 @@ pub const VIDEO_DATAGRAM_PAYLOAD: usize = VIDEO_DATAGRAM_MTU - VIDEO_DATAGRAM_HE
 pub const MAX_VIDEO_FRAGMENTS: u16 = 1024;
 /// 分片头 flags 的 KEY 位。
 pub const VIDEO_DATAGRAM_KEY: u16 = 1 << 0;
+/// 分片头 flags 的 FEC parity 位；`frag_index` 此时表示 parity group 序号，
+/// `reserved` 表示 group 大小。
+pub const VIDEO_DATAGRAM_PARITY: u16 = 1 << 1;
+/// 默认每 16 个数据分片生成 1 个 XOR parity 分片。
+pub const VIDEO_DATAGRAM_FEC_GROUP: u8 = 16;
 
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoDatagramHeader {
@@ -35,6 +40,10 @@ pub struct VideoDatagramHeader {
 impl VideoDatagramHeader {
     pub fn is_key(&self) -> bool {
         self.flags & VIDEO_DATAGRAM_KEY != 0
+    }
+
+    pub fn is_parity(&self) -> bool {
+        self.flags & VIDEO_DATAGRAM_PARITY != 0
     }
 
     pub fn encode(&self) -> [u8; VIDEO_DATAGRAM_HEADER] {
@@ -85,6 +94,15 @@ impl VideoDatagramHeader {
                 index: self.frag_index,
                 count: self.frag_count,
             });
+        }
+        if self.is_parity() {
+            let group = u16::from(self.reserved);
+            if group < 2 || group > 64 {
+                return Err(VideoDatagramError::BadFecGroup(self.reserved));
+            }
+            if u32::from(self.frag_index) >= u32::from(self.frag_count) / u32::from(group) {
+                return Err(VideoDatagramError::BadFecGroup(self.reserved));
+            }
         }
         Ok(())
     }
@@ -167,9 +185,53 @@ pub fn fragment_video(
     Ok(out)
 }
 
+/// 在 `fragment_video` 的数据分片后追加 XOR FEC parity。
+///
+/// 只保护完整 group；最后一组不足 `group_size` 的尾片不生成 parity，避免
+/// 需要额外传输原始帧长度。每个 group 可恢复任意 1 个丢片。
+pub fn fragment_video_fec(
+    frame_id: u32,
+    pts_us: u64,
+    key: bool,
+    codec: Codec,
+    payload: &[u8],
+    group_size: u8,
+) -> Result<Vec<VideoDatagram>, VideoDatagramError> {
+    if !(2..=64).contains(&group_size) {
+        return Err(VideoDatagramError::BadFecGroup(group_size));
+    }
+    let mut out = fragment_video(frame_id, pts_us, key, codec, payload)?;
+    let count = out.len();
+    let group = usize::from(group_size);
+    let key_flag = if key { VIDEO_DATAGRAM_KEY } else { 0 };
+    for group_index in 0..(count / group) {
+        let start = group_index * group;
+        let mut parity = vec![0u8; VIDEO_DATAGRAM_PAYLOAD];
+        for index in start..start + group {
+            for (dst, src) in parity.iter_mut().zip(&out[index].payload) {
+                *dst ^= *src;
+            }
+        }
+        out.push(VideoDatagram {
+            header: VideoDatagramHeader {
+                frame_id,
+                frag_index: group_index as u16,
+                frag_count: count as u16,
+                flags: key_flag | VIDEO_DATAGRAM_PARITY,
+                codec: codec.id(),
+                reserved: group_size,
+                pts_us,
+            },
+            payload: parity,
+        });
+    }
+    Ok(out)
+}
+
 #[derive(Debug, Default)]
 pub struct VideoDatagramReassembler {
     pending: BTreeMap<u32, PendingFrame>,
+    completed: BTreeSet<u32>,
 }
 
 #[derive(Debug)]
@@ -180,6 +242,54 @@ struct PendingFrame {
     frag_count: u16,
     parts: Vec<Option<Vec<u8>>>,
     received: usize,
+    fec_group: u8,
+    parity: BTreeMap<u16, Vec<u8>>,
+}
+
+impl PendingFrame {
+    fn recover_fec(&mut self) {
+        let group = usize::from(self.fec_group);
+        if group == 0 {
+            return;
+        }
+        loop {
+            let mut recovered = false;
+            for (&group_index, parity) in &self.parity {
+                let start = group_index as usize * group;
+                if start + group > self.parts.len() {
+                    continue;
+                }
+                let missing: Vec<usize> = (start..start + group)
+                    .filter(|index| self.parts[*index].is_none())
+                    .collect();
+                if missing.len() != 1 {
+                    continue;
+                }
+                let target = missing[0];
+                let mut data = parity.clone();
+                for index in start..start + group {
+                    if index == target {
+                        continue;
+                    }
+                    if let Some(part) = &self.parts[index] {
+                        for (dst, src) in data.iter_mut().zip(part) {
+                            *dst ^= *src;
+                        }
+                    }
+                }
+                self.parts[target] = Some(data);
+                self.received += 1;
+                recovered = true;
+            }
+            if !recovered {
+                break;
+            }
+        }
+    }
+
+    fn is_complete(&self) -> bool {
+        self.received == self.parts.len()
+    }
 }
 
 impl VideoDatagramReassembler {
@@ -191,12 +301,29 @@ impl VideoDatagramReassembler {
         self.pending.len()
     }
 
+    /// 指定帧的缺片位图，按 64 位分组；最多 16 个字（1024 片）。
+    pub fn missing_words(&self, frame_id: u32) -> Vec<u64> {
+        let Some(frame) = self.pending.get(&frame_id) else {
+            return Vec::new();
+        };
+        let mut out = vec![0u64; frame.parts.len().div_ceil(64)];
+        for (index, part) in frame.parts.iter().enumerate() {
+            if part.is_none() {
+                out[index / 64] |= 1u64 << (index % 64);
+            }
+        }
+        out
+    }
+
     pub fn push(
         &mut self,
         datagram: VideoDatagram,
     ) -> Result<Option<VideoDatagramFrame>, VideoDatagramError> {
         let header = datagram.header;
         header.validate()?;
+        if self.completed.contains(&header.frame_id) {
+            return Ok(None);
+        }
         let entry = self
             .pending
             .entry(header.frame_id)
@@ -207,6 +334,8 @@ impl VideoDatagramReassembler {
                 frag_count: header.frag_count,
                 parts: vec![None; header.frag_count as usize],
                 received: 0,
+                fec_group: 0,
+                parity: BTreeMap::new(),
             });
         if entry.frag_count != header.frag_count
             || entry.key != header.is_key()
@@ -215,19 +344,41 @@ impl VideoDatagramReassembler {
         {
             return Err(VideoDatagramError::FrameMismatch(header.frame_id));
         }
-        let slot = &mut entry.parts[header.frag_index as usize];
-        match slot {
-            Some(existing) if existing == &datagram.payload => return Ok(None),
-            Some(_) => return Err(VideoDatagramError::DuplicateConflict(header.frame_id)),
-            None => {
-                *slot = Some(datagram.payload);
-                entry.received += 1;
+        if header.is_parity() {
+            if entry.fec_group != 0 && entry.fec_group != header.reserved {
+                return Err(VideoDatagramError::FecMismatch(header.frame_id));
+            }
+            entry.fec_group = header.reserved;
+            let slot = &mut entry.parity;
+            match slot.get(&header.frag_index) {
+                Some(existing) if existing == &datagram.payload => return Ok(None),
+                Some(_) => return Err(VideoDatagramError::DuplicateConflict(header.frame_id)),
+                None => {
+                    slot.insert(header.frag_index, datagram.payload);
+                }
+            }
+        } else {
+            let slot = &mut entry.parts[header.frag_index as usize];
+            match slot {
+                Some(existing) if existing == &datagram.payload => return Ok(None),
+                Some(_) => return Err(VideoDatagramError::DuplicateConflict(header.frame_id)),
+                None => {
+                    *slot = Some(datagram.payload);
+                    entry.received += 1;
+                }
             }
         }
-        if entry.received != entry.parts.len() {
+        entry.recover_fec();
+        if !entry.is_complete() {
             return Ok(None);
         }
         let pending = self.pending.remove(&header.frame_id).expect("entry exists");
+        self.completed.insert(header.frame_id);
+        while self.completed.len() > 1024 {
+            if let Some(oldest) = self.completed.iter().next().copied() {
+                self.completed.remove(&oldest);
+            }
+        }
         let mut payload = Vec::new();
         for part in pending.parts {
             payload.extend_from_slice(&part.expect("complete frame"));
@@ -251,6 +402,8 @@ pub enum VideoDatagramError {
     FrameTooLarge(usize),
     FrameMismatch(u32),
     DuplicateConflict(u32),
+    BadFecGroup(u8),
+    FecMismatch(u32),
 }
 
 impl fmt::Display for VideoDatagramError {
@@ -272,6 +425,8 @@ impl fmt::Display for VideoDatagramError {
             Self::DuplicateConflict(id) => {
                 write!(f, "video frame {id} has conflicting duplicate fragment")
             }
+            Self::BadFecGroup(group) => write!(f, "invalid video FEC group size {group}"),
+            Self::FecMismatch(id) => write!(f, "video frame {id} FEC metadata mismatch"),
         }
     }
 }
@@ -335,6 +490,49 @@ mod tests {
             reassembler.push(changed),
             Err(VideoDatagramError::FrameMismatch(11))
         );
+    }
+
+    #[test]
+    fn fec_recovers_one_missing_fragment_per_group() {
+        let payload = frame_payload(VIDEO_DATAGRAM_PAYLOAD * 17 + 5);
+        let fragments = fragment_video_fec(21, 7, true, Codec::H265, &payload, 8).unwrap();
+        assert_eq!(fragments.len(), 18 + 2);
+        let mut reassembler = VideoDatagramReassembler::new();
+        let mut frame = None;
+        for (index, datagram) in fragments.into_iter().enumerate() {
+            if index == 3 {
+                continue;
+            }
+            frame = reassembler.push(datagram).unwrap().or(frame);
+        }
+        let frame = frame.expect("FEC should recover the missing fragment");
+        assert_eq!(frame.frame_id, 21);
+        assert_eq!(frame.payload, payload);
+        assert_eq!(reassembler.pending_frames(), 0);
+    }
+
+    #[test]
+    fn large_frame_nack_covers_more_than_64_fragments() {
+        use crate::fragment::SliceRecovery;
+        let payload = frame_payload(VIDEO_DATAGRAM_PAYLOAD * 70);
+        let fragments = fragment_video(31, 9, true, Codec::H264, &payload).unwrap();
+        assert_eq!(fragments.len(), 70);
+        let mut reassembler = VideoDatagramReassembler::new();
+        for (index, datagram) in fragments.into_iter().enumerate() {
+            if index == 3 || index == 67 {
+                continue;
+            }
+            assert!(reassembler.push(datagram).unwrap().is_none());
+        }
+        let words = reassembler.missing_words(31);
+        assert_eq!(words.len(), 2);
+        let mut recovery = SliceRecovery::default();
+        let nack = recovery.observe_words(31, &words, 0).unwrap();
+        assert_eq!(nack.words().count(), 2);
+        assert_eq!(nack.missing_count(), 2);
+        let encoded = nack.encode();
+        assert_eq!(encoded.len(), 12 + 8);
+        assert_eq!(crate::plane::SliceNack::decode(&encoded).unwrap(), nack);
     }
 
     #[test]

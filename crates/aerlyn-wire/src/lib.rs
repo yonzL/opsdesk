@@ -8,7 +8,6 @@
 //! 本 crate 只做纯逻辑（无 IO、无编码器依赖）；真实 QUIC/TCP 由 `opsdesk-net` 实现。
 
 pub mod audio;
-pub mod backpressure;
 pub mod capabilities;
 pub mod caps;
 pub mod channel;
@@ -25,7 +24,6 @@ pub mod memory;
 pub mod message;
 pub mod payload;
 pub mod plane;
-pub mod plane_io;
 pub mod plane_message;
 pub mod quality;
 pub mod session;
@@ -40,10 +38,6 @@ pub mod video_datagram;
 pub use audio::{
     AudioPacket, AudioRed, JitterBuffer, JitterStats, AUDIO_FRAME_MS, AUDIO_RATE,
     DEFAULT_TARGET_MS, MAX_RED_PACKETS, MAX_RED_PAYLOAD, MAX_TARGET_MS, MIN_TARGET_MS,
-};
-pub use backpressure::{
-    BackpressureQueue, PlaneQueues, PushOutcome, QueueKind, QueuePolicy, QueueStats,
-    CONTROL_QUEUE_CAPACITY, CURSOR_QUEUE_CAPACITY, INPUT_QUEUE_CAPACITY, VIDEO_QUEUE_CAPACITY,
 };
 pub use capabilities::{CodecAbility, PreferCodec, SupportedDecoding, SupportedEncoding};
 pub use caps::{
@@ -90,7 +84,6 @@ pub use payload::{
     MAX_FILE_CHUNK, MAX_FILE_ERROR_DETAIL,
 };
 pub use plane::*;
-pub use plane_io::{DecodedPlaneEvent, PlaneEvent, PlaneIo};
 pub use plane_message::{PlaneMessage, PlaneMessageError};
 pub use quality::QualityMode;
 pub use session::{Role, SessionState};
@@ -110,10 +103,10 @@ pub use transfer::{
     MAX_CLIP_BYTES, MAX_FILE_BITMAP_BYTES, MAX_FILE_BLOCK, MAX_FILE_BLOCKS, MAX_FILE_BYTES,
     MIN_FILE_BLOCK,
 };
-pub use transport::Connection;
-pub use transport::{TCP_MAX_VIDEO_FPS, TCP_MAX_VIDEO_KBPS};
+pub use transport::MessageIo;
 pub use video_datagram::{
-    fragment_video as fragment_video_datagram, VideoDatagram, VideoDatagramError,
-    VideoDatagramFrame, VideoDatagramHeader, VideoDatagramReassembler, MAX_VIDEO_FRAGMENTS,
-    VIDEO_DATAGRAM_HEADER, VIDEO_DATAGRAM_KEY, VIDEO_DATAGRAM_MTU, VIDEO_DATAGRAM_PAYLOAD,
+    fragment_video as fragment_video_datagram, fragment_video_fec as fragment_video_fec_datagram,
+    VideoDatagram, VideoDatagramError, VideoDatagramFrame, VideoDatagramHeader,
+    VideoDatagramReassembler, MAX_VIDEO_FRAGMENTS, VIDEO_DATAGRAM_HEADER, VIDEO_DATAGRAM_KEY,
+    VIDEO_DATAGRAM_MTU, VIDEO_DATAGRAM_PAYLOAD,
 };

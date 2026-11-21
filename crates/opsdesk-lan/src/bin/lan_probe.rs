@@ -10,18 +10,18 @@ use std::sync::{Arc, Mutex};
 use std::thread;
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
+use aerlyn_wire::{
+    bit_depth, chroma, type_id, ClientConfig as HandshakeClientConfig, Codec, CodecCap,
+    CodecConfig, ControlMessage, FileAck, FileChunk, FileChunkZstdPayload, FileEnd,
+    FileWindowConfig, MessageIo, Ping, ResumeSnapshot, SelectedCodec, ServerConfig, Session,
+    Signer, TicketStore, Verifier, VideoConfig, CH_FILE, CH_VIDEO,
+};
 use anyhow::{anyhow, bail, Context, Result};
-use opsdesk_client_core::{ClientConfig, ClientResumeState, ClientSession};
+use opsdesk_client_core::{ClientConfig, ClientError, ClientResumeState, ClientSession};
 use opsdesk_net::plane_conn::{PlaneConnection, DEFAULT_MULTISTREAM};
 use opsdesk_net::reconnect::{run_with_reconnect, ReconnectPolicy};
 use opsdesk_net::sync_conn::QuicConnection;
-use opsdesk_net::{client_endpoint_with_ca, server_endpoint_from_pem_on};
-use aerlyn_wire::{
-    bit_depth, chroma, type_id, ClientConfig as HandshakeClientConfig, Codec, CodecCap,
-    CodecConfig, Connection, ControlMessage, FileAck, FileChunk, FileChunkZstdPayload, FileEnd,
-    Ping, PlaneEvent, ResumeSnapshot, SelectedCodec, ServerConfig, Session, Signer, TicketStore,
-    Verifier, VideoConfig, CH_FILE, CH_VIDEO,
-};
+use opsdesk_net::{client_endpoint_with_ca, server_endpoint_from_pem_on, PlaneEvent};
 use opsdesk_service::{AdmissionLimiter, FileRecvSink, FileSendStream, HostSession, ServiceConfig};
 use tokio::runtime::{Builder, Handle};
 
@@ -30,7 +30,7 @@ enum Transport {
     Multi(PlaneConnection),
 }
 
-impl Connection for Transport {
+impl MessageIo for Transport {
     fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         match self {
             Self::Single(conn) => conn.recv(),
@@ -45,10 +45,61 @@ impl Connection for Transport {
         }
     }
 
+    fn recv_timeout(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
+        match self {
+            Self::Single(conn) => conn.recv_timeout(timeout),
+            Self::Multi(conn) => conn.recv_timeout(timeout),
+        }
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Single(conn) => conn.flush(),
+            Self::Multi(conn) => conn.flush(),
+        }
+    }
+
     fn close(&mut self) -> io::Result<()> {
         match self {
             Self::Single(conn) => conn.close(),
             Self::Multi(conn) => conn.close(),
+        }
+    }
+}
+
+impl opsdesk_net::Transport for Transport {
+    fn last_channel(&self) -> Option<u8> {
+        match self {
+            Self::Single(conn) => conn.last_channel(),
+            Self::Multi(conn) => conn.last_channel(),
+        }
+    }
+
+    fn supports_async_video(&self) -> bool {
+        match self {
+            Self::Single(conn) => conn.supports_async_video(),
+            Self::Multi(conn) => conn.supports_async_video(),
+        }
+    }
+
+    fn send_video_batch(&mut self, frames: Vec<Vec<u8>>) -> io::Result<()> {
+        match self {
+            Self::Single(conn) => conn.send_video_batch(frames),
+            Self::Multi(conn) => conn.send_video_batch(frames),
+        }
+    }
+
+    fn set_stream_priorities(&mut self, priorities: [i32; 8]) -> io::Result<()> {
+        match self {
+            Self::Single(conn) => conn.set_stream_priorities(priorities),
+            Self::Multi(conn) => conn.set_stream_priorities(priorities),
+        }
+    }
+
+    fn stream_priorities(&self) -> Option<[i32; 8]> {
+        match self {
+            Self::Single(conn) => conn.stream_priorities(),
+            Self::Multi(conn) => conn.stream_priorities(),
         }
     }
 }
@@ -225,12 +276,28 @@ fn serve_file_conn(
     size: u64,
     zstd: bool,
     multi: bool,
+    adaptive: bool,
+    rtt_ms: u32,
+    kbps: u32,
 ) -> Result<()> {
     let transport = accept_transport(conn, handle, multi)?;
     let mut host = HostSession::accept(transport, &service_config(), &FakeVerifier)
         .map_err(|e| anyhow!("HostSession::accept: {e:?}"))?;
-    let mut sink = FileRecvSink::create(out_path, size, 64 << 10, 8)?;
-    println!("SERVER_FILE_READY out={} size={}", out_path.display(), size);
+    let config = if adaptive {
+        FileWindowConfig::adaptive(size, rtt_ms, kbps)?
+    } else {
+        FileWindowConfig::with_block(size, 64 << 10, 8)?
+    };
+    let block = config.block_size;
+    let credit = config.credit;
+    let mut sink = FileRecvSink::create(out_path, size, block, credit)?;
+    println!(
+        "SERVER_FILE_READY out={} size={} block={} credit={}",
+        out_path.display(),
+        size,
+        block,
+        credit
+    );
 
     let mut chunks = 0u64;
     loop {
@@ -260,6 +327,13 @@ fn serve_file_conn(
                     let end = FileEnd::decode(&frame.payload)
                         .map_err(|e| anyhow!("FileEnd::decode: {e}"))?;
                     sink.finish(end)?;
+                    host.send_control(&ControlMessage::Ping(Ping {
+                        seq: u32::MAX,
+                        ts_ms: 0,
+                    }))
+                    .map_err(|e| anyhow!("send_file_done_ping: {e:?}"))?;
+                    host.flush()
+                        .map_err(|e| anyhow!("flush_file_done_ping: {e:?}"))?;
                     println!(
                         "SERVER_FILE_OK chunks={} zstd={} path={}",
                         chunks,
@@ -304,6 +378,9 @@ fn serve_send_file_conn(
     zstd: bool,
     level: i32,
     multi: bool,
+    adaptive: bool,
+    rtt_ms: u32,
+    kbps: u32,
 ) -> Result<()> {
     let transport = accept_transport(conn, handle, multi)?;
     let mut host = HostSession::accept(transport, &service_config(), &FakeVerifier)
@@ -311,12 +388,20 @@ fn serve_send_file_conn(
     let size = std::fs::metadata(source)
         .with_context(|| format!("stat {}", source.display()))?
         .len();
-    let mut stream = FileSendStream::open(source, 64 << 10, 8)?;
+    let mut stream = if adaptive {
+        FileSendStream::open_adaptive(source, rtt_ms, kbps)?
+    } else {
+        FileSendStream::open(source, 64 << 10, 8)?
+    };
     println!(
-        "SERVER_SEND_READY path={} size={} zstd={}",
+        "SERVER_SEND_READY path={} size={} zstd={} adaptive={} rtt_ms={} kbps={} block={}",
         source.display(),
         size,
-        zstd
+        zstd,
+        adaptive,
+        rtt_ms,
+        kbps,
+        stream.window().config().block_size
     );
     let end = if zstd {
         host.send_file_stream_zstd(&mut stream, level)
@@ -325,12 +410,22 @@ fn serve_send_file_conn(
         host.send_file_stream(&mut stream)
             .map_err(|e| anyhow!("send_file_stream: {e:?}"))?
     };
+    host.flush().map_err(|e| anyhow!("flush_file_end: {e:?}"))?;
+    loop {
+        match host.recv_timeout(Duration::from_secs(5)) {
+            Ok(PlaneEvent::Control(ControlMessage::Ping(ping))) if ping.seq == u32::MAX => break,
+            Ok(_) => continue,
+            Err(e) => return Err(anyhow!("wait file completion: {e:?}")),
+        }
+    }
     println!(
         "SERVER_SEND_OK path={} size={} sha256={}",
         source.display(),
         size,
         hex(&end.sha256)
     );
+    host.close()
+        .map_err(|e| anyhow!("HostSession::close: {e:?}"))?;
     Ok(())
 }
 
@@ -353,6 +448,15 @@ fn run_server(args: &[String]) -> Result<()> {
         .parse()
         .context("--level")?;
     let multi = multi_enabled(args);
+    let adaptive_file = !args.iter().any(|a| a == "--fixed-file");
+    let file_rtt_ms: u32 = arg_value(args, "--file-rtt-ms")
+        .unwrap_or_else(|| "50".into())
+        .parse()
+        .context("--file-rtt-ms")?;
+    let file_kbps: u32 = arg_value(args, "--file-kbps")
+        .unwrap_or_else(|| "100000".into())
+        .parse()
+        .context("--file-kbps")?;
     if out.is_some() != size.is_some() {
         bail!("--out and --size must be used together");
     }
@@ -401,12 +505,28 @@ fn run_server(args: &[String]) -> Result<()> {
             thread::spawn(move || {
                 let _lease = lease;
                 let result = match (&source, &out, size) {
-                    (Some(path), _, _) => {
-                        serve_send_file_conn(conn, handle, path, zstd, level, multi)
-                    }
-                    (None, Some(path), Some(size)) => {
-                        serve_file_conn(conn, handle, path, size, zstd, multi)
-                    }
+                    (Some(path), _, _) => serve_send_file_conn(
+                        conn,
+                        handle,
+                        path,
+                        zstd,
+                        level,
+                        multi,
+                        adaptive_file,
+                        file_rtt_ms,
+                        file_kbps,
+                    ),
+                    (None, Some(path), Some(size)) => serve_file_conn(
+                        conn,
+                        handle,
+                        path,
+                        size,
+                        zstd,
+                        multi,
+                        adaptive_file,
+                        file_rtt_ms,
+                        file_kbps,
+                    ),
                     _ => serve_conn(conn, handle, &saved, &store, multi),
                 };
                 if let Err(e) = result {
@@ -579,22 +699,39 @@ fn run_recv_file(args: &[String]) -> Result<()> {
         .ok_or_else(|| anyhow!("--size is required"))?
         .parse()
         .context("--size")?;
-    let block: u32 = arg_value(args, "--block")
-        .unwrap_or_else(|| (64 << 10).to_string())
+    let block_override = arg_value(args, "--block")
+        .map(|value| value.parse::<u32>().context("--block"))
+        .transpose()?;
+    let adaptive = !args.iter().any(|a| a == "--fixed-file");
+    let rtt_ms: u32 = arg_value(args, "--file-rtt-ms")
+        .unwrap_or_else(|| "50".into())
         .parse()
-        .context("--block")?;
+        .context("--file-rtt-ms")?;
+    let kbps: u32 = arg_value(args, "--file-kbps")
+        .unwrap_or_else(|| "100000".into())
+        .parse()
+        .context("--file-kbps")?;
+    let (block, credit) = if let Some(block) = block_override {
+        (block, 8)
+    } else if adaptive {
+        let config = FileWindowConfig::adaptive(size, rtt_ms, kbps)?;
+        (config.block_size, config.credit)
+    } else {
+        (64 << 10, 8)
+    };
     let zstd = args.iter().any(|a| a == "--zstd");
     let level: i32 = arg_value(args, "--level")
         .unwrap_or_else(|| "3".into())
         .parse()
         .context("--level")?;
     let (_runtime, _endpoint, mut client) = connect_client(args)?;
-    let mut sink = FileRecvSink::create(&out, size, block, 8)?;
+    let mut sink = FileRecvSink::create(&out, size, block, credit)?;
     println!(
-        "CLIENT_RECV_READY out={} size={} block={} zstd={} level={}",
+        "CLIENT_RECV_READY out={} size={} block={} credit={} zstd={} level={}",
         out.display(),
         size,
         block,
+        credit,
         zstd,
         level
     );
@@ -608,6 +745,15 @@ fn run_recv_file(args: &[String]) -> Result<()> {
             .map_err(|e| anyhow!("recv_file_chunks: {e:?}"))?
     };
     sink.finish(end.clone())?;
+    client
+        .send_control(&ControlMessage::Ping(Ping {
+            seq: u32::MAX,
+            ts_ms: 0,
+        }))
+        .map_err(|e| anyhow!("send_file_completion: {e:?}"))?;
+    client
+        .flush()
+        .map_err(|e| anyhow!("flush_file_completion: {e:?}"))?;
     println!(
         "CLIENT_RECV_OK out={} size={} sha256={}",
         out.display(),
@@ -642,13 +788,32 @@ fn run_send_file(args: &[String]) -> Result<()> {
         .unwrap_or_else(|| "3".into())
         .parse()
         .context("--level")?;
+    let adaptive = !args.iter().any(|a| a == "--fixed-file");
+    let rtt_ms: u32 = arg_value(args, "--file-rtt-ms")
+        .unwrap_or_else(|| "50".into())
+        .parse()
+        .context("--file-rtt-ms")?;
+    let kbps: u32 = arg_value(args, "--file-kbps")
+        .unwrap_or_else(|| "100000".into())
+        .parse()
+        .context("--file-kbps")?;
     let (_runtime, _endpoint, mut client) = connect_client(args)?;
-    let mut stream = FileSendStream::open(&path, block, 8)?;
+    let mut stream = if adaptive {
+        FileSendStream::open_adaptive(&path, rtt_ms, kbps)?
+    } else {
+        FileSendStream::open(&path, block, 8)?
+    };
+    let actual_block = stream.window().config().block_size;
+    let actual_credit = stream.window().config().credit;
     println!(
-        "CLIENT_FILE_START path={} size={} block={} zstd={} level={}",
+        "CLIENT_FILE_START path={} size={} block={} credit={} adaptive={} rtt_ms={} kbps={} zstd={} level={}",
         path.display(),
         size,
-        block,
+        actual_block,
+        actual_credit,
+        adaptive,
+        rtt_ms,
+        kbps,
         zstd,
         level
     );
@@ -675,6 +840,20 @@ fn run_send_file(args: &[String]) -> Result<()> {
             client
                 .send_file_end(&end)
                 .map_err(|e| anyhow!("send_file_end: {e:?}"))?;
+            let deadline = Instant::now() + Duration::from_secs(5);
+            loop {
+                if Instant::now() >= deadline {
+                    bail!("timed out waiting for file completion");
+                }
+                match client.recv_timeout(Duration::from_millis(500)) {
+                    Ok(PlaneEvent::Control(ControlMessage::Ping(ping))) if ping.seq == u32::MAX => {
+                        break;
+                    }
+                    Ok(_) => continue,
+                    Err(ClientError::Io(e)) if e.kind() == io::ErrorKind::WouldBlock => continue,
+                    Err(e) => return Err(anyhow!("recv file completion: {e:?}")),
+                }
+            }
             println!("CLIENT_FILE_OK path={} size={}", path.display(), size);
             return Ok(());
         }
@@ -740,6 +919,6 @@ fn main() -> Result<()> {
         Some("probe") => run_probe(&args),
         Some("send-file") => run_send_file(&args),
         Some("recv-file") => run_recv_file(&args),
-        _ => bail!("usage: lan_probe server|client|probe|send-file|recv-file [--bind ADDR] [--addr ADDR] [--cert FILE] [--key FILE] [--ca FILE] [--out FILE --size N] [--source FILE] [--path FILE] [--single-stream]"),
+        _ => bail!("usage: lan_probe server|client|probe|send-file|recv-file [--bind ADDR] [--addr ADDR] [--cert FILE] [--key FILE] [--ca FILE] [--out FILE --size N] [--source FILE] [--path FILE] [--block N] [--fixed-file] [--file-rtt-ms N] [--file-kbps N] [--single-stream]"),
     }
 }

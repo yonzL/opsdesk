@@ -124,6 +124,10 @@ pub struct FileOffer {
     pub sha256: Vec<u8>,
     #[serde(default = "default_block_size")]
     pub block_size: u32,
+    /// 发送方希望接收方广告的未确认块窗口；接收方必须采纳，否则自适应窗口
+    /// 会在第一条 ack 后被固定窗口覆盖。
+    #[serde(default = "default_file_credit")]
+    pub credit: u16,
     #[serde(default)]
     pub block_sha_root: Vec<u8>,
     #[serde(default)]
@@ -141,6 +145,9 @@ pub struct FileOffer {
 
 fn default_block_size() -> u32 {
     1 << 20
+}
+fn default_file_credit() -> u16 {
+    crate::transfer::DEFAULT_FILE_CREDIT
 }
 fn default_conflict() -> u8 {
     1
@@ -264,6 +271,57 @@ pub struct FileCancel {
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipPull {}
 
+/// 剪贴板格式值域。值在线路上仍是 `u16`；未知值保留给未来扩展，
+/// 但核心五种格式在此固定，避免各端各自猜。
+pub mod clip_format {
+    pub const TEXT: u16 = 0;
+    pub const RTF: u16 = 1;
+    pub const HTML: u16 = 2;
+    pub const PNG: u16 = 3;
+    pub const DIB: u16 = 4;
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ClipFormat {
+    Text,
+    Rtf,
+    Html,
+    Png,
+    Dib,
+    Unknown(u16),
+}
+
+impl ClipFormat {
+    pub fn from_u16(value: u16) -> Self {
+        match value {
+            clip_format::TEXT => Self::Text,
+            clip_format::RTF => Self::Rtf,
+            clip_format::HTML => Self::Html,
+            clip_format::PNG => Self::Png,
+            clip_format::DIB => Self::Dib,
+            other => Self::Unknown(other),
+        }
+    }
+
+    pub fn as_u16(self) -> u16 {
+        match self {
+            Self::Text => clip_format::TEXT,
+            Self::Rtf => clip_format::RTF,
+            Self::Html => clip_format::HTML,
+            Self::Png => clip_format::PNG,
+            Self::Dib => clip_format::DIB,
+            Self::Unknown(v) => v,
+        }
+    }
+
+    pub fn is_known(self) -> bool {
+        !matches!(self, Self::Unknown(_))
+    }
+}
+
+/// 单个剪贴板条目的上限（协议块窗口）。
+pub const MAX_CLIP_TOTAL_BYTES: u64 = 64 << 20;
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipItem {
     pub format: u16,
@@ -272,12 +330,43 @@ pub struct ClipItem {
     pub sha256_prefix: Vec<u8>,
 }
 
+impl ClipItem {
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if !ClipFormat::from_u16(self.format).is_known() {
+            return Err("unknown clipboard format");
+        }
+        if self.size == 0 || u64::from(self.size) > u64::from(crate::transfer::MAX_CLIP_BYTES) {
+            return Err("clipboard item size must be 1..=16 MiB");
+        }
+        Ok(())
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct ClipOffer {
     pub seq: u32,
     /// 1 = client，2 = host。
     pub owner: u8,
     pub items: Vec<ClipItem>,
+}
+
+impl ClipOffer {
+    pub fn total_bytes(&self) -> u64 {
+        self.items.iter().map(|item| u64::from(item.size)).sum()
+    }
+
+    pub fn validate(&self) -> Result<(), &'static str> {
+        if self.items.is_empty() {
+            return Err("clipboard offer has no items");
+        }
+        if self.total_bytes() > MAX_CLIP_TOTAL_BYTES {
+            return Err("clipboard aggregate exceeds 64 MiB");
+        }
+        for item in &self.items {
+            item.validate()?;
+        }
+        Ok(())
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -341,6 +430,42 @@ pub struct PlanePriorities {
     pub priorities: [i32; 8],
     #[serde(default)]
     pub ack: bool,
+}
+
+/// 默认平面权重：control/input/video/file/cursor/audio/feedback/clipboard。
+pub const DEFAULT_PLANE_PRIORITIES: [i32; 8] = [100, 90, 50, 10, 60, 40, 30, 20];
+
+/// 依据各平面 backlog 调整权重；只改调度，不改线格式。
+#[derive(Debug, Clone)]
+pub struct AdaptivePriorities {
+    base: [i32; 8],
+    ema: [f64; 8],
+}
+
+impl AdaptivePriorities {
+    pub fn new(base: [i32; 8]) -> Self {
+        Self {
+            base,
+            ema: [0.0; 8],
+        }
+    }
+
+    pub fn observe(&mut self, backlog_bytes: [u64; 8]) -> [i32; 8] {
+        for (i, bytes) in backlog_bytes.into_iter().enumerate() {
+            let mb = bytes as f64 / (1024.0 * 1024.0);
+            self.ema[i] = self.ema[i] * 0.7 + mb * 0.3;
+        }
+        let video = self.ema[2];
+        let bulk = self.ema[3] + self.ema[5] + self.ema[7];
+        let mut out = self.base;
+        out[1] += (video * 6.0).min(30.0) as i32;
+        out[2] += (video * 10.0).min(40.0) as i32;
+        out[3] = (out[3] - (bulk * 5.0).min(10.0) as i32).max(1);
+        out[4] += (video * 2.0).min(10.0) as i32;
+        out[5] = (out[5] - (bulk * 8.0).min(20.0) as i32).max(1);
+        out[7] = (out[7] - (bulk * 4.0).min(10.0) as i32).max(1);
+        out
+    }
 }
 
 /// 恢复票；TTL 300 s，单次使用，恢复成功即换新票（V3 §9.3）。
@@ -583,6 +708,18 @@ mod tests {
     }
 
     #[test]
+    fn adaptive_priorities_raise_video_and_lower_bulk_under_backlog() {
+        let mut p = AdaptivePriorities::new(DEFAULT_PLANE_PRIORITIES);
+        assert_eq!(p.observe([0; 8]), DEFAULT_PLANE_PRIORITIES);
+        let video = p.observe([0, 0, 4 << 20, 8 << 20, 0, 2 << 20, 0, 2 << 20]);
+        assert!(video[2] > DEFAULT_PLANE_PRIORITIES[2]);
+        assert!(video[1] > DEFAULT_PLANE_PRIORITIES[1]);
+        assert!(video[3] < DEFAULT_PLANE_PRIORITIES[3]);
+        assert!(video[5] < DEFAULT_PLANE_PRIORITIES[5]);
+        assert!(video[7] < DEFAULT_PLANE_PRIORITIES[7]);
+    }
+
+    #[test]
     fn file_list_limit_is_bounded() {
         let good = FileList {
             task_id: 1,
@@ -608,6 +745,53 @@ mod tests {
             .validate(),
             Err("FileList.limit must be 1..=2000")
         );
+    }
+
+    #[test]
+    fn clipboard_format_domain_is_explicit() {
+        assert_eq!(ClipFormat::from_u16(clip_format::TEXT), ClipFormat::Text);
+        assert_eq!(ClipFormat::from_u16(clip_format::DIB), ClipFormat::Dib);
+        assert!(!ClipFormat::from_u16(99).is_known());
+        assert_eq!(ClipFormat::from_u16(99).as_u16(), 99);
+    }
+
+    #[test]
+    fn clipboard_offer_enforces_aggregate_budget() {
+        let item = |format| ClipItem {
+            format,
+            size: 16 << 20,
+            sha256_prefix: Vec::new(),
+        };
+        let at_limit = ClipOffer {
+            seq: 1,
+            owner: 1,
+            items: vec![
+                item(clip_format::TEXT),
+                item(clip_format::RTF),
+                item(clip_format::HTML),
+                item(clip_format::PNG),
+            ],
+        };
+        assert_eq!(at_limit.total_bytes(), MAX_CLIP_TOTAL_BYTES);
+        assert_eq!(at_limit.validate(), Ok(()));
+
+        let over = ClipOffer {
+            items: vec![
+                item(clip_format::TEXT),
+                item(clip_format::RTF),
+                item(clip_format::HTML),
+                item(clip_format::PNG),
+                item(clip_format::DIB),
+            ],
+            ..at_limit.clone()
+        };
+        assert_eq!(over.validate(), Err("clipboard aggregate exceeds 64 MiB"));
+
+        let bad_format = ClipOffer {
+            items: vec![item(99)],
+            ..at_limit
+        };
+        assert_eq!(bad_format.validate(), Err("unknown clipboard format"));
     }
 
     #[test]

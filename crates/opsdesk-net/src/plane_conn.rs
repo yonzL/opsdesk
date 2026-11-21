@@ -26,7 +26,7 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::thread::{self, JoinHandle};
 use std::time::Duration;
 
-use aerlyn_wire::Connection as _;
+use aerlyn_wire::MessageIo as _;
 use quinn::{Connection, ReadExactError, RecvStream, SendStream};
 use tokio::runtime::Handle;
 
@@ -74,19 +74,8 @@ impl VideoMailbox {
         Ok(())
     }
 
-    fn pop(&self) -> Option<Vec<Vec<u8>>> {
+    fn try_pop(&self) -> Option<Vec<Vec<u8>>> {
         let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
-        if let Some(frames) = queue.pop_front() {
-            return Some(frames);
-        }
-        if self.closed.load(Ordering::SeqCst) {
-            return None;
-        }
-        let (next, _) = self
-            .ready
-            .wait_timeout(queue, Duration::from_millis(2))
-            .unwrap_or_else(|e| e.into_inner());
-        queue = next;
         queue.pop_front()
     }
 
@@ -102,6 +91,7 @@ impl VideoMailbox {
 
 enum WriteCommand {
     Message(Vec<u8>),
+    Wake,
     Replace {
         channel: usize,
         send: Arc<Mutex<SendStream>>,
@@ -151,6 +141,7 @@ impl PlaneWriter {
                 };
                 self.write_message(&bytes, channel as usize)
             }
+            WriteCommand::Wake => Ok(()),
             WriteCommand::Replace { channel, send } => {
                 self.senders[channel] = send;
                 Ok(())
@@ -184,7 +175,7 @@ impl PlaneWriter {
 
     fn run(mut self) {
         loop {
-            if let Some(frames) = self.video.pop() {
+            if let Some(frames) = self.video.try_pop() {
                 if let Err(e) = self.write_video(frames) {
                     self.set_error(e);
                     break;
@@ -202,7 +193,7 @@ impl PlaneWriter {
             };
             let command = match command {
                 Some(command) => command,
-                None => match self.rx.recv_timeout(Duration::from_millis(2)) {
+                None => match self.rx.recv_timeout(Duration::from_millis(10)) {
                     Ok(command) => command,
                     Err(mpsc::RecvTimeoutError::Timeout) => continue,
                     Err(mpsc::RecvTimeoutError::Disconnected) => break,
@@ -575,7 +566,7 @@ fn read_message(recv: &mut RecvStream, handle: &Handle) -> io::Result<Option<Vec
     Ok(Some(body))
 }
 
-impl aerlyn_wire::Connection for PlaneConnection {
+impl aerlyn_wire::MessageIo for PlaneConnection {
     fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         if let Some((channel, body)) = self.pending.pop_front() {
             self.last_channel = Some(channel);
@@ -595,6 +586,10 @@ impl aerlyn_wire::Connection for PlaneConnection {
                 Err(mpsc::RecvTimeoutError::Disconnected) => return Ok(None),
             }
         }
+    }
+
+    fn recv_control(&mut self) -> io::Result<Option<Vec<u8>>> {
+        <Self as crate::Transport>::recv_channel(self, aerlyn_wire::channel::CH_CONTROL)
     }
 
     fn recv_timeout(&mut self, timeout: Duration) -> io::Result<Option<Vec<u8>>> {
@@ -636,6 +631,68 @@ impl aerlyn_wire::Connection for PlaneConnection {
         }
     }
 
+    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
+        let Some(&channel) = bytes.first() else {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty message"));
+        };
+        if channel as usize >= PLANES {
+            return Err(io::Error::new(io::ErrorKind::InvalidInput, "channel > 7"));
+        }
+        if let Some(error) = self
+            .writer_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clone()
+        {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
+        }
+        let tx = if matches!(channel, 3 | 5 | 6 | 7) {
+            &self.bulk_tx
+        } else {
+            &self.write_tx
+        };
+        tx.send(WriteCommand::Message(bytes.to_vec()))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed"))
+    }
+
+    fn flush(&mut self) -> io::Result<()> {
+        let (tx, rx) = mpsc::channel();
+        self.write_tx
+            .send(WriteCommand::Flush(tx))
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed"))?;
+        rx.recv()
+            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed while flushing"))
+    }
+
+    fn close(&mut self) -> io::Result<()> {
+        for stop in &self.reader_stops {
+            stop.store(true, Ordering::SeqCst);
+        }
+        let _ = self.write_tx.send(WriteCommand::Shutdown);
+        // Let the writer finish every send stream first. Closing the QUIC
+        // connection earlier discards the tail of the last stream (notably
+        // FileEnd), which surfaces as UnexpectedEof on the peer.
+        if let Some(writer) = self.writer.take() {
+            let _ = writer.join();
+        }
+        self.conn.close(0u32.into(), b"aerlyn plane closed");
+        self.video_mailbox.close();
+        for reader in self.readers.drain(..) {
+            let _ = reader.join();
+        }
+        if let Some(error) = self
+            .writer_error
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .take()
+        {
+            return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
+        }
+        Ok(())
+    }
+}
+
+impl crate::Transport for PlaneConnection {
     fn last_channel(&self) -> Option<u8> {
         self.last_channel
     }
@@ -677,39 +734,6 @@ impl aerlyn_wire::Connection for PlaneConnection {
         }
     }
 
-    fn send(&mut self, bytes: &[u8]) -> io::Result<()> {
-        let Some(&channel) = bytes.first() else {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "empty message"));
-        };
-        if channel as usize >= PLANES {
-            return Err(io::Error::new(io::ErrorKind::InvalidInput, "channel > 7"));
-        }
-        if let Some(error) = self
-            .writer_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
-        {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
-        }
-        let tx = if matches!(channel, 3 | 5 | 6 | 7) {
-            &self.bulk_tx
-        } else {
-            &self.write_tx
-        };
-        tx.send(WriteCommand::Message(bytes.to_vec()))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed"))
-    }
-
-    fn flush(&mut self) -> io::Result<()> {
-        let (tx, rx) = mpsc::channel();
-        self.write_tx
-            .send(WriteCommand::Flush(tx))
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed"))?;
-        rx.recv()
-            .map_err(|_| io::Error::new(io::ErrorKind::BrokenPipe, "writer closed while flushing"))
-    }
-
     fn supports_async_video(&self) -> bool {
         true
     }
@@ -718,33 +742,8 @@ impl aerlyn_wire::Connection for PlaneConnection {
         if frames.is_empty() {
             return Ok(());
         }
-        self.video_mailbox.push(frames)
-    }
-
-    fn close(&mut self) -> io::Result<()> {
-        for stop in &self.reader_stops {
-            stop.store(true, Ordering::SeqCst);
-        }
-        let _ = self.write_tx.send(WriteCommand::Shutdown);
-        // Close the QUIC connection before joining the writer/readers: a writer
-        // blocked on stream flow control would otherwise wait for the peer,
-        // while the peer waits for this side's close.
-        self.conn.close(0u32.into(), b"aerlyn plane closed");
-        if let Some(writer) = self.writer.take() {
-            let _ = writer.join();
-        }
-        self.video_mailbox.close();
-        for reader in self.readers.drain(..) {
-            let _ = reader.join();
-        }
-        if let Some(error) = self
-            .writer_error
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .take()
-        {
-            return Err(io::Error::new(io::ErrorKind::BrokenPipe, error));
-        }
+        self.video_mailbox.push(frames)?;
+        let _ = self.write_tx.send(WriteCommand::Wake);
         Ok(())
     }
 }
@@ -760,9 +759,9 @@ mod tests {
         mailbox.push(vec![vec![2, 1], vec![2, 2]]).unwrap();
         mailbox.push(vec![vec![3, 1], vec![3, 2]]).unwrap();
         assert_eq!(mailbox.dropped(), 2);
-        let latest = mailbox.pop().expect("latest batch");
+        let latest = mailbox.try_pop().expect("latest batch");
         assert_eq!(latest, vec![vec![3, 1], vec![3, 2]]);
         mailbox.close();
-        assert!(mailbox.pop().is_none());
+        assert!(mailbox.try_pop().is_none());
     }
 }

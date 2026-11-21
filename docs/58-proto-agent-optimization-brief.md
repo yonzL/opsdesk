@@ -17,7 +17,7 @@
 | 项 | 值 |
 |---|---|
 | 源码 | **11,385 行 / 28 个模块**（不含 `tests/`） |
-| 测试 | **173 全绿**（proto 单 crate）；含 service/client-core/net 为 291 passed + 4 ignored |
+| 测试 | **173 全绿**（proto 单 crate）；含 service/client-core/net 为 306 passed + 4 ignored |
 | 依赖 | `serde` + `serde_json` —— 零 IO、零 OS、零加密依赖 |
 | 消息类型 | **53 条结构化 control + Unknown**（`control_dispatch!` 单表生成） |
 | 新增模块 | `fragment.rs`（视频切片重组）、`abr.rs`（三档 ABR）、`media_window.rs`(在途窗口)、`timing.rs`（RTT/时钟）、`timeouts.rs`（7 阶段超时）、`caps.rs`（视频能力位） |
@@ -36,7 +36,7 @@
 **复现命令**
 
 ```bash
-cargo test -p aerlyn-wire --offline                  # 期望 173 passed
+cargo test -p aerlyn-wire --offline                  # 期望 185 passed
 cargo clippy -p aerlyn-wire --offline -- -D warnings # 期望 clean
 cargo test --workspace --offline --exclude opsdesk-ui   # UI 需 --features ui，故排除
 ```
@@ -149,7 +149,7 @@ done; echo
 - 流 id 仍不暴露；`read_exact` 由 `docs/45` §7.10.1 的消息边界硬契约和实现内部长度前缀覆盖。
 - `PlaneConnection::set_stream_priorities`/`stream_priorities` 同时接入 D23。
 
-**证据**：`crates/opsdesk-net/src/plane_conn.rs` 的超时/最后 channel/优先级断言；五包 291 passed。
+**证据**：`crates/opsdesk-net/src/plane_conn.rs` 的超时/最后 channel/优先级断言；五包 306 passed。
 
 ---
 
@@ -197,7 +197,7 @@ docs/58-aerlyn-wire-conformance-and-roadmap.md  ← 65 条条款符合性审计�
 # 规模与测试
 find crates/aerlyn-wire/src -name '*.rs' | wc -l                        # 28
 find crates/aerlyn-wire/src -name '*.rs' -print0 | xargs -0 cat | wc -l # 11,385
-cargo test -p aerlyn-wire --offline 2>&1 | tail -3                      # 173 passed
+cargo test -p aerlyn-wire --offline 2>&1 | tail -3                      # 185 passed
 
 # 已关闭项的守卫（全为 0 / 空）
 grep -c "value.clone()" crates/aerlyn-wire/src/message.rs               # 0

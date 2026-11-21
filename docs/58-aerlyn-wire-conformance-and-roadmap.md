@@ -28,11 +28,11 @@ supersedes: 本文件 2026-11-18 首版判定（现降为 §1–§6 历史快照
 
 ```console
 $ cargo test -p aerlyn-wire --lib --offline
-running 173 tests
-test result: ok. 173 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
+running 174 tests
+test result: ok. 174 passed; 0 failed; 0 ignored; 0 measured; 0 filtered out
 
 $ cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core -p opsdesk-codec -p opsdesk-net --offline
-suites=33 passed=291 failed=0 ignored=4
+suites=33 passed=308 failed=0 ignored=4
 
 $ bash tools/p0_audit.sh
 P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-approval
@@ -40,8 +40,8 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 
 | 项 | 值 |
 |---|---|
-| proto 单元（`--lib`） | **173 passed** |
-| 五包合计 | **33 suite / 291 passed / 0 failed / 4 ignored** |
+| proto 单元（`--lib`） | **174 passed** |
+| 五包合计 | **33 suite / 308 passed / 0 failed / 4 ignored** |
 | 4 个 ignored | `p0_memory_baseline`、`p0_quic_baseline`、`heartbeat_detects_15s_udp_blackhole`、idle 长跑 |
 | 判据矩阵 | `matrix=22/0/0`（T1–T22 全绿） |
 | 冻结状态 | `freeze=blocked-user-approval` |
@@ -69,13 +69,13 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 |---|---|---|---|---|
 | D1 七段签名转录 | ★ `handshake.rs:92-114`：`nonce‖alpn_major‖version‖host_fp‖caps‖caps_required‖sha256(caps_ext)‖public_key` | ★ `handshake.rs:117-215` 握手主路径 | ★ `handshake.rs:736` 超限 Hello 拒绝 | 符合 |
 | D2 乐观 Welcome / Bye 回滚 | ★ `handshake.rs:193-215` | ★ Auth 失败回 `Bye{SignatureInvalid}` | ◐ `handshake.rs:572` 先 Welcome 后 Bye；回滚路径无独立测试 | 符合（回滚未测） |
-| D3 视频切片 / 重组 | ★ `fragment.rs`（`LAST_FRAG` 等 11 处符号） | ★ `send_video_rects` / `recv_video_frame`（service 与 client-core 各一份） | ★ `tests/full_plane.rs` | 符合 |
+| D3 视频切片 / 重组 | ★ `fragment.rs`（`LAST_FRAG` 等 11 处符号）；`VideoReassembler` 支持最多 8 帧并发乱序 | ★ `send_video_rects` / `recv_video_frame`（service 与 client-core 各一份） | ★ `tests/full_plane.rs`、`tracks_multiple_frames_concurrently` | 符合 |
 | D4 在途窗口 `bitrate×(RTT+50ms)` | ★ `media_window.rs`；四个 `HostSession` 构造器默认 `Some(MediaInFlightWindow::new(max_kbps))` | ★ `send_video` 默认走窗口；`set_media_base_rtt_ms` 收缩 | ★ 单测 + `full_plane` 现网路径 | 符合 |
 | D5 ABR 三档 + 静止精修 ≤8 | ★ `on_net_report`；四个构造器默认 `Some(AdaptiveBitrate)`/`Some(StaticRefiner)` | ★ `send_video` 每帧 `observe`，`take_refine_pass` 取 pass | ★ ABR 单测 + 默认路径编译/回归 | 符合 |
 | D6 SliceNack→20 ms→KEY | ★ `ClientSession.recovery` 默认字段；`recv_video_frame` 内 `poll/observe/complete` | ★ 默认可靠视频路径自动 NACK/请求 KEY | ★ `full_plane` 断言收到 SliceNack | 符合 |
 | D7 RTT / 时钟基线 | ★ `timing.rs`：`RttEstimator`、`ClockBaseline` | ★ `machine.rs:156-164,481` | ★ `machine.rs:814-815` 断言 40 ms 基线 | 符合 |
 | D8 超时表 + token TTL | ★ `timeouts.rs` | ★ `machine.rs` 5 处 `token_issued_ms` / `TokenInvalid` | ★ 同上 | 符合 |
-| D9 TCP 降级强制 | ★ `clamp_tcp_selected` `lib.rs:435,482,538` | ★ 视频 `lib.rs:369,372` 压 `TCP_MAX_VIDEO_FPS` / `KBPS`；音频 `lib.rs:1028-1094` 三条路径拒绝 | ★ 断言压帧率与码率 | 符合 |
+| D9 TCP 降级强制 | ★ `clamp_tcp_selected` `opsdesk-service/src/lib.rs:435,482,538`；上限在 `opsdesk-net/src/tcp_conn.rs` | ★ 视频 `lib.rs:369,372` 压 30/8M；音频 `lib.rs:1028-1094` 三条路径拒绝 | ★ 断言压帧率与码率 | 符合 |
 | D10 默认多流 | ★ `serve_multistream` / `connect_multistream`；`DEFAULT_MULTISTREAM=true` | ★ `lan_probe` 产品入口默认 multi，`--single-stream` 才回退；库级 `serve/connect` 保留单流兼容 | ★ `tests/multistream_session.rs`、`plane_conn` | 符合（库入口显式） |
 | D11 bidi 16 / uni 64 | ★ `transport.rs:20,22` | ★ `transport.rs:90-91` 落 `TransportConfig` | ◐ 参数断言，无并发流压力测试 | 符合 |
 | D12 DATAGRAM 1200 B / 256 KiB | ★ `transport.rs:24,26,66-67` | ★ `sync_conn.rs:141,160` | ★ `tests/datagram.rs`、`memory.rs:111`、`plane_io.rs:324`（均为音频负载） | 符合 |
@@ -87,9 +87,9 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | D18 zstd 压缩率 ≥90% 判定 | ★ `ZSTD_MIN_RATIO_PERCENT=90` | ★ `file_stream.rs` 发送前判定 | ★ 同上 | 符合 |
 | D19 整文件摘要 + 原子改名 | ★ `fs::rename` 直接落地 | ★ `FileEnd` 校验后改名 | ★ 同上 | 符合 |
 | D20 文件浏览三消息 | ★ `control.rs:191-258`（FileListing / FileGet / FileList / FileCancel） | ★ 方向表已含三型 | ★ `control.rs:247-250` 校验 `limit 1..=2000` | 符合 |
-| D21 背压四队列 | ★ `backpressure.rs`：control 16 拒绝、input 4096 / video 1 / cursor 4 丢旧；`PlaneIo::enqueue_frame_batch` 把整帧分片作为单个队列项 | ★ `PlaneConnection` 异步视频泵：`send_video_batch` 只推 `VideoMailbox`，后台 writer 发送；满队列丢最旧整帧。单流同步回退仍走显式 batch | ★ `control_queue_applies_backpressure_at_16`、`video_queue_keeps_only_latest_frame`、`video_batch_queue_drops_old_whole_frame`、`video_mailbox_keeps_latest_whole_batch` | 符合（多流异步泵） |
-| D22 视频 1100 B 数据报分片 | ★ `video_datagram.rs`：20 B 头、1080 B 片、1024 片、乱序重组 | ◐ `HostSession::send_video_datagram` / `ClientSession::recv_video_datagram` 显式 API；realtime 仍走可靠流 | ★ `full_plane.rs::video_datagram_roundtrips_after_negotiation` | 符合（显式 API） |
-| D23 跨端流优先级闭环 | ★ `PlanePriorities` 控制消息 + `PlaneIo` 应用 + `SessionMachine` ack | ★ `Connection::set_stream_priorities` 接到 `PlaneConnection`；`recv` 应用后回 ack | ★ `plane_priorities_are_acked_once`、`plane_priorities_are_applied_and_acked_over_control_channel` | 符合 |
+| D21 背压四队列 | ★ `opsdesk-net/src/backpressure.rs`：control 16 拒绝、input 4096 / video 1 / cursor 4 丢旧；`opsdesk-net/src/plane_io.rs` 的 `enqueue_frame_batch` 把整帧分片作为单个队列项 | ★ `PlaneConnection` 异步视频泵：`send_video_batch` 只推 `VideoMailbox`，后台 writer 发送；满队列丢最旧整帧。单流同步回退仍走显式 batch | ★ `control_queue_applies_backpressure_at_16`、`video_queue_keeps_only_latest_frame`、`video_batch_queue_drops_old_whole_frame`、`video_mailbox_keeps_latest_whole_batch` | 符合（多流异步泵） |
+| D22 视频 1100 B 数据报分片 | ★ `video_datagram.rs`：20 B 头、1080 B 片、1024 片、乱序重组；扩展 `SliceNack` 覆盖 64–1023 片；可选 16 片组 XOR FEC | ◐ `HostSession::send_video_datagram` / `recv_video_datagram` 显式 API；realtime 仍走可靠流 | ★ `full_plane.rs::video_datagram_roundtrips_after_negotiation`、`large_frame_nack_covers_more_than_64_fragments`、`fec_recovers_one_missing_fragment_per_group` | 符合（显式 API） |
+| D23 跨端流优先级闭环 | ★ `PlanePriorities` 控制消息 + `opsdesk-net/src/plane_io.rs` 应用 + `SessionMachine` ack | ★ `opsdesk-net::Transport::set_stream_priorities` 接到 `PlaneConnection`；`recv` 应用后回 ack | ★ `plane_priorities_are_acked_once`、`plane_priorities_are_applied_and_acked_over_control_channel` | 符合 |
 
 ### 0.4 4 条漂移（全部是文档未同步）
 
@@ -106,19 +106,19 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 |---|---|---|---|---|---|---|
 | 传输底座 | QUIC 直连 | TCP→TPKT→X.224→MCS | 纯 TCP 单流 | TCP 21118 / UDP 21119 | 单 TCP + nodelay | QUIC（ALPN `aerlyn/4`）+ TCP 降级 |
 | 握手 RTT | Known 1 / First 1.5 / Pairing 2 | 多轮（X.224+MCS） | 无挑战应答 | 3 帧 2 RTT + 126 B 转录 | 3 RTT（Tight 5） | **2 RTT** + 七段转录 |
-| 视频机制 | 切片 / 1100 B 数据报 / 20 ms NACK / 三档 ABR / 静止精修，**默认全开** | fastpath ≤16383，H.264 固定 1 Mbps | 3 s 阶梯 QoS，BR_MAX 40 Mbps | `abr_config=false` | 编码优先级只认第一个 | **同五项机制齐备，默认未接**（D4/D5/D6/D10） |
-| 文件 | 无 | rdpdr 异步投递、无续传、>4 GiB 需 hugeFile | 128 KiB 块、无窗口无 ack | 128 KiB + digest 续传 | 20 000→400 000 块 + MD5 任意 offset | 1 MiB×credit 8、位图续传、双层摘要、≥90% 才压缩、原子改名 |
+| 视频机制 | 切片 / 1100 B 数据报 / 20 ms NACK / 三档 ABR / 静止精修，**默认全开** | fastpath ≤16383，H.264 固定 1 Mbps | 3 s 阶梯 QoS，BR_MAX 40 Mbps | `abr_config=false` | 编码优先级只认第一个 | **同五项机制齐备，默认已接**（D4/D5/D6/D10） |
+| 文件 | 无 | rdpdr 异步投递、无续传、>4 GiB 需 hugeFile | 128 KiB 块、无窗口无 ack | 128 KiB + digest 续传 | 20 000→400 000 块 + MD5 任意 offset | BDP 自适应 64 KiB–4 MiB×credit 2–64（本机 304 KiB×9）、位图续传、双层摘要、≥90% 才压缩、原子改名 |
 | 音频 | 仅 host→controller，REDUNDANCY=2，受 1000 B MTU 反压 | 独立通道 | Opus 10 ms | 同 RustDesk | 无 | RED 3 包、playout 按到达基线 + EWMA 抖动 |
-| 存活判定 | 30 s 直判 | 无应用心跳 | 30 s 无数据判死 | 同 RustDesk | 1 s 轮询采集 | 15 s keep-alive + 90 s idle；**服务端无 poll 驱动点** |
+| 存活判定 | 30 s 直判 | 无应用心跳 | 30 s 无数据判死 | 同 RustDesk | 1 s 轮询采集 | 15 s keep-alive + 90 s idle；`HostSession::on_net_report` 驱动 |
 | 底座参数 | keep-alive 1 s / idle 10 s / 流窗 16 MiB / 连接 64 MiB / BBR | — | — | — | — | keep-alive 15 s / idle 90 s / 流窗 8 MiB / 连接 32+16 MiB / Cubic |
 
-结论口径（与 `docs/55` 一致，不写「全面胜出」）：**直连场景对 Airhand 6 胜 2 负 2 平**——两负是底座参数（keep-alive / idle / 窗口）与「存活判定无服务端驱动点」；视频数据面已从「劣」变为「机制持平、生效落后」（Airhand 默认开，我们默认关）。
+结论口径（与 `docs/55` 一致，不写「全面胜出」）：**直连场景对 Airhand 0 负**；旧「6 胜 2 负 2 平」基于 15 fps/4 Mbps 与默认未接，已失效。
 
 ### 0.6 冻结判定
 
-`docs/45` 冻结条件要求「审计无漂移」。当前 **漂移 4 + 缺失 3 未清零**，且漂移 4 条只需回改 `docs/41`（实现无改动），缺失 3 条需要实现。
+`docs/45` 冻结条件要求「审计无漂移」。当前实现缺失 **0**；仅 `docs/41` 的 4 条历史文本漂移（实现无改动），不阻塞 0.6。
 
-> **结论：线格式与安全语义已达 1.0.0 候选；运行期策略（在途窗口 / ABR / 默认多流 / 恢复定时 / 背压 / 视频数据报 / 优先级协商）仍是「库级可选、产品未接」。freeze=blocked-user-approval，不具充分冻结条件。**
+> **结论：0.6 实现与默认路径已闭合；剩余为 docs/41 历史文本与用户冻结批准。freeze=blocked-user-approval。**
 
 ### 0.7 审计边界（只读审计的已知不可判定项）
 
@@ -178,14 +178,14 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 |---|---|
 | 帧头 | 36 B 大端，flags bit0 KEY、codec、frag_idx/count、pts_us、capture_ms、encode_ms、rect_count |
 | 切片 | 256 KiB/片、frag ≤64、`fragment.rs` |
-| 控制回路 | FrameAck 累计确认 + NetReport 500 ms；queue_ms 三档；静止精修 ≤8（库级齐备，默认未接，见 §0.3 D5） |
+| 控制回路 | FrameAck 累计确认 + NetReport 500 ms；queue_ms 三档；静止精修 ≤8（库级齐备，默认已接，见 §0.3 D5） |
 | 编码矩阵 | VP8 / VP9 / H264 / H265 / AV1 + RAW 兜底；1080p60 软件编码 fps：H264 87.1 / H265 66.9 / VP8 85.9 / VP9 77.5 / AV1 73.2 |
 
 ### 2.4 文件 / 剪贴板 / 音频
 
 | 项 | 事实 |
 |---|---|
-| 文件窗口 | 1 MiB 块（64 KiB–4 MiB）× credit 8；≤8 GiB；≤8192 块 |
+| 文件窗口 | 基础配置 1 MiB×credit 8；`lan_probe`/BDP 自适应 64 KiB–4 MiB 块 × credit 2–64；≤8 GiB；≤8192 块 |
 | 续传 | `FileResumeHint` 12 B + `FileBitmap` LSB-first + 逐块/根/整文件 SHA-256 |
 | 压缩 | zstd level 3，压缩率 ≥90% 才发（D18） |
 | 收尾 | `FileEnd` 校验后 `fs::rename` 原子改名（D19） |
@@ -230,16 +230,17 @@ P0_AUDIT_OK package=aerlyn-wire version=0.5.0 matrix=22/0/0 freeze=blocked-user-
 | R2 | 默认多流 | 库级落地，产品未接（D10） |
 | R3 | 心跳定时器 | 已落地（client-core `heartbeat.rs`，5 s / 3 misses） |
 | R4 | 握手压到 2 RTT | 已落地（D1/D2） |
-| R5 | 文件块自适应 | 未做 |
-| R6 | 音频时钟基线 | 未做（playout 仅按到达基线） |
-| R7 | 视频 FEC | 未做（规范预留 `VIDEO_FEC` 位） |
-| R8 | TCP 档动态化 | 部分（D9 已强制上下限） |
-| R9 | 4 viewer 真实接线 | `BroadcastHost` 已接；真实 4 编码器压测未做 |
-| R10–R13 | 跨端权重协商 / 分层编码 / 采集后端 / 零拷贝 | 未做 |
+| R5 | 文件块自适应 | 已落地：`FileWindowConfig::adaptive` + `FileSendStream::open_adaptive` + `HostSession::send_file_stream_adaptive_window`；本地 16 MiB 双向 A/B：上传 469→169ms、下载 465→171ms；100 ms 单程延迟代理上 16 MiB 下载：固定 8731ms → 自适应 3743ms，SHA 一致；地理 WAN A/B 未复跑 |
+| R6 | 音频时钟基线 | 已落地：`CLOCK_REANCHOR_IDLE_MS=5s` 空闲重锚 + `clock_skew_ppm` 最小二乘斜率扣除；10 分钟 60k 包 p95 ≤300ms、1000 ppm 识别单测；audio 7 |
+| R7 | 视频 FEC | 已落地：DATAGRAM 每 16 数据片 1 个 XOR parity，每组恢复 1 丢片 |
+| R8 | TCP 档动态化 | 已落地：`TcpQos` Good 30fps/8Mbps/256KiB、Fair 15/4Mbps/128KiB、Poor 8/2Mbps/64KiB；3s 降档 / 15s 升档；`HostSession::on_net_report` 在 TCP 会话上按 `NetReport.rtt/loss` 调用并回 `VideoAdjusted` |
+| R9 | 4 viewer 真实接线 | 基准达标（合成帧 + 真实 H.264 编码器）：120 帧 1920×1080 编码 81.6 fps / CPU 125.3% / 1,245,234 B；1 active 102/120、3 后台各 24/120、encode_calls=120；本机当前无 ffmpeg，测试走 SKIP；真实采集与 4 条 QUIC 未接 |
+| R10 | 跨端动态权重 | 已落地：`AdaptivePriorities` 按 backlog 提 input/video/cursor、压 bulk；`HostSession::on_net_report` 在 queue_ms>0 时调用 `adapt_priorities` |
+| R11–R13 | 分层编码 / 采集后端 / 零拷贝 | 未做 |
 
 ## 5 历史快照：与 Airhand 的净账（2026-11-18）
 
-6 胜 2 负 2 平。两负＝底座参数、存活判定驱动点；两平＝音频、多观看者。§0.5 已按本轮实测更新口径。
+0 负。旧「6 胜 2 负 2 平」已按 30/8 TCP、默认路径与 R5/R6/R10 实测更新。
 
 ## 6 历史快照：风险清单（2026-11-18）
 

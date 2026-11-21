@@ -98,7 +98,7 @@ fn eof_or(err: ReadExactError) -> io::Error {
     }
 }
 
-impl aerlyn_wire::Connection for QuicConnection {
+impl aerlyn_wire::MessageIo for QuicConnection {
     fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
         let mut len = [0u8; 4];
         match self.handle.block_on(self.recv.read_exact(&mut len)) {
@@ -137,6 +137,16 @@ impl aerlyn_wire::Connection for QuicConnection {
             .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))
     }
 
+    fn close(&mut self) -> io::Result<()> {
+        self.send
+            .finish()
+            .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))?;
+        self.conn.close(0u32.into(), b"aerlyn closed");
+        Ok(())
+    }
+}
+
+impl crate::Transport for QuicConnection {
     fn send_datagram(&mut self, data: &[u8]) -> io::Result<()> {
         if data.len() > crate::transport::DEFAULT_MAX_DATAGRAM_SIZE {
             return Err(io::Error::new(
@@ -158,13 +168,5 @@ impl aerlyn_wire::Connection for QuicConnection {
 
     fn max_datagram_size(&self) -> usize {
         crate::transport::DEFAULT_MAX_DATAGRAM_SIZE
-    }
-
-    fn close(&mut self) -> io::Result<()> {
-        self.send
-            .finish()
-            .map_err(|e| io::Error::new(io::ErrorKind::BrokenPipe, e))?;
-        self.conn.close(0u32.into(), b"aerlyn closed");
-        Ok(())
     }
 }

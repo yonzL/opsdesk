@@ -12,12 +12,12 @@ use std::path::Path;
 use std::process::{Command, Stdio};
 use std::time::{Duration, Instant};
 
+use aerlyn_wire::{Codec, MediaHeader};
+use anyhow::{anyhow, Context, Result};
 use opsdesk_net::{
     client_endpoint_with_ca, client_handshake, read_msg, server_endpoint_from_pem_on,
     server_handshake, write_msg,
 };
-use aerlyn_wire::{Codec, MediaHeader};
-use anyhow::{anyhow, Context, Result};
 use serde_json::json;
 
 const ADDR: &str = "127.0.0.1:4466";

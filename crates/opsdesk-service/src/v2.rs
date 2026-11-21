@@ -9,7 +9,8 @@ use serde_json::{json, Value};
 
 use crate::ServiceConfig;
 use aerlyn_wire::channel::{read_control, write_control};
-use aerlyn_wire::{Connection, Verifier};
+use aerlyn_wire::Verifier;
+use opsdesk_net::Transport;
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct V2Hello {
@@ -92,7 +93,7 @@ fn hex4(bytes: &[u8]) -> String {
 /// 读取 v2 Hello → Challenge → Auth，回 v2 `Welcome::Ok`。
 ///
 /// 只接受 control channel（0）与 `proto_version >= 2`；v1 不在此适配器承诺内。
-pub fn v2_accept<C: Connection>(
+pub fn v2_accept<C: Transport>(
     conn: &mut C,
     cfg: &ServiceConfig,
     verifier: &dyn Verifier,
@@ -146,7 +147,7 @@ pub fn v2_accept<C: Connection>(
 }
 
 /// v2 `Ping{seq}` → `Pong{seq}`，验证握手后的 control 可继续工作。
-pub fn v2_ping<C: Connection>(conn: &mut C, seq: u32) -> Result<u32, V2Error> {
+pub fn v2_ping<C: Transport>(conn: &mut C, seq: u32) -> Result<u32, V2Error> {
     let value: Value = read_control(conn)?;
     let got = value
         .get("Ping")

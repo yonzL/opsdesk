@@ -7,12 +7,13 @@ use std::io;
 use std::time::Duration;
 
 use crate::backpressure::{PlaneQueues, PushOutcome, QueueKind, QueueStats};
-use crate::channel::{self, Frame, Incoming, CH_CONTROL, CH_CURSOR, CH_INPUT, CH_VIDEO};
-use crate::machine::{MachineError, SessionMachine, Side};
-use crate::message::ControlMessage;
-use crate::plane_message::{PlaneMessage, PlaneMessageError};
-use crate::session::Role;
-use crate::transport::Connection;
+use crate::Transport;
+use aerlyn_wire::channel::{self, Frame, Incoming, CH_CONTROL, CH_CURSOR, CH_INPUT, CH_VIDEO};
+use aerlyn_wire::control::{AdaptivePriorities, DEFAULT_PLANE_PRIORITIES};
+use aerlyn_wire::machine::{MachineError, SessionMachine, Side};
+use aerlyn_wire::message::ControlMessage;
+use aerlyn_wire::plane_message::{PlaneMessage, PlaneMessageError};
+use aerlyn_wire::session::Role;
 
 #[derive(Debug, Clone, PartialEq)]
 pub enum PlaneEvent {
@@ -49,7 +50,7 @@ enum Outbound {
     Batch(Vec<Outbound>),
 }
 
-pub struct PlaneIo<C: Connection> {
+pub struct PlaneIo<C: Transport> {
     conn: C,
     machine: SessionMachine,
     outbound: PlaneQueues<Outbound>,
@@ -57,9 +58,10 @@ pub struct PlaneIo<C: Connection> {
     unknown_controls: u64,
     unknown_control_streak: u32,
     unknown_frame_streak: u32,
+    adaptive_priorities: AdaptivePriorities,
 }
 
-fn write_outbound<C: Connection>(conn: &mut C, item: Outbound) -> io::Result<()> {
+fn write_outbound<C: Transport>(conn: &mut C, item: Outbound) -> io::Result<()> {
     match item {
         Outbound::Control(msg) => channel::write_control_msg(conn, &msg),
         Outbound::Frame {
@@ -78,7 +80,7 @@ fn write_outbound<C: Connection>(conn: &mut C, item: Outbound) -> io::Result<()>
     }
 }
 
-impl<C: Connection> PlaneIo<C> {
+impl<C: Transport> PlaneIo<C> {
     pub fn new(conn: C, side: Side, role: Role) -> Self {
         Self {
             conn,
@@ -88,6 +90,7 @@ impl<C: Connection> PlaneIo<C> {
             unknown_controls: 0,
             unknown_control_streak: 0,
             unknown_frame_streak: 0,
+            adaptive_priorities: AdaptivePriorities::new(DEFAULT_PLANE_PRIORITIES),
         }
     }
 
@@ -241,12 +244,30 @@ impl<C: Connection> PlaneIo<C> {
         self.flush_queues()
     }
 
+    /// 排空传输层写队列；在关闭/返回前保证已入队消息已写出。
+    pub fn flush(&mut self) -> io::Result<()> {
+        self.conn.flush()
+    }
+
     /// 直接应用 8 平面发送优先级；传输不支持时返回 `Unsupported`。
     pub fn set_stream_priorities(&mut self, priorities: [i32; 8]) -> io::Result<()> {
         self.conn.set_stream_priorities(priorities)
     }
 
-    fn apply_priorities(&mut self, priorities: &crate::control::PlanePriorities) -> io::Result<()> {
+    /// 按各平面 backlog 自适应调整权重；传输不支持时仍返回计算值。
+    pub fn adapt_priorities(&mut self, backlog_bytes: [u64; 8]) -> io::Result<[i32; 8]> {
+        let priorities = self.adaptive_priorities.observe(backlog_bytes);
+        match self.conn.set_stream_priorities(priorities) {
+            Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(priorities),
+            Err(e) => Err(e),
+            Ok(()) => Ok(priorities),
+        }
+    }
+
+    fn apply_priorities(
+        &mut self,
+        priorities: &aerlyn_wire::control::PlanePriorities,
+    ) -> io::Result<()> {
         match self.conn.set_stream_priorities(priorities.priorities) {
             Err(e) if e.kind() == io::ErrorKind::Unsupported => Ok(()),
             other => other,
@@ -285,7 +306,7 @@ impl<C: Connection> PlaneIo<C> {
                 if let ControlMessage::PlanePriorities(p) = &msg {
                     self.apply_priorities(p)?;
                 }
-                self.machine.set_now_ms(crate::timeouts::unix_ms());
+                self.machine.set_now_ms(aerlyn_wire::timeouts::unix_ms());
                 let replies = self.machine.handle(&msg).map_err(machine_error)?;
                 for reply in replies {
                     channel::write_control_msg(&mut self.conn, &reply)?;
@@ -372,13 +393,14 @@ fn queue_kind(channel: u8) -> Option<QueueKind> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::channel::{CH_CLIPBOARD, CH_CONTROL, CH_VIDEO};
-    use crate::control::{ChannelHello, PlanePriorities};
-    use crate::data::{AudioHeader, ClipDataHeader};
-    use crate::memory::pair;
-    use crate::payload::{AudioFrame, ClipData};
-    use crate::plane::type_id;
-    use crate::session::Role;
+    use aerlyn_wire::channel::{CH_CLIPBOARD, CH_CONTROL, CH_VIDEO};
+    use aerlyn_wire::control::{ChannelHello, PlanePriorities};
+    use aerlyn_wire::data::{AudioHeader, ClipDataHeader};
+    use aerlyn_wire::memory::pair;
+    use aerlyn_wire::payload::{AudioFrame, ClipData};
+    use aerlyn_wire::plane::type_id;
+    use aerlyn_wire::session::Role;
+    use aerlyn_wire::transport::MessageIo;
     use serde_json::json;
 
     #[test]
@@ -498,7 +520,7 @@ mod tests {
             })
             .unwrap();
         }
-        host.send_control(&ControlMessage::Ping(crate::control::Ping {
+        host.send_control(&ControlMessage::Ping(aerlyn_wire::control::Ping {
             seq: 7,
             ts_ms: 1,
         }))
@@ -591,14 +613,14 @@ mod tests {
         let mut host = PlaneIo::new(a, Side::Host, Role::Control);
         let mut client = PlaneIo::new(b, Side::Client, Role::Control);
         for seq in 0..crate::backpressure::CONTROL_QUEUE_CAPACITY {
-            host.enqueue_control(&ControlMessage::Ping(crate::control::Ping {
+            host.enqueue_control(&ControlMessage::Ping(aerlyn_wire::control::Ping {
                 seq: seq as u32,
                 ts_ms: 1,
             }))
             .unwrap();
         }
         let err = host
-            .enqueue_control(&ControlMessage::Ping(crate::control::Ping {
+            .enqueue_control(&ControlMessage::Ping(aerlyn_wire::control::Ping {
                 seq: 99,
                 ts_ms: 1,
             }))
@@ -672,7 +694,7 @@ mod tests {
         sent: Vec<Vec<u8>>,
     }
 
-    impl Connection for AsyncVideoSink {
+    impl MessageIo for AsyncVideoSink {
         fn recv(&mut self) -> io::Result<Option<Vec<u8>>> {
             Ok(None)
         }
@@ -682,16 +704,18 @@ mod tests {
             Ok(())
         }
 
+        fn close(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    impl crate::Transport for AsyncVideoSink {
         fn supports_async_video(&self) -> bool {
             true
         }
 
         fn send_video_batch(&mut self, frames: Vec<Vec<u8>>) -> io::Result<()> {
             self.batches.push(frames);
-            Ok(())
-        }
-
-        fn close(&mut self) -> io::Result<()> {
             Ok(())
         }
     }

@@ -19,6 +19,8 @@ pub const DEFAULT_TARGET_MS: u32 = 50;
 pub const MAX_RED_PACKETS: usize = 3;
 /// RED 单包上限。
 pub const MAX_RED_PAYLOAD: usize = 64 << 10;
+/// 队列空闲超过该时长后把 playout 时钟重新锚定到下一包，避免长会话漂移累积。
+pub const CLOCK_REANCHOR_IDLE_MS: u64 = 5_000;
 
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct AudioPacket {
@@ -37,6 +39,8 @@ pub struct JitterStats {
     pub target_ms: u32,
     pub max_jitter_ms: u32,
     pub playout_delay_ms: u32,
+    pub clock_reanchors: u64,
+    pub clock_skew_ppm: i32,
 }
 
 #[derive(Debug, Clone)]
@@ -53,6 +57,13 @@ pub struct JitterBuffer {
     jitter_ms: f64,
     first_arrival_us: Option<u64>,
     first_pts_us: Option<u64>,
+    last_arrival_us: Option<u64>,
+    clock_skew: f64,
+    skew_n: u64,
+    skew_sx: f64,
+    skew_sy: f64,
+    skew_sxx: f64,
+    skew_sxy: f64,
     next_seq: Option<u32>,
     packets: BTreeMap<u32, Entry>,
     stats: JitterStats,
@@ -74,6 +85,13 @@ impl JitterBuffer {
             jitter_ms: 0.0,
             first_arrival_us: None,
             first_pts_us: None,
+            last_arrival_us: None,
+            clock_skew: 0.0,
+            skew_n: 0,
+            skew_sx: 0.0,
+            skew_sy: 0.0,
+            skew_sxx: 0.0,
+            skew_sxy: 0.0,
             next_seq: None,
             packets: BTreeMap::new(),
             stats: JitterStats {
@@ -94,6 +112,13 @@ impl JitterBuffer {
             jitter_ms: 0.0,
             first_arrival_us: None,
             first_pts_us: None,
+            last_arrival_us: None,
+            clock_skew: 0.0,
+            skew_n: 0,
+            skew_sx: 0.0,
+            skew_sy: 0.0,
+            skew_sxx: 0.0,
+            skew_sxy: 0.0,
             next_seq: None,
             packets: BTreeMap::new(),
             stats: JitterStats {
@@ -118,8 +143,37 @@ impl JitterBuffer {
         self.packets.is_empty()
     }
 
+    /// 把 playout 基准重新锚定到最早排队包（或下一包）。用于长会话/空闲后的时钟归零。
+    pub fn reanchor(&mut self) {
+        if let Some((&seq, entry)) = self.packets.iter().next() {
+            self.first_arrival_us = Some(entry.arrival_us);
+            self.first_pts_us = Some(entry.packet.pts_us);
+            self.next_seq = Some(seq);
+        } else {
+            self.first_arrival_us = None;
+            self.first_pts_us = None;
+        }
+        self.jitter_ms = 0.0;
+        self.clock_skew = 0.0;
+        self.skew_n = 0;
+        self.skew_sx = 0.0;
+        self.skew_sy = 0.0;
+        self.skew_sxx = 0.0;
+        self.skew_sxy = 0.0;
+        self.stats.clock_skew_ppm = 0;
+        self.target_ms = DEFAULT_TARGET_MS.clamp(self.min_target_ms, self.max_target_ms);
+        self.stats.clock_reanchors += 1;
+    }
+
     /// 插入一个包；重复包只计数，不覆盖已排队内容。
     pub fn push(&mut self, packet: AudioPacket, arrival_us: u64) {
+        if self
+            .last_arrival_us
+            .is_some_and(|last| arrival_us.saturating_sub(last) > CLOCK_REANCHOR_IDLE_MS * 1_000)
+        {
+            self.reanchor();
+        }
+        self.last_arrival_us = Some(arrival_us);
         if self.first_arrival_us.is_none() {
             self.first_arrival_us = Some(arrival_us);
             self.first_pts_us = Some(packet.pts_us);
@@ -138,9 +192,27 @@ impl JitterBuffer {
             .pts_us
             .saturating_sub(self.first_pts_us.unwrap_or(packet.pts_us));
         let rel_arr = arrival_us.saturating_sub(self.first_arrival_us.unwrap_or(arrival_us));
-        // 早到不需要扩大目标；只有晚到（正延迟）才增加缓冲。
-        let lateness = (rel_arr as i64 - rel_pts as i64).max(0);
-        let abs = lateness as f64;
+        // 用到达时间对 RTP 时间戳做最小二乘拟合，估计持续时钟偏斜（ppm）。
+        // 只对单调时间戳采样；抖动通过拟合平均掉，避免把单包抖动当成漂移。
+        let x = rel_pts as f64;
+        let raw_delay = rel_arr as i64 - rel_pts as i64;
+        let y = raw_delay as f64;
+        self.skew_n += 1;
+        self.skew_sx += x;
+        self.skew_sy += y;
+        self.skew_sxx += x * x;
+        self.skew_sxy += x * y;
+        if self.skew_n >= 8 && self.skew_n % 8 == 0 {
+            let n = self.skew_n as f64;
+            let denom = n * self.skew_sxx - self.skew_sx * self.skew_sx;
+            if denom.abs() > f64::EPSILON {
+                let slope = (n * self.skew_sxy - self.skew_sx * self.skew_sy) / denom;
+                self.clock_skew = slope.clamp(-0.01, 0.01);
+                self.stats.clock_skew_ppm = (self.clock_skew * 1_000_000.0).round() as i32;
+            }
+        }
+        let corrected_delay = raw_delay - (self.clock_skew * x) as i64;
+        let abs = corrected_delay.max(0) as f64;
         // EWMA；前几个包快速收敛到实际抖动。
         self.jitter_ms = if self.stats.received < 4 {
             abs / 1000.0
@@ -347,5 +419,66 @@ mod tests {
         assert!(AudioRed::new(vec![p(1, 0, 1); 4]).is_err());
         assert!(AudioRed::decode(&[0]).is_err());
         assert!(AudioRed::decode(&[1]).is_err());
+    }
+
+    #[test]
+    fn clock_reanchors_after_idle() {
+        let mut jb = JitterBuffer::new(50);
+        jb.push(p(1, 10, 1), 10_000);
+        assert_eq!(jb.pop(70_000).unwrap().seq, 1);
+        jb.push(p(2, 20, 2), 6_000_000);
+        let stats = jb.stats();
+        assert_eq!(stats.clock_reanchors, 1);
+        assert_eq!(stats.target_ms, DEFAULT_TARGET_MS);
+    }
+
+    #[test]
+    fn clock_skew_is_estimated_and_removed_from_target() {
+        let mut jb = JitterBuffer::new(50);
+        let ppm = 1_000.0;
+        for i in 0..6_000u32 {
+            let pts = i as u64 * 10_000;
+            let arrival = pts + 50_000 + (pts as f64 * ppm / 1_000_000.0) as u64;
+            jb.push(
+                AudioPacket {
+                    seq: i,
+                    pts_us: pts,
+                    data: vec![1; 8],
+                },
+                arrival,
+            );
+        }
+        let stats = jb.stats();
+        assert!(
+            (stats.clock_skew_ppm - 1_000).abs() <= 100,
+            "skew={}",
+            stats.clock_skew_ppm
+        );
+        assert!(jb.target_ms() < MAX_TARGET_MS, "target={}", jb.target_ms());
+    }
+
+    #[test]
+    fn ten_minute_playout_delay_stays_bounded() {
+        let mut jb = JitterBuffer::new(50);
+        let mut delays = Vec::with_capacity(60_000);
+        for i in 0..60_000u32 {
+            let pts = i as u64 * 10_000;
+            let jitter = ((i * 37) % 200) as u64 * 1_000;
+            let arrival = pts + 50_000 + jitter;
+            jb.push(
+                AudioPacket {
+                    seq: i,
+                    pts_us: pts,
+                    data: vec![1; 8],
+                },
+                arrival,
+            );
+            while let Some(packet) = jb.pop(arrival) {
+                delays.push(arrival.saturating_sub(packet.pts_us));
+            }
+        }
+        delays.sort_unstable();
+        let p95 = delays[delays.len() * 95 / 100];
+        assert!(p95 <= MAX_TARGET_MS as u64 * 1_000 + 100_000, "p95={p95}");
     }
 }

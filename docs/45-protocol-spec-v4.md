@@ -2,9 +2,9 @@
 id: aerlyn-wire-v4
 type: architecture-design
 title: Aerlyn Wire 协议 0.5.0（开发线）
-status: 0.5.0                # 已发布开发线；最终冻结版本为 1.0.0
+status: 0.6.0                # 已发布开发线；最终冻结版本为 1.0.0
 date: 2026-11-16
-version: 0.5.0                # 接口/功能/修补 = 0.5.0；wire proto_version = 400
+version: 0.6.0                # 接口/功能/修补 = 0.6.0；wire proto_version = 400
 supersedes: docs/41-protocol-spec-v3.md
 references:
   - docs/44-v3-vs-rustdesk-vnc-rdp.md
@@ -18,6 +18,8 @@ tags: [protocol, quic, codec, av1, hevc, vp9, h264, vp8]
 > **V4 = V3 的直连 QUIC 基线 + 五编码矩阵。**
 > **目标：在直连场景胜出或持平 Airhand（0 负为底线，允许平局）。** 传输/通道/握手/会话/文件/剪贴板/音频/安全/错误/背压**沿用 V3**（`docs/41`），
 > 本文件定义编码协商、码流封装、编解码切换、质量档，以及为不落后补齐的音频同步/多观看者/验收判据。
+>
+> **分层契约见 [`docs/63-aerlyn-wire-layering.md`](63-aerlyn-wire-layering.md)**：本文件的“wire 保证”由 `aerlyn-wire` 实现；“reference host 要求”由 `opsdesk-service`/`opsdesk-client-core` 实现。`aerlyn-wire` 一个 crate 不等于完整协议。
 
 ---
 
@@ -287,6 +289,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 
 - Opus 10 ms 包，走 QUIC DATAGRAM；每包带前 2 包副本（RED），丢 1–2 包由下一包补齐。
 - 接收端 jitter buffer：目标 50 ms，按到达抖动在 20–200 ms 自适应；队列 >200 ms 丢音频，不阻塞视频。
+- 时钟基线：包 `pts` 与到达时刻构成相对基线；连续空闲 >5 s 时重锚到最早排队包（`CLOCK_REANCHOR_IDLE_MS=5000`），`JitterStats.clock_reanchors` 计数；同时用到达时刻对 RTP `pts` 做最小二乘斜率估计 `clock_skew_ppm`，按 ppm 从 target 中扣除持续漂移。两者共同防止长会话中基线单向漂移把 target 顶死在 200 ms。10 分钟 60k 包回归要求 playout p95 ≤300 ms，1000 ppm 漂移需被识别。
 - **A/V sync**：视频帧与音频包都带 host 采集时钟的 `pts`；开启同步时，视频延迟到与音频对齐（最多 300 ms），HUD 显示 `Sync +N ms`；默认关闭（打字/拖拽优先）。
 - 音频 SLO：`SLO-AUDIO-1` 端到端 p95 ≤150 ms（LAN）；`SLO-AUDIO-2` 音画漂移 ≤20 ms（同步开启时）。
 - 音频不可用时（无 Opus/设备）会话继续，只关音频平面。
@@ -298,7 +301,8 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 - 共享编码器取"仍在接收的 viewer 中最高的码率估计"；质量设置合并规则：最高 fps、最高目标码率、最严格的分辨率上限、active viewer 的 codec；实现见 `ViewerSet::plan()`。
 - `active` 只是调度提示；后台 viewer 默认 5–10 fps，前台 viewer 的实际 fps 仍由 host 能力决定；`BACKGROUND_MAX_FPS=10`。
 - 每 viewer 的 `HostStats` 由各自会话上报；`VideoAdjusted.viewer_id` 尚未加字段，当前共享会话场景用会话 id 区分。
-- 当前实现覆盖 4 viewer 账本/公平调度模拟；`ViewerSet::switch_active` 可把 foreground 从 1 切到 2/3/4，旧 active 立即降为后台 10 fps 上限，新的 `plan()` 跟随新 active codec（T14，调度器模拟）。把 4 条真实 QUIC `HostSession` 接到同一个共享编码器仍未接线。
+- 当前实现覆盖 4 viewer 账本/公平调度模拟；`ViewerSet::switch_active` 可把 foreground 从 1 切到 2/3/4，旧 active 立即降为后台 10 fps 上限，新的 `plan()` 跟随新 active codec（T14，调度器模拟）。
+- R9 基准：`broadcast_host_four_viewers_share_one_encoder` 用 120 帧 1920×1080 合成帧过真实 H.264 编码器（81.6 fps、CPU 125.3%、1,245,234 B），再向 4 个 `HostSession` 分发；1 active 102/120、3 后台各 24/120、`encode_calls=120`。真实采集与 4 条真实 QUIC 会话仍未接。
 
 > 这两节是"胜出或持平 Airhand"的前置：Airhand 已有 jitter/A-V sync 与每 viewer 账本（`architecture.md:64`、`:139-160`）。
 
@@ -343,7 +347,7 @@ client VideoConfig{codec_pref=[AV1,H265,VP9,H264,VP8], ...}
 
 > 2026-11-18 T4：`watchdog_resumes_real_quic_after_two_second_outage` 在真实 QUIC 上关闭首连接，`run_session_with_watchdog` 等待 2 s 后新开连接并 `resume_with_store`，客户端收到恢复后的 Ping；`quic_survives_two_second_udp_blackout` 进一步用测试内 UdpProxy 双向丢弃全部 UDP 报文 2 s 后恢复，Ping1/Pong1→Ping2/Pong2，QUIC 会话存活无需重连。中断由 UDP 代理制造，不是物理拔网线；T4 已绿。
 >
-> 2026-11-18 T10：`opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；rustls TCP 测试使用 ALPN `aerlyn/4-tcp` 跑完整 `HostSession`/`ClientSession` 握手，协商 H264、`max_fps=15`、`max_kbps=4000`。`TcpProfile` 固定视频帧 ≤256 KiB、fps ≤15、码率 ≤4 Mbps、音频关闭、文件 credit=4；`HostSession.tcp` + `clamp_tcp_selected` 在协商后强制压到 15/4000，`send_audio_fmt/frame` 直接拒绝；测试以 60 fps/8000 kbps 请求并断言收到 15/4000，另覆盖 128 KiB 未鉴权 Hello 读限。测试打印 `CLIENT_HUD transport=TCP`。这是显式 TCP 传输，UDP→TCP 自动切换与桌面 overlay 未做；T10 已绿。
+> 2026-11-18 T10：`opsdesk-net::tcp_conn::TcpConnection` 以 4 B 长度前缀分帧；rustls TCP 测试使用 ALPN `aerlyn/4-tcp` 跑完整 `HostSession`/`ClientSession` 握手，协商 H264、`max_fps=30`、`max_kbps=8000`。`TcpProfile` 固定视频帧 ≤256 KiB、fps ≤30、码率 ≤8 Mbps、音频关闭、文件 credit=4；`HostSession.tcp` + `clamp_tcp_selected` 在协商后强制压到 30/8000，`send_audio_fmt/frame` 直接拒绝；测试以 60 fps/8000 kbps 请求并断言收到 30/8000，另覆盖 128 KiB 未鉴权 Hello 读限。测试打印 `CLIENT_HUD transport=TCP`。这是显式 TCP 传输，UDP→TCP 自动切换与桌面 overlay 未做；T10 已绿。
 
 > 2026-11-18 T8：本机 `h264_amf -hw_encoding 1` 完成 3840×2160@30、2 s/60 帧编码，墙钟 0.521 s（约 115 fps），文件 5,292,536 B（约 21.2 Mbps）；ffmpeg 解码 60 帧 0.230 s（约 260.9 fps）。4K 实时会话/HUD 未接，T8 只证明离线硬件编解码。
 
@@ -469,7 +473,7 @@ FileCancel { task_id u32, reason String = "" }
 | `Welcome` | `version`, `caps`, `session_id`, `token`, `host_fp`, `resume_ticket`, `extensions` |
 | `VideoConfig` | `req_id`, `display`, `codec_pref`, `max_fps`, `max_kbps`, `active`, `priority`, `scale`, `quality`, `quality_mode`, `chroma_pref`, `bit_depth_pref`, `extensions` |
 | `VideoReady` | `req_id`, `display`, `codec`, `profile`, `level`, `chroma`, `bit_depth`, `width`, `height`, `max_fps`, `max_kbps`, `hw` |
-| `FileOffer` | `task_id`, `dir`, `name`, `size`, `sha256`, `block_size`, `block_sha_root`, `mtime_ms`, `conflict`, `compress`, `resume`, `extensions` |
+| `FileOffer` | `task_id`, `dir`, `name`, `size`, `sha256`, `block_size`, `credit`, `block_sha_root`, `mtime_ms`, `conflict`, `compress`, `resume`, `extensions` |
 | `FileAccept` | `task_id`, `resume_offset`, `received_bitmap`, `block_sha256`, `final_name`, `error`, `extensions` |
 | `FileGet` | `task_id`, `dir`, `name`, `offset` |
 | `FileList` | `task_id`, `dir`, `offset`, `limit`, `show_hidden` |
@@ -496,10 +500,11 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 
 | 项 | 文件 ch3 | 剪贴板 ch7 |
 |---|---|---|
-| 默认块 | 1 MiB | 256 KiB |
+| 默认块 | 1 MiB（新传输可自适应 64 KiB–4 MiB） | 256 KiB |
 | 块范围 | 64 KiB–4 MiB | 固定 256 KiB |
-| 初始 credit | 8 | 4 |
+| 初始 credit | 8（自适应 2–64） | 4 |
 | 单项上限 | 8 GiB | 16 MiB |
+| 聚合上限 | — | 64 MiB |
 | 块数上限 | 8192 | 64 |
 | 结束标记 | `FileEnd{sha256[32]}` | `ClipDone{seq}` |
 
@@ -510,9 +515,11 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 - `FileDigestIndex` 在服务层计算块级 SHA-256 列表与根摘要：`root = sha256(concat(block_sha256[i]))`；`resume_accept` 用接收方已有字节生成 `FileAccept` 的位图与首个缺失偏移。`FileOffer.block_sha_root` 与 `FileAccept.block_sha256[]` 的线上长度分别受 32 B/块与 512 KiB 上限约束。
 - `FileResumeHint{task_id, resume_offset}` 是 ch3 `type=6` 的 12 B 头；接收方在块偏移失配时回该提示，不中断任务。它只表达“从哪个未压缩偏移继续”，不替代 `FileAccept` 的位图协商。
 - 剪贴板 `ClipDataHeader{seq,format,offset}` 的 `seq` 必须与 `ClipAccept` 一致；`ClipAck` 同时带 `received_upto` 与 `credit`。
+- 剪贴板格式值域固定为 `0=text`、`1=rtf`、`2=html`、`3=png`、`4=dib`；未知值拒绝。`ClipOffer` 的 `items[].size` 单项 1 B–16 MiB，且 `sum(items[].size) ≤ 64 MiB`；`ClipItem::validate`/`ClipOffer::validate` 在 `SessionMachine` 入口执行。
+- 文件窗口可由 `FileWindowConfig::adaptive(size, rtt_ms, available_kbps)` 计算：BDP=`kbps*rtt/8`，块大小按 4 KiB 对齐夹在 64 KiB–4 MiB，credit 夹在 2–64；`FileSendStream::open_adaptive`/`HostSession::send_file_stream_adaptive_window` 是新传输入口，旧固定参数入口保留。`FileOffer.credit` 由发送方携带自适应值（缺省 8），接收方必须用它构建 `FileRecvWindow` 并在后续 `FileAck.credit` 中继续广告，不能被 `DEFAULT_FILE_CREDIT` 覆盖。
 - `FileSendCursor`/`ClipSendCursor` 用一段内存源驱动发送窗口并产出 `FileChunk`/`ClipData`；`FileRecvBuffer`/`ClipRecvBuffer` 按 offset 落地、重复块校验字节一致后幂等 ack，收齐后 `assemble()` 还原源。
 - `FileSendStream` 按窗口顺序读真实文件并增量算 SHA-256，`next_chunk_zstd(level)` 输出 `FileChunkZstdPayload`；`FileRecvSink` 顺序写临时文件，`accept_zstd` 解压后按未压缩长度推进，`FileEnd.sha256` 匹配后才原子改名为最终文件，摘要不符删除半成品。
-- 自适应发送用 `next_chunk_adaptive(level)`：压缩后体积必须 `< 原块 90%`（`ZSTD_MIN_RATIO_PERCENT=90`）才发 `FileChunkZstd`，否则回退 `FileChunk` 原始块；`HostSession::send_file_stream_adaptive` 按块选择两种消息，接收端同一状态机接受两种块。阈值是发送策略，不改变线格式。
+- 自适应发送用 `next_chunk_adaptive(level)`：压缩后体积必须 `< 原块 90%`（`ZSTD_MIN_RATIO_PERCENT=90`）才发 `FileChunkZstd`，否则回退 `FileChunk` 原始块；`HostSession::send_file_stream_adaptive` 按块选择两种消息，接收端同一状态机接受两种块。执行在 `opsdesk-service/src/file_stream.rs`；`aerlyn-wire` 只提供 `FileChunk`/`FileChunkZstdPayload` 的线格式与长度校验。阈值是发送策略，不改变线格式。
 - `FileSendStream::open_from_accept` 用 `validate_file_accept` 的位图找第一个缺失块，从该偏移重读并重哈希前缀；`open_at` 允许从任意块边界恢复，`FileEnd` 仍覆盖整文件。`FileRecvSink::resume` 要求临时文件已按 `size` 预分配，重哈希前缀后从同一偏移续写；`detach` 保留临时文件供下一次恢复。
 - `FileSparseSendWindow`/`FileSparseRecvWindow` 提供真正的位图调度：发送端跳过 `acked` 块、允许在途块乱序，接收端可接收任意顺序块，`ack` 只推进连续前缀。`opsdesk-service` 的 `FileSparseSendStream`/`FileSparseRecvSink` 把这两个窗口接到真实文件 I/O；`FileSparseSendStream::finish` 在全部块确认后重新读整文件算 SHA-256，`FileSparseRecvSink::finish` 校验摘要后原子改名。
 - 发送端仍保留顺序 `FileSendStream` 作为流式默认路径；`FileSparse*` 用于已知位图的恢复/乱序调度。`FileResumeHint` 已由 `HostSession`/`ClientSession` 的 typed API 发送；`opsdesk-net` 已提供 `ReconnectPolicy`/`run_with_reconnect` 重连策略与 `opsdesk-client-core::watchdog` 重试原语，`lan_probe client --reconnect N` 已能对同一服务端自动重试并优先 `Resume`；自动检测断线的宿主循环与按平面循环仍未接。
@@ -532,7 +539,7 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 
 - 所有解码器拒绝短头、空体、超上限和未知光标格式；不做静默截断。
 - `FileChunkZstd` 的压缩/解压已由 `opsdesk-service/file_stream.rs` 提供；`FileBitmap`、`validate_file_offer/accept` 与 `FileResumeHint` 已由 `aerlyn-wire` 提供线格式与边界校验，块级摘要索引由 `FileDigestIndex` 计算；`FileSendStream::open_from_accept` 与 `FileRecvSink::resume` 支持连续前缀恢复，`FileSparseSendWindow`/`FileSparseRecvWindow` 与 `FileSparseSendStream`/`FileSparseRecvSink` 支持按位图乱序调度；会话层自动选路仍未接。
-- `FrameAck` 是 ch6 `type=1` 的固定 20 B 头（`ack_frame_id u32 + recv_ts_us u64 + decode_done_us u32 + queue_depth u16 + dropped u16`），不是 JSON；`NetReport`/`SliceNack` 仍是 ch6 固定头。
+- `FrameAck` 是 ch6 `type=1` 的固定 20 B 头（`ack_frame_id u32 + recv_ts_us u64 + decode_done_us u32 + queue_depth u16 + dropped u16`），不是 JSON；`NetReport` 仍是 ch6 固定头。`SliceNack` 为 12 B 固定头加 0–16 个 `u64` 扩展字（总长 12–132 B，8 字节对齐），首字覆盖片 0–63，后续字依次覆盖 64–1023；旧 12 B 编码仍合法。
 
 #### 7.7.1 二进制 type 注册表
 
@@ -557,7 +564,7 @@ T5 身份校验：客户端 `ClientConfig.expected_host_fp` 可选；设置后�
 | 5 | 2 | `AudioFrame` | 12 B |
 | 6 | 1 | `FrameAck` | 20 B |
 | 6 | 2 | `NetReport` | 18 B |
-| 6 | 3 | `SliceNack` | 12 B |
+| 6 | 3 | `SliceNack` | 12 B + 8n（n≤16） |
 | 7 | 1 | `ClipData` | 10 B |
 | 7 | 2 | `ClipAck` | 10 B |
 
@@ -586,6 +593,9 @@ repeat count:
 只保留 `known` 中的 tag，其余 tag 跳过并返回跳过数量；截断、尾随、超限都报错。
 0.5 线已在 `Hello`、`Welcome`、`VideoConfig`、`FileAccept` 与 `FileOffer` 上提供
 `extensions` 字段（JSON 数组，元素为 `{tag,value}`）；其余消息保持无扩展位。
+握手实际写入 `Tag 1 = wire_version(u16)` 与 `Tag 2 = caps(u64)`：客户端填
+`Hello.caps_ext`/`Hello.extensions`，服务端在 `Challenge` 复制 `caps_ext`，并在
+`Welcome.extensions` 回写同一组条目；因此握手转录中的 `sha256(caps_ext)` 不再是常量。
 旧端遇到不认识的 tag 必须在容器解码时跳过并计数，已知字段照常解析。后续扩展字段
 必须复用该容器，并在消息层把跳过计数上报到 `unknown_frames`/指标。
 
@@ -669,7 +679,7 @@ BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 
 ### 7.10 QUIC 同步适配
 
 `aerlyn-wire` 会话是同步状态机，quinn 是异步传输。`opsdesk-net::sync_conn::QuicConnection`
-把一条 QUIC 双向流包装成 `aerlyn-wire::Connection`：
+把一条 QUIC 双向流包装成 `opsdesk-net::Transport`：
 
 | 项 | 规则 |
 |---|---|
@@ -681,13 +691,13 @@ BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 
 | EOF | 长度前缀读到 0 字节返回 `Ok(None)`；读到部分长度或体返回 `UnexpectedEof` |
 | 关闭 | `close` 调用 `SendStream::finish` 并关闭 QUIC 连接 |
 
-#### 7.10.1 `Connection` 硬契约
+#### 7.10.1 `MessageIo` 硬契约
 
-`Connection` 不是裸字节流接口，而是**消息边界接口**。这是类型/文档层面的硬约定，不是建议：
+`MessageIo` 不是裸字节流接口，而是**消息边界接口**。这是类型/文档层面的硬约定，不是建议：
 
 - `send(bytes)` 一次必须且只能提交**一条完整消息**；
 - `recv()` 一次必须返回**一条完整消息**，不得返回半条，也不得把两条合并；
-- 底层是 QUIC/TCP 字节流时，由该 `Connection` 实现自行完成长度前缀、`read_exact` 和重组；调用方不得再按字节切片二次分帧；
+- 底层是 QUIC/TCP 字节流时，由该 `MessageIo` 实现自行完成长度前缀、`read_exact` 和重组；调用方不得再按字节切片二次分帧；
 - `recv()` 返回 `Ok(None)` 表示对端正常关闭；读到半条长度前缀/半条消息必须返回 `UnexpectedEof`，不得静默截断或死循环；
 - 违反上述任一条属于传输实现缺陷，不是协议可容忍的输入；`channel.rs` 的 `len + 4 != buf.len()` 是在检查该契约是否被遵守，而不是替代实现方的分帧。
 
@@ -695,7 +705,7 @@ BGRA8 / 5 fps，会话发送 64 B RAW 帧并能按 `MediaHeader.codec() == Raw` 
 
 按平面模式（0.5.0 起的推荐默认）由 `opsdesk-net::plane_conn::PlaneConnection` 提供：客户端开 8 条 bidi 流，
 每条先写一个零长度握手帧让服务端可见；`send` 按消息首字节 channel 路由，`recv` 由每流一个
-后台读取线程汇聚到 mpsc。服务端 `accept` 收满 8 条流。它是 `aerlyn-wire::Connection` 的另一实现，
+后台读取线程汇聚到 mpsc。服务端 `accept` 收满 8 条流。它是 `opsdesk-net::Transport` 的另一实现，
 不改变 `PlaneIo`/会话 API。每条发送流按 channel 设静态 QUIC 优先级
 `[100,90,50,10,60,40,30,20]`（control/input/video/file/cursor/audio/feedback/clipboard），
 `priorities()` 可读回；`set_priority(channel, priority)`/`set_priorities([i32;8])`
@@ -763,7 +773,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 
 - `RttEstimator`：`base_ms = min(sample)`，`avg_ms` 用整数 EWMA（α=1/8）；由本地 Ping 发送时刻与 Pong 到达时刻采样，`Pong.rtt_ms` 上报本端最近平滑值，不冒充对端测量。
 - `ClockBaseline`：`baseline = min(recv_ts_us − ts_us)`；更快样本立即更新，向上漂移每秒最多 1 ms；输入相对延迟为 `max(0, recv−ts−baseline)`。
-- `HostSession::observe_input_clock` 记录并返回输入延迟；`ClientSession::heartbeat_on_pong` 把本地测得的 RTT 送入 `SessionMachine`。
+- `HostSession::observe_input_clock`（`opsdesk-service`）记录并返回输入延迟；`ClientSession::heartbeat_on_pong`（`opsdesk-client-core`）把本地测得的 RTT 送入 `SessionMachine`。
 - 典型值：LAN 输入 p95 0.198 ms；T2 代理 RTT 61 ms；D7 单测覆盖最快样本、漂移上限、Pong 上报与心跳本地 RTT。
 
 ### 7.12 超时与 token TTL
@@ -781,7 +791,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 
 - `TimeoutPolicy` 暴露上述 7 个阶段预算与 `token_ttl_ms`；`Deadline` 负责绝对期限与剩余时间，传输/宿主循环在到期时中断阻塞读。
 - `Session.token_issued_ms` 记录 token 签发时刻；`SessionMachine::set_channel_token_at` 绑定签发时刻，`set_now_ms` 提供判定时钟。`ChannelHello` 在 token 错误或超过 60 s 时回 `Rejected{TokenInvalid}`；同 channel 重发是幂等重发 `ChannelWelcome`。
-- 超时是协议常量与判定器，不在阻塞 `Connection::recv` 内自行抢占；调用方必须把 `Deadline` 交给传输层或使用带读超时的适配器。
+- 超时是协议常量与判定器，不在阻塞 `MessageIo::recv` 内自行抢占；调用方必须把 `Deadline` 交给传输层或使用带读超时的适配器。
 
 ### 7.13 QUIC 流并发配置
 
@@ -813,6 +823,8 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | `VIDEO_DATAGRAM_PAYLOAD` | 1080 B | 每片最大负载 |
 | `MAX_VIDEO_FRAGMENTS` | 1024 | 单帧最多片数 |
 | `VIDEO_DATAGRAM_KEY` | bit 0 | `flags` 的 KEY 标志 |
+| `VIDEO_DATAGRAM_PARITY` | bit 1 | parity 片标志 |
+| `VIDEO_DATAGRAM_FEC_GROUP` | 16 | 每 16 个数据片 1 个 parity |
 
 固定头（大端）：
 
@@ -821,7 +833,7 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 | `frame_id` | 4 B | 视频帧 id |
 | `frag_index` | 2 B | 从 0 开始 |
 | `frag_count` | 2 B | 1..=1024 |
-| `flags` | 2 B | bit0=KEY；其余保留 0 |
+| `flags` | 2 B | bit0=KEY；bit1=PARITY；其余保留 0 |
 | `codec` | 1 B | `Codec::id()` |
 | `reserved` | 1 B | 0 |
 | `pts_us` | 8 B | 采集时间 |
@@ -831,8 +843,9 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 - 空帧也发 1 片；每片 `header+payload ≤ 1100`。
 - 接收端按 `frame_id` 重组，允许乱序与重复；同一片重复必须字节相同，否则丢弃整帧并报冲突。
 - 一帧的所有片必须 `frag_count`、`codec`、`pts_us`、KEY 标志一致；不一致丢弃整帧。
-- DATAGRAM 不重传；丢失由上层 `SliceNack`/`RequestKeyframe` 恢复。TCP 降级路径禁用视频 datagram。
-- 发送端 `HostSession::send_video_datagram`，接收端 `ClientSession::recv_video_datagram` + `VideoDatagramReassembler`；realtime 示例仍默认走可靠流，属应用接线。
+- DATAGRAM 不重传；`SliceNack.missing_bitmap` 首字覆盖片 0–63，`extra: Vec<u64>` 最多再覆盖到片 1023，因此大帧缺片可精确 NACK；20 ms 仍未补齐时发 `RequestKeyframe`。TCP 降级路径禁用视频 datagram。
+- 可选 XOR FEC：每 16 个数据片追加 1 个 parity 片，`flags` 的 bit1 标记 parity，`frag_index` 为 group 序号、`reserved` 为 group 大小；接收端每组最多恢复 1 个丢片，未恢复的组仍走 SliceNack/Keyframe。`HostSession::send_video_datagram_fec` 为显式入口，默认仍不发 parity。
+- 发送端 `HostSession::send_video_datagram`，接收端 `ClientSession::recv_video_datagram` + `VideoDatagramReassembler`；`recv_video_datagram_with_recovery` 可把缺片转入 `SliceRecovery`。realtime 示例仍默认走可靠流，属应用接线。
 
 ### 7.15 跨端流优先级
 
@@ -847,13 +860,13 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 规则：
 
 - 发起方发 `ack=false`；接收方 `SessionMachine` 产生同 `req_id`/`priorities` 的 `ack=true`，不重复应答 ack。
-- `PlaneIo::send_control` 与 `recv` 在传输支持时调用 `Connection::set_stream_priorities`；`Unsupported` 表示该传输没有可调度的多流，静默忽略。
+- `PlaneIo::send_control` 与 `recv` 在传输支持时调用 `Transport::set_stream_priorities`；`Unsupported` 表示该传输没有可调度的多流，静默忽略。
 - `PlaneConnection` 将其映射到 `set_priorities`；单流/TCP 传输不实现，消息仍可安全通过。
 - 默认数组为 `[100,90,50,10,60,40,30,20]`，与 `PlaneConnection::default` 一致。
 
-### 7.16 `Connection` 超时与最后 channel
+### 7.16 `Transport` 超时与最后 channel
 
-`Connection` 在消息边界契约之外提供：
+`Transport` 在消息边界契约之外提供：
 
 - `recv_timeout(Duration)`：最多等待指定时间；超时返回 `ErrorKind::WouldBlock`，正常关闭返回 `Ok(None)`；默认实现返回 `Unsupported`。
 - `last_channel() -> Option<u8>`：最近一次成功 `recv`/`recv_channel`/`recv_timeout` 返回消息的 channel；没有消息时为 `None`。单流实现可返回 `None`。
@@ -861,13 +874,36 @@ lan_probe.exe send-file --path lan_src.bin --block 65536 --zstd --level 3 \
 
 ### 7.17 多会话共享编码广播
 
-`BroadcastHost` 是库级协调器，不是新的线格式：
+`BroadcastHost` 是 `opsdesk-service/src/broadcast.rs` 提供的服务层协调器，不是新的线格式：
 
 - 持有一组已完成协商的 `HostSession`，按会话索引建立 `ViewerSet`；第一个会话为前台，其余为后台。
 - `broadcast_video` 先取 `ViewerSet::plan()`，再调用一次编码器闭包；`SharedVideoFrame.payload` 只产生一次。
 - 每个 recipient 的 `ViewerId` 直接映射为会话索引；各会话仍走自己的 `HostSession::send_video`、在途窗口和 `FrameAck`。
 - 编码前只对实际 `recipients` 校验 codec：与共享 plan 不一致的 background recipient 本帧跳过，不阻塞前台；前台 plan codec 由 active viewer 决定，避免把不可解码负载发给 viewer。
 - 每会话 fps/码率由 `ViewerSet` 的 `ViewerConfig` 合并；帧级跳过由各 viewer 的 `ViewerLedger` 独立决定。
+
+### 7.18 TCP 三档 QoS（R8）
+
+`opsdesk-net/src/tcp_conn.rs` 的 `TcpQos` 在 TCP 降级线上提供三档策略，不是新线格式：
+
+| 档 | 视频 fps | 视频 kbps | 单帧上限 | 进入条件 |
+|---|---|---|---|---|
+| Good | 30 | 8000 | 256 KiB | 默认；loss <20‰ 且 RTT <300 ms |
+| Fair | 15 | 4000 | 128 KiB | loss ≥20‰ 或 RTT ≥300 ms |
+| Poor | 8 | 2000 | 64 KiB | loss ≥50‰ 或 RTT ≥500 ms |
+
+- 观察周期 `TCP_TIER_STEP_MS=3000`；降档立即，升档需连续稳定 `TCP_TIER_UPGRADE_MS=15000`。
+- `observe(rtt_ms, loss_per_mille, now_ms)` 返回是否变化；`clamp()` 把协商结果压到当前档上限。
+- `HostSession::on_net_report` 在 TCP 会话上以 `NetReport.rtt_us/loss_ppm` 调用 `TcpQos::observe`，切换档位后压 `selected` 并回 `VideoAdjusted{reason=CONGESTION}`；非 TCP 会话不走该路径。
+
+### 7.19 动态流权重（R10）
+
+`AdaptivePriorities` 在静态 `PlanePriorities` 基础上按发送 backlog 调整权重，不改变 control 消息形状：
+
+- 基数组 `[100,90,50,10,60,40,30,20]`；backlog 越大，input/video/cursor 权重上调，file/audio/clipboard 下调。
+- `observe(backlog_bytes)` 用 EMA 平滑后返回新数组；`PlaneIo::adapt_priorities(backlog)` 在传输支持时调用 `set_stream_priorities`，否则只返回计算值。
+- 对端仍通过 `PlanePriorities` + ack 获知权重；动态权重必须有上限/下限，避免控制面饿死。
+- `HostSession::on_net_report` 在 `queue_ms > 0` 时把队列压力折算成 8 平面 backlog 并调用 `adapt_priorities`；这是默认拥塞驱动入口。真实链路调度效果仍需实测。
 
 ## 8. 与 V3 的差异
 

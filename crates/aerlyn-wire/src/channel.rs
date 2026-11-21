@@ -7,7 +7,7 @@ use std::io;
 use serde::de::DeserializeOwned;
 use serde::Serialize;
 
-use crate::transport::Connection;
+use crate::transport::MessageIo;
 
 pub const CH_CONTROL: u8 = 0;
 pub const CH_INPUT: u8 = 1;
@@ -47,25 +47,25 @@ impl Frame {
     }
 }
 
-fn recv_one<C: Connection>(conn: &mut C) -> io::Result<Vec<u8>> {
+fn recv_one<C: MessageIo>(conn: &mut C) -> io::Result<Vec<u8>> {
     conn.recv()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "connection closed"))
 }
 
 /// ch0：`[u32 len][json]`。
-pub fn write_control<C: Connection, T: Serialize>(conn: &mut C, msg: &T) -> io::Result<()> {
+pub fn write_control<C: MessageIo, T: Serialize>(conn: &mut C, msg: &T) -> io::Result<()> {
     let bytes =
         serde_json::to_vec(msg).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))?;
     write_control_bytes(conn, &bytes)
 }
 
-pub fn read_control<C: Connection, T: DeserializeOwned>(conn: &mut C) -> io::Result<T> {
+pub fn read_control<C: MessageIo, T: DeserializeOwned>(conn: &mut C) -> io::Result<T> {
     let bytes = read_control_bytes_limit(conn, MAX_CONTROL_LEN)?;
     serde_json::from_slice(&bytes).map_err(|e| io::Error::new(io::ErrorKind::InvalidData, e))
 }
 
 /// `ControlMessage` 的手动 JSON 编解码（未知 type 需要保留原始值）。
-pub fn write_control_msg<C: Connection>(
+pub fn write_control_msg<C: MessageIo>(
     conn: &mut C,
     msg: &crate::message::ControlMessage,
 ) -> io::Result<()> {
@@ -75,13 +75,13 @@ pub fn write_control_msg<C: Connection>(
     write_control_bytes(conn, text.as_bytes())
 }
 
-pub fn read_control_msg<C: Connection>(conn: &mut C) -> io::Result<crate::message::ControlMessage> {
+pub fn read_control_msg<C: MessageIo>(conn: &mut C) -> io::Result<crate::message::ControlMessage> {
     read_control_msg_limit(conn, MAX_CONTROL_LEN)
 }
 
 /// 带显式长度上限的 `ControlMessage` 读取；握手阶段用 128 KiB，其它阶段用
 /// `MAX_CONTROL_LEN`。
-pub fn read_control_msg_limit<C: Connection>(
+pub fn read_control_msg_limit<C: MessageIo>(
     conn: &mut C,
     max_len: usize,
 ) -> io::Result<crate::message::ControlMessage> {
@@ -92,7 +92,7 @@ pub fn read_control_msg_limit<C: Connection>(
         .map_err(|e| io::Error::new(io::ErrorKind::InvalidData, format!("{e:?}")))
 }
 
-fn write_control_bytes<C: Connection>(conn: &mut C, bytes: &[u8]) -> io::Result<()> {
+fn write_control_bytes<C: MessageIo>(conn: &mut C, bytes: &[u8]) -> io::Result<()> {
     if bytes.len() > MAX_CONTROL_LEN {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -105,9 +105,9 @@ fn write_control_bytes<C: Connection>(conn: &mut C, bytes: &[u8]) -> io::Result<
     conn.send(&out)
 }
 
-fn read_control_bytes_limit<C: Connection>(conn: &mut C, max_len: usize) -> io::Result<Vec<u8>> {
+fn read_control_bytes_limit<C: MessageIo>(conn: &mut C, max_len: usize) -> io::Result<Vec<u8>> {
     let buf = conn
-        .recv_channel(CH_CONTROL)?
+        .recv_control()?
         .ok_or_else(|| io::Error::new(io::ErrorKind::UnexpectedEof, "control channel closed"))?;
     if buf.len() < 4 {
         return Err(io::Error::new(
@@ -156,7 +156,7 @@ pub fn encode_frame(channel: u8, type_id: u16, flags: u16, payload: &[u8]) -> io
 }
 
 /// 非 ch0：`[u8 ch][u16 type][u16 flags][u32 len][payload]`。
-pub fn write_frame<C: Connection>(
+pub fn write_frame<C: MessageIo>(
     conn: &mut C,
     channel: u8,
     type_id: u16,
@@ -167,7 +167,7 @@ pub fn write_frame<C: Connection>(
     conn.send(&out)
 }
 
-pub fn read_frame<C: Connection>(conn: &mut C) -> io::Result<Frame> {
+pub fn read_frame<C: MessageIo>(conn: &mut C) -> io::Result<Frame> {
     let buf = recv_one(conn)?;
     parse_frame(&buf)
 }
@@ -204,13 +204,13 @@ fn parse_frame(buf: &[u8]) -> io::Result<Frame> {
 }
 
 /// 读取“下一条 control 或二进制帧”，用于常驻多平面会话。
-pub fn read_incoming<C: Connection>(conn: &mut C) -> io::Result<Incoming> {
+pub fn read_incoming<C: MessageIo>(conn: &mut C) -> io::Result<Incoming> {
     let buf = recv_one(conn)?;
     parse_incoming(&buf)
 }
 
 /// 带超时的 [`read_incoming`]；超时返回 `WouldBlock`。
-pub fn read_incoming_timeout<C: Connection>(
+pub fn read_incoming_timeout<C: MessageIo>(
     conn: &mut C,
     timeout: std::time::Duration,
 ) -> io::Result<Incoming> {
@@ -253,7 +253,7 @@ fn parse_incoming(buf: &[u8]) -> io::Result<Incoming> {
     }
 }
 
-pub fn write_json_frame<C: Connection, T: Serialize>(
+pub fn write_json_frame<C: MessageIo, T: Serialize>(
     conn: &mut C,
     channel: u8,
     type_id: u16,
@@ -270,6 +270,7 @@ mod tests {
     use super::*;
     use crate::memory::pair;
     use crate::message::{FrameAck, Hello};
+    use crate::transport::MessageIo;
 
     #[test]
     fn control_roundtrip() {

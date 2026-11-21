@@ -75,6 +75,14 @@ impl Extensions {
             .map(|e| e.value.as_slice())
     }
 
+    pub fn items(&self) -> &[Extension] {
+        &self.items
+    }
+
+    pub fn into_items(self) -> Vec<Extension> {
+        self.items
+    }
+
     pub fn push(&mut self, tag: u16, value: impl Into<Vec<u8>>) -> Result<(), ExtError> {
         if self.items.len() >= MAX_EXTENSIONS {
             return Err(ExtError::TooManyExtensions(self.items.len() + 1));

@@ -21,12 +21,22 @@ use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 pub const ALPN: &[u8] = b"aerlyn/4";
 
+pub use backpressure::{
+    BackpressureQueue, PlaneQueues, PushOutcome, QueueKind, QueuePolicy, QueueStats,
+};
+pub use plane_io::{DecodedPlaneEvent, PlaneEvent, PlaneIo};
+pub use tcp_conn::{TCP_MAX_VIDEO_FPS, TCP_MAX_VIDEO_KBPS};
+pub use transport_trait::Transport;
+
+pub mod backpressure;
 pub mod pacer;
 pub mod plane_conn;
+pub mod plane_io;
 pub mod reconnect;
 pub mod sync_conn;
 pub mod tcp_conn;
 pub mod transport;
+pub mod transport_trait;
 
 /// 测试用证书校验器：`accept=false` 用来验证 T5。
 #[derive(Debug)]
