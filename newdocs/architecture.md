@@ -98,9 +98,9 @@ graph LR
 | `apps/opsdesk-realtime/` | 实时链路验证程序 |
 | `apps/opsdesk-bench/` | 编码/传输基准测试 |
 
-## 和 Airhand 的差别
+## 和上游 A 的差别
 
-| 维度 | Airhand | opsDesk |
+| 维度 | 上游 A | opsDesk |
 |---|---|---|
 | 寻址 | 6 位控制码 + 中转服务器 | 静态 IP 直连，缺省 UDP `21118` |
 | 身份 | 配对码 + 服务器账号 | ed25519 公钥指纹，无账号 |
