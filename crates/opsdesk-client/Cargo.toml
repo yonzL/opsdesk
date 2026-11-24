@@ -1,0 +1,22 @@
+[package]
+name = "opsdesk-client"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsDesk 控制端链路：TOFU 信任库、连接与事件流（UI 唯一依赖的入口）"
+
+[dependencies]
+aerlyn-wire.workspace = true
+log.workspace = true
+serde.workspace = true
+serde_json.workspace = true
+
+opsdesk-client-core = { path = "../opsdesk-client-core" }
+opsdesk-identity = { path = "../opsdesk-identity" }
+opsdesk-net = { path = "../opsdesk-net" }
+quinn = "0.11.12"
+rustls-pki-types = "1.16"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "time"] }
+
+[dev-dependencies]
+tempfile = "3.27"
