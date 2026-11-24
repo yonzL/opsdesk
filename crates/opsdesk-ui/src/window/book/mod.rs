@@ -3,9 +3,11 @@
 //! 只做两件事：把 [`BookState`] 画出来、把用户动作翻译成状态修改。
 //! 不做 I/O（落盘走 `state::book::BookState::save` → `infra::book_io`）。
 
+use std::collections::HashMap;
+
 use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
-use gpui_component::menu::ContextMenuExt as _;
+use gpui_component::menu::{ContextMenuExt as _, PopupMenu};
 use gpui_component::input::{Input, InputEvent, InputState};
 use gpui_kit::{
     App, Context, IntoElement, MouseButton, Render, Window, WindowOptions, div, prelude::*,
@@ -56,6 +58,13 @@ impl BookWindow {
                 }
             },
         );
+        // 排障/自动化用：`AERLYN_AUTOCONNECT_HOST=192.168.78.67:21118` 时启动即连。
+        // 延迟一拍，等 entity 挂上窗口，否则 update_in 会静默丢弃（见 docs/68 §22）。
+        if let Ok(addr) = std::env::var("AERLYN_AUTOCONNECT_HOST") {
+            cx.defer_in(window, move |this: &mut Self, w, cx| {
+                this.auto_connect(&addr, w, cx);
+            });
+        }
         Self {
             state,
             search,
@@ -381,6 +390,28 @@ impl BookWindow {
     }
 
     // ---------------------------------------------------------------- 菜单动作
+
+    /// 按地址找主机并直接开会话窗。找不到只改状态栏，不打扰。
+    fn auto_connect(&mut self, addr: &str, window: &mut Window, cx: &mut Context<Self>) {
+        use crate::infra::net_transfer::normalize_target;
+        let needle = normalize_target(addr);
+        for (gi, g) in self.state.groups().iter().enumerate() {
+            for (hi, h) in g.hosts.iter().enumerate() {
+                if normalize_target(&h.addr) == needle {
+                    tracing::info!("自动连接 {}（AERLYN_AUTOCONNECT_HOST）", h.addr);
+                    let action = menu::HostAction {
+                        group: gi,
+                        host: hi,
+                        item: menu::HostMenuItem::RemoteControl,
+                    };
+                    self.on_host_action(&action, window, cx);
+                    return;
+                }
+            }
+        }
+        tracing::warn!("自动连接失败：通讯录里没有 {needle}");
+        cx.notify();
+    }
 
     fn on_host_action(&mut self, a: &menu::HostAction, window: &mut Window, cx: &mut Context<Self>) {
         use menu::HostMenuItem as I;
@@ -718,7 +749,7 @@ impl BookWindow {
                 crate::infra::book_io::load_book(&src)
                     .map_err(|e| format!("不是有效通讯录: {e}"))
             };
-            let _ = this.update_in(cx, |book: &mut BookWindow, _w, cx| {
+            let r = this.update_in(cx, |book: &mut BookWindow, _w, cx| {
                 match loaded {
                     Ok(groups) => {
                         let n: usize = groups.iter().map(|g| g.hosts.len()).sum();
@@ -734,6 +765,9 @@ impl BookWindow {
                 }
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("通讯录已关闭，界面回写被丢弃");
+            }
         })
         .detach();
     }
@@ -783,6 +817,7 @@ impl BookWindow {
         Some((gi, hi))
     }
 
+    /// 把当前可见（过滤后）的分组灌进 Tree。结构没变时 `sync` 自己不重建，不会清选中。
     /// 把当前可见（过滤后）的分组灌进 Tree。结构没变时 `sync` 自己不重建，不会清选中。
     fn sync_tree(&mut self, cx: &mut Context<Self>) {
         let visible: Vec<crate::infra::book_io::Group> = self
@@ -916,7 +951,9 @@ impl Render for BookWindow {
         self.sync_tree(cx);
         let weak = cx.entity().downgrade();
         let weak2 = weak.clone();
-        let tree_el = self.tree.render(
+        // 菜单闭包拿不到 `&self`，所以按名字预先算一份索引传进去。
+        let idx = std::rc::Rc::new(book_menu_index(&self.state));
+        let tree_el = self.tree.render_with_menu(
             move |node: tree::BookNode, _w, cx: &mut gpui_kit::App| {
                 let _ = weak.update(cx, |this: &mut Self, cx| {
                     if node.is_host() {
@@ -929,11 +966,24 @@ impl Render for BookWindow {
             },
             move |node: tree::BookNode, w, cx: &mut gpui_kit::App| {
                 let _ = weak2.update(cx, |this: &mut Self, cx| {
+                    // 双击主机行 = 远程控制（newdocs/usage.md 的入口矩阵）。
+                    // 与右键菜单的「远程控制」走同一条路径，接 Link 时只改一处。
                     if let Some((gi, hi)) = this.find_gxy(&node) {
-                        this.open_edit_host(gi, hi, w, cx);
+                        this.on_host_action(
+                            &menu::HostAction {
+                                group: gi,
+                                host: hi,
+                                item: menu::HostMenuItem::RemoteControl,
+                            },
+                            w,
+                            cx,
+                        );
                     }
                     cx.notify();
                 });
+            },
+            move |node: tree::BookNode, menu: PopupMenu, _w, _cx: &mut gpui_kit::App| {
+                row_menu(&node, &idx, menu)
             },
         );
         let list_area = div().flex_1().min_w_0().overflow_hidden().child(tree_el);
@@ -1125,5 +1175,126 @@ impl Render for DialogHost {
                     .child(self.title.clone()),
             )
             .child(div().p_3().flex_1().min_w_0().child(self.panel.clone()))
+    }
+}
+// ---------------------------------------------------------------- 右键菜单索引
+
+/// 主机行索引：`(分组名, 地址)` → `(组下标, 主机下标, 该组主机数)`。
+type HostMenuIndex = HashMap<(String, String), (usize, usize, usize)>;
+/// 分组行索引：分组名 → `(组下标, 分组总数)`。
+type GroupMenuIndex = HashMap<String, (usize, usize)>;
+
+/// 把「名字 → 下标」摊平。
+///
+/// 菜单值（`HostAction{group, host, ..}`）要的是**原始下标**，而 `Tree` 给回来的是
+/// 行 id（分组名 + 地址），所以在渲染前一次性建索引，避免在菜单闭包里扫全表。
+fn book_menu_index(state: &BookState) -> (HostMenuIndex, GroupMenuIndex) {
+    let groups = state.groups();
+    let mut hosts = HashMap::new();
+    let mut names = HashMap::with_capacity(groups.len());
+    for (gi, group) in groups.iter().enumerate() {
+        names.insert(group.name.clone(), (gi, groups.len()));
+        let count = group.hosts.len();
+        for (hi, host) in group.hosts.iter().enumerate() {
+            hosts.insert(
+                (group.name.clone(), host.addr.clone()),
+                (gi, hi, count),
+            );
+        }
+    }
+    (hosts, names)
+}
+
+/// 按行给菜单填上真正的 `Action`。
+fn row_menu(
+    node: &tree::BookNode,
+    index: &(HostMenuIndex, GroupMenuIndex),
+    menu: PopupMenu,
+) -> PopupMenu {
+    let (hosts, groups) = index;
+    match node {
+        tree::BookNode::Host { group, name, addr, .. } => {
+            let Some((gi, hi, count)) = hosts.get(&(group.clone(), addr.clone())) else {
+                return menu;
+            };
+            menu::host_menu(
+                menu,
+                gpui_kit::SharedString::from(format!("主机：{name}")),
+                *gi,
+                *hi,
+                *hi > 0,
+                *hi + 1 < *count,
+            )
+        }
+        tree::BookNode::Group { name } => {
+            let Some((gi, total)) = groups.get(name.as_str()) else {
+                return menu;
+            };
+            menu::group_menu(menu, name.clone(), *gi, *gi > 0, *gi + 1 < *total)
+        }
+    }
+}
+
+#[cfg(test)]
+mod menu_index_tests {
+    use super::*;
+    use crate::infra::book_io::{Group, Host};
+
+    fn host(name: &str, addr: &str) -> Host {
+        Host {
+            name: name.into(),
+            addr: addr.into(),
+            identity: None,
+            note: String::new(),
+        }
+    }
+
+    fn state() -> BookState {
+        let mut st = BookState::load(std::env::temp_dir().join("opsdesk-menu-index-test.json"));
+        st.replace_groups(vec![
+            Group {
+                name: "车间".into(),
+                hosts: vec![host("A", "10.0.0.1:21118"), host("B", "10.0.0.2:21118")],
+                open: true,
+            },
+            Group {
+                name: "办公".into(),
+                hosts: vec![host("打印机", "10.0.0.9:21118")],
+                open: true,
+            },
+        ]);
+        st
+    }
+
+    #[test]
+    fn host_index_points_back_to_the_original_position() {
+        let st = state();
+        let (hosts, groups) = book_menu_index(&st);
+        assert_eq!(hosts.get(&("车间".into(), "10.0.0.2:21118".into())), Some(&(0, 1, 2)));
+        assert_eq!(hosts.get(&("办公".into(), "10.0.0.9:21118".into())), Some(&(1, 0, 1)));
+        assert_eq!(groups.get("办公"), Some(&(1, 2)));
+    }
+
+    #[test]
+    fn move_flags_follow_position_in_its_own_group() {
+        let st = state();
+        let (hosts, _) = book_menu_index(&st);
+        // 第一台不能上移，第二台不能下移
+        let (_, hi0, count0) = hosts[&("车间".into(), "10.0.0.1:21118".into())];
+        assert!(!(hi0 > 0), "第一台不该能上移");
+        assert!(hi0 + 1 < count0, "第一台应该能下移");
+        let (_, hi1, count1) = hosts[&("车间".into(), "10.0.0.2:21118".into())];
+        assert!(hi1 > 0, "第二台应该能上移");
+        assert!(!(hi1 + 1 < count1), "第二台不该能下移");
+    }
+
+    #[test]
+    fn filtered_view_keeps_original_indices() {
+        let mut st = state();
+        st.set_filter("打印");
+        let (hosts, groups) = book_menu_index(&st);
+        // 过滤只影响「看得见什么」，不影响「动作作用在谁身上」
+        assert_eq!(hosts.get(&("办公".into(), "10.0.0.9:21118".into())), Some(&(1, 0, 1)));
+        assert_eq!(groups.get("车间"), Some(&(0, 2)));
     }
 }

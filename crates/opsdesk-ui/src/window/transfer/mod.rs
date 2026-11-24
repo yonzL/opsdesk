@@ -16,7 +16,6 @@ use gpui_component::ActiveTheme as _;
 use gpui_component::button::ButtonVariants as _;
 use gpui_kit::{App, Context, IntoElement, Render, Window, WindowOptions, div, prelude::*};
 
-use crate::infra::local_copy::LocalCopyTransfer;
 use crate::state::push_run::{HostTransfer as _, SendOutcome, SendSpec};
 use crate::state::transfer::{Direction, TaskState, TransferQueue};
 
@@ -103,7 +102,9 @@ pub struct TransferWindow {
     local: Pane,
     remote: Pane,
     /// 真实被控端连接（None = 本地模拟模式）
-    conn: Arc<Mutex<Option<crate::infra::client::WireClient>>>,
+    conn: Arc<Mutex<Option<opsdesk_client::DirectSession>>>,
+    /// 目录类请求的 `req_id` 递增源（建目录/改名/删除/列目录各占一个）。
+    next_req_id: Arc<Mutex<u32>>,
     /// 连接目标与私钥路径（由通讯录带进来）
     addr: String,
     key_path: PathBuf,
@@ -162,6 +163,7 @@ impl TransferWindow {
             local: Pane::new(local_dir),
             remote: Pane::new(remote_base),
             conn: Arc::new(Mutex::new(None)),
+            next_req_id: Arc::new(Mutex::new(500)),
             addr,
             key_path,
             connected: false,
@@ -196,32 +198,43 @@ impl TransferWindow {
         self.conn_task = Some(cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    match crate::infra::client::WireClient::connect(&addr, &key_path) {
-                        Ok(mut c) => {
-                            let control = c.control();
-                            let rtt = c.rtt();
-                            let listing = c.list("").unwrap_or_default();
-                            Ok((c, control, rtt, listing))
-                        }
-                        Err(e) => Err(e),
-                    }
+                    // 两栏窗只做文件操作，不需要画面：走 DirectSession（握手后不开
+                    // 视频），比 Link 轻——Link 的帧通道在这里纯浪费。
+                    let target = crate::infra::net_transfer::normalize_target(&addr);
+                    let sock: std::net::SocketAddr = target
+                        .parse()
+                        .map_err(|e| format!("目标地址 {target} 无效：{e}"))?;
+                    let mut opts = opsdesk_client::LinkOptions::new(sock);
+                    opts.video.active = false;
+                    let key = opsdesk_identity::KeyPair::load(&key_path)
+                        .map_err(|e| format!("读取密钥失败：{e}"))?;
+                    let probe = opsdesk_client::Probe::open(
+                        &opts,
+                        std::time::Duration::from_secs(5),
+                    )
+                        .map_err(|e| e.to_string())?;
+                    let mut ds = probe
+                        .into_session(&opts, &key)
+                        .map_err(|e| e.to_string())?;
+                    let listing = ds.list_entries(1, "").unwrap_or_default();
+                    let role = if ds.role_control() { "控制" } else { "监视" };
+                    Ok::<_, String>((ds, role.to_string(), listing))
                 })
                 .await;
-            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+            let r = this.update_in(cx, |v: &mut Self, _w, cx| {
                 match outcome {
-                    Ok((c, control, rtt, listing)) => {
+                    Ok((c, control, listing)) => {
                         if let Ok(mut slot) = conn.lock() {
                             *slot = Some(c);
                         }
                         v.connected = true;
-                        tracing::info!(control, rtt_ms = rtt.as_millis() as u64, "传输窗口：已连接被控端");
+                        tracing::info!(control, "传输窗口：已连接被控端");
                         let mut items = listing;
                         items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
                         v.remote.items = items;
                         v.status = format!(
-                            "已连接（{}，RTT {} ms，远端 {} 项）",
-                            if control { "控制" } else { "监视" },
-                            rtt.as_millis(),
+                            "已连接（{}，远端 {} 项）",
+                            control,
                             v.remote.items.len()
                         );
                     }
@@ -233,6 +246,9 @@ impl TransferWindow {
                 }
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("两栏传输窗已关闭，界面回写被丢弃");
+            }
         }));
     }
 
@@ -282,9 +298,12 @@ impl TransferWindow {
                 self.status = "选中项没有文件名".into();
                 return;
             };
-            let outcome = self.conn.lock().ok().and_then(|mut g| {
-                g.as_mut().map(|c| c.rename_remote(&from, new_name))
-            });
+            let req = self.next_req();
+            let outcome = self
+                .conn
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().map(|c| c.rename(req, "", &from, new_name)));
             self.status = match outcome {
                 Some(Ok(())) => {
                     self.refresh_remote_listing();
@@ -308,13 +327,21 @@ impl TransferWindow {
             Err(e) => self.status = format!("重命名失败：{e}"),
         }
     }
+    /// 取下一个目录请求 id。控制面按 `req_id` 应答，重复会串台。
+    fn next_req(&self) -> u32 {
+        let mut g = self.next_req_id.lock().unwrap();
+        *g += 1;
+        *g
+    }
+
     /// 已连接时重新拉一次远端列表（改完名/删完文件后刷新）。
     fn refresh_remote_listing(&mut self) {
+        let req = self.next_req();
         let listing = self
             .conn
             .lock()
             .ok()
-            .and_then(|mut g| g.as_mut().and_then(|c| c.list("").ok()));
+            .and_then(|mut g| g.as_mut().and_then(|c| c.list_entries(req, "").ok()));
         if let Some(mut items) = listing {
             items.sort_by(|a, b| b.1.cmp(&a.1).then(a.0.cmp(&b.0)));
             self.remote.items = items;
@@ -322,6 +349,23 @@ impl TransferWindow {
     }
     /// 在远端新建目录（名字自动避让重名）。
     fn mkdir_remote(&mut self) {
+        if self.connected {
+            let req = self.next_req();
+            let outcome = self
+                .conn
+                .lock()
+                .ok()
+                .and_then(|mut g| g.as_mut().map(|c| c.mkdir(req, "新建文件夹1")));
+            self.status = match outcome {
+                Some(Ok(())) => {
+                    self.refresh_remote_listing();
+                    "已在新被控端建目录：新建文件夹1".into()
+                }
+                Some(Err(e)) => format!("新建目录失败：{e}"),
+                None => "未连接".into(),
+            };
+            return;
+        }
         let base = self.remote.dir.clone();
         let mut n = 1;
         let dir = loop {
@@ -352,11 +396,12 @@ impl TransferWindow {
                 self.status = "选中项没有文件名".into();
                 return;
             };
+            let req = self.next_req();
             let outcome = self
                 .conn
                 .lock()
                 .ok()
-                .and_then(|mut g| g.as_mut().map(|c| c.delete_remote(&name)));
+                .and_then(|mut g| g.as_mut().map(|c| c.delete(req, "", &name, false)));
             self.status = match outcome {
                 Some(Ok(())) => {
                     self.refresh_remote_listing();
@@ -411,24 +456,42 @@ impl TransferWindow {
             .parent()
             .map(|p| p.to_path_buf())
             .unwrap_or_else(|| self.remote.dir.clone());
-        // LocalCopyTransfer 以 base + 文件名 落盘；这里让 base 指向目标目录
+        // 上传走真协议：连接的 `DirectSession` 已经连到这台被控端。
+        // `dst_dir` 只在本地模式下有意义；远端目录就是收件根，名字沿用原名。
         let base = dst_dir.clone();
-        let queue_bg = self.queue.clone();
+        let conn = self.conn.clone();
+        let name = task.name();
+        let size = task.size;
         self.status = format!("正在传输 {}…", task.name());
 
         cx.spawn_in(window, async move |this, cx| {
             let outcome = cx
                 .background_spawn(async move {
-                    let mut t = LocalCopyTransfer::new(&base, &src);
-                    let mut progress = |sent: u64, _note: &str| {
-                        if let Ok(mut q) = queue_bg.lock() {
-                            q.report(index, sent);
-                        }
+                    let task_id = 900u32 + index as u32;
+                    let started = std::time::Instant::now();
+                    let mut guard = match conn.lock() {
+                        Ok(g) => g,
+                        Err(_) => return SendOutcome::Failed("连接状态被破坏".into()),
                     };
-                    t.send("local", &spec, &mut progress)
+                    let Some(ds) = guard.as_mut() else {
+                        return SendOutcome::Failed("未连接被控端，无法上传".into());
+                    };
+                    let _ = &base;
+                    let _ = size;
+                    match ds.upload_file(&src, "", &name, task_id, 1 << 20, 8) {
+                        Ok(end) => SendOutcome::Sent {
+                            digest: end
+                                .sha256
+                                .iter()
+                                .map(|b| format!("{b:02x}"))
+                                .collect::<String>(),
+                            elapsed_ms: started.elapsed().as_millis() as u64,
+                        },
+                        Err(e) => SendOutcome::Failed(format!("上传失败：{e}")),
+                    }
                 })
                 .await;
-            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+            let r = this.update_in(cx, |v: &mut Self, _w, cx| {
                 {
                     let mut q = v.queue.lock().unwrap();
                     match outcome {
@@ -443,6 +506,9 @@ impl TransferWindow {
                 }
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("两栏传输窗已关闭，界面回写被丢弃");
+            }
         })
         .detach();
     }

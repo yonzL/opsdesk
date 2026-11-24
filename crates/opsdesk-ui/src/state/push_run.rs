@@ -107,7 +107,10 @@ pub fn run_to_completion(
                 resume_from,
             };
 
-            // 预检：目录/空间/占用
+            // 预检：目录/空间/占用。
+            // `None` = 这条通道拿不到远端事实（例如纯协议通道还没有 `FileList`
+            // 预检），此时**跳过预检继续发**——由 `FileOffer`/`FileAccept` 的冲突
+            // 协商兜底。把它判成失败会让所有真协议推送都跑不起来。
             let facts = transfer.facts(&addr, &spec.file_name);
             let dest = match facts.as_ref().map(|f| {
                 preflight::preflight(f, &spec.file_name, state.total_bytes())
@@ -118,12 +121,7 @@ pub fn run_to_completion(
                     report.records.push(record_for(state, index, "", &reason, 0, false));
                     continue;
                 }
-                None => {
-                    let reason = "拿不到目标端信息";
-                    state.fail(index, reason);
-                    report.records.push(record_for(state, index, "", reason, 0, false));
-                    continue;
-                }
+                None => std::path::PathBuf::new(),
             };
 
             let started = std::time::Instant::now();

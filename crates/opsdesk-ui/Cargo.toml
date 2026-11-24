@@ -26,3 +26,7 @@ ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
 base64 = "0.23.1"
 rand = { version = "0.10.3", features = ["std_rng"] }
 image = { version = "0.25.10", default-features = false, features = ["jpeg"] }
+# 远端会话：唯一的链路入口（Probe 两段式 + Link 事件流）
+opsdesk-media = { path = "../opsdesk-media" }
+opsdesk-client = { path = "../opsdesk-client" }
+opsdesk-identity = { path = "../opsdesk-identity" }

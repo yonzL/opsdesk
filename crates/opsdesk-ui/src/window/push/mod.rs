@@ -18,7 +18,7 @@ use gpui_kit::{
     App, Context, IntoElement, Render, Window, WindowOptions, div, prelude::*,
 };
 
-use crate::infra::local_copy::LocalCopyTransfer;
+use crate::infra::net_transfer::NetTransfer;
 use crate::infra::preflight;
 use crate::state::push::{PushState, RowState};
 use crate::state::push_run::{self, HostTransfer as _, SendOutcome, SendSpec};
@@ -175,10 +175,16 @@ impl PushWindow {
                 if let Ok(mut s) = shared.lock() {
                     s.src = Some(p.clone());
                 }
-                let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
-                    v.status = format!("已选 {}（{} MB）", p.display(), bytes / (1024 * 1024));
-                    cx.notify();
-                });
+                if this
+                    .update_in(cx, |v: &mut Self, _w, cx| {
+                        v.status =
+                            format!("已选 {}（{} MB）", p.display(), bytes / (1024 * 1024));
+                        cx.notify();
+                    })
+                    .is_err()
+                {
+                    tracing::warn!("选文件回写界面失败：推送窗已关闭");
+                }
             }
         })
         .detach();
@@ -231,11 +237,25 @@ impl PushWindow {
         let shared_ui = self.shared.clone();
         let base_for_job = base.clone();
         let src_for_job = src.clone();
+        let key_for_job = match default_key_path() {
+            Ok(p) => p,
+            Err(e) => {
+                self.status = e;
+                return;
+            }
+        };
+        let kh_for_job = crate::infra::book_io::book_json_path().with_file_name("known_hosts.json");
         cx.spawn_in(window, async move |this, cx| {
             let results = cx
                 .background_spawn(async move {
-                    // 后台：真实复制 + 真实 SHA（本地实现）
-                    let mut transfer = LocalCopyTransfer::new(&base_for_job, &src_for_job);
+                    // 后台：走真协议（QUIC 直连 + FileOffer/Chunk/End），不再是本地复制。
+                    let mut transfer = crate::infra::net_transfer::NetTransfer::new(
+                        key_for_job,
+                        kh_for_job,
+                        src_for_job,
+                        "",
+                    )
+                    .with_trust_new();
                     let spec = SendSpec {
                         file_name,
                         bytes,
@@ -280,7 +300,7 @@ impl PushWindow {
                     results
                 })
                 .await;
-            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+            let r = this.update_in(cx, |v: &mut Self, _w, cx| {
                 if let Ok(mut s) = shared_ui.lock() {
                     for (i, out) in results {
                         match out {
@@ -296,6 +316,9 @@ impl PushWindow {
                 }
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("推送窗已关闭，界面回写被丢弃");
+            }
         })
         .detach();
     }
@@ -844,4 +867,25 @@ impl PushWindow {
             Err(e) => tracing::error!(error = %format!("{e:#}"), "主机选择窗口打开失败"),
         }
     }
+}
+
+/// 取 keys.json 里的默认密钥路径（推送窗要它来发起真协议连接）。
+///
+/// 顺序：`default` 指定的那把 → 列表第一把。两处都空就报错，
+/// 因为真协议没有密钥连不上，而本地复制不需要密钥——这里是两者唯一的分叉点。
+fn default_key_path() -> Result<std::path::PathBuf, String> {
+    let path = crate::infra::book_io::book_json_path().with_file_name("keys.json");
+    let pf = crate::infra::perm_io::PermFile::load(&path)
+        .map_err(|e| format!("读 keys.json 失败: {e}"))?;
+    let want = pf.default.clone().unwrap_or_default();
+    let entry = pf
+        .keys
+        .iter()
+        .find(|k| k.name == want)
+        .or_else(|| pf.keys.first())
+        .ok_or_else(|| "keys.json 里没有密钥，先在设置里加一把".to_string())?;
+    if entry.path.trim().is_empty() {
+        return Err(format!("密钥「{}」没有填文件路径", entry.name));
+    }
+    Ok(std::path::PathBuf::from(entry.path.clone()))
 }

@@ -49,6 +49,25 @@ impl Monitors {
     }
 }
 
+/// 首连/指纹变化时用户的选择。
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum TrustDecision {
+    /// 先只建链读指纹，交给用户决定（面板里的三按钮）
+    Ask,
+    /// 接受并写进 known_hosts
+    Accept,
+    /// 只连这一次，不写信任库
+    Once,
+}
+
+/// `Probe` 两段式的产出。
+pub enum ProbeOutcome {
+    Connected(opsdesk_client::Link, String),
+    /// 首次见过这台机器，等用户确认（带对端证书指纹）
+    NeedTrust(String),
+    Mismatch { known: String, now: String },
+}
+
 /// 缩放方式：适应窗口 / 实际大小。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Scale {
@@ -72,6 +91,23 @@ impl Scale {
     }
 }
 
+/// 送进后台线程的一件活。
+///
+/// 三种来源：`Init` 是 `CodecConfig`（带 SPS/PPS，H.264 解码器要用），
+/// `Raw` 是 RAW 帧（BGRA 裸像素），`H264` 是一个 Annex B 访问单元。
+enum FrameWork {
+    Init {
+        width: u32,
+        height: u32,
+        extradata: Vec<u8>,
+    },
+    Raw(u32, u32, Vec<u8>, usize),
+    H264(Vec<u8>),
+}
+
+/// 编码线程交回的结果：文件路径、宽、高、网络字节数。
+type EncodedFrame = (std::path::PathBuf, u32, u32, usize);
+
 pub struct SessionWindow {
     /// 目标 `ip:port`
     target: String,
@@ -89,18 +125,39 @@ pub struct SessionWindow {
     control: Option<bool>,
     /// 握手 RTT（毫秒）
     rtt_ms: Option<u128>,
-    /// 已取到的远端画面（BMP 落盘路径，交给 img() 渲染）
+    /// 首次连接等待人工确认时的对端证书指纹（`Some` = 画面区显示确认面板）
+    pending_trust: Option<String>,
+    /// 指纹已变化：`(记录的, 现在的)`，`Some` = 画面区显示红色告警且不给继续按钮
+    cert_mismatch: Option<(String, String)>,
+    /// Ping 序号（自增，用来配对 Pong）
+    ping_seq: u32,
+    /// 上一次发 Ping 的时刻（毫秒）
+    ping_sent_ms: u64,
+    /// 上一次发 Ping 的 Instant（算 RTT 用）
+    ping_at: Option<std::time::Instant>,
+    /// 已取到的远端画面（JPEG 落盘路径，交给 img() 渲染）
     frame_path: Option<std::path::PathBuf>,
+    /// 上一次真正换 `frame_path` 的时刻（毫秒），用于渲染节流
+    last_render_ms: u64,
     /// 远端画面分辨率
     frame_size: Option<(u32, u32)>,
-    /// 常开连接（输入事件要用；None = 未连上）
-    conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
+    /// 常开连接（画面、输入、控制消息都走这一条 QUIC 连接）
+    conn: std::sync::Arc<std::sync::Mutex<Option<opsdesk_client::Link>>>,
     /// 画面区实际矩形（由 canvas 在绘制时写入，用于把鼠标位置映射到远端像素）
     image_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// 实测帧率（连取 3 帧估算）
     fps: Option<f64>,
     /// 实测码率 MB/s
     mbps: Option<f64>,
+    /// 统计窗口起点（fps/码率按 1 秒窗口滑动）
+    stats_at: Option<std::time::Instant>,
+    /// 统计窗口内收到的帧数与字节数
+    stats_frames: u32,
+    stats_bytes: usize,
+    /// 后台编码线程入口（有界 1：只保留最新帧，落后的直接丢）
+    frame_tx: Option<std::sync::mpsc::SyncSender<FrameWork>>,
+    /// 编码完成回传（路径 + 尺寸 + 网络字节数）
+    frame_rx: Option<std::sync::mpsc::Receiver<EncodedFrame>>,
     /// 连续推流任务（每 250ms 取一帧）
     stream_tick: Option<gpui_kit::Task<()>>,
     /// 已发送的输入事件数（只用于前几次记日志，验证界面接线是否生效）
@@ -115,10 +172,9 @@ pub struct SessionWindow {
     scale_factor: f32,
     /// 布局自检日志只打一次
     logged_layout: bool,
-    /// 输入专用连接：与取帧走**不同 socket**。
-    /// 共用一个 socket 时，UI 每 250ms 的阻塞取帧会和输入事件串帧。
-    input_conn: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>>,
-    /// 目标地址与私钥（给输入连接用）
+    /// 输入专用连接已取消：`Link` 内部按平面分路，输入走 input 平面，
+    /// 与画面互不阻塞（旧的第二条 TCP 连接是为绕开串帧才存在的）。
+    /// 目标地址与私钥（重连用）
     addr: String,
     key_path: std::path::PathBuf,
     status: String,
@@ -177,6 +233,29 @@ fn our_window_rect_on_screen() -> Option<(i32, i32, i32, i32)> {
 fn our_window_rect_on_screen() -> Option<(i32, i32, i32, i32)> {
     None
 }
+
+/// 当前时间（Unix 毫秒）。TOFU 记录用。
+/// 画面刷新节流（毫秒）。
+///
+/// `img()` 每换一次路径都要重新解码一张整屏 JPEG；远端 20 fps 时如果每帧都换，
+/// UI 线程会把时间全花在解码上，实测结果是画面区一直是黑的（帧在流、就是不上屏）。
+/// 12 fps 左右对人眼已经连续，先按这个节流。
+const FRAME_RENDER_INTERVAL_MS: u64 = 40;
+
+fn now_ms() -> u64 {    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 当前时间（Unix 微秒）。输入批次的 `ts_us` 用。
+fn now_us() -> u64 {
+    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_micros() as u64)
+        .unwrap_or(0)
+}
+
 impl SessionWindow {
     pub fn new(
         target: String,
@@ -197,11 +276,22 @@ impl SessionWindow {
             connected: false,
             control: None,
             rtt_ms: None,
+            pending_trust: None,
+            cert_mismatch: None,
+            ping_seq: 0,
+            ping_sent_ms: 0,
+            ping_at: None,
             frame_path: None,
+            last_render_ms: 0,
             frame_size: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
+            stats_at: None,
+            stats_frames: 0,
+            stats_bytes: 0,
+            frame_tx: None,
+            frame_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
@@ -210,83 +300,165 @@ impl SessionWindow {
             frame_rect_seen: (0, 0, 0, 0),
             scale_factor: 1.0,
             logged_layout: false,
-            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             addr: target.clone(),
             key_path: key_path.clone(),
             status: "正在连接…".into(),
         };
-        let sel = me.monitor_selector();
-        me.start_probe(target, key_path, sel, window, cx);
+        let target_deferred = me.addr.clone();
+        let key_deferred = me.key_path.clone();
+        // 不能在 `new()` 里直接 spawn：此刻 entity 还没挂到窗口上，
+        // 后台任务回来时 `update_in` 找不到 entity，整个 probe 会被静默丢掉
+        // （现象就是会话窗停在"等待被控端画面"且日志里一条 probe 记录都没有）。
+        // 用 defer_in 等第一次窗口上下文就绪之后再发起。
+        cx.defer_in(window, move |me: &mut Self, w, cx| {
+            let sel = me.monitor_selector();
+            me.start_probe(target_deferred, key_deferred, sel, TrustDecision::Ask, w, cx);
+        });
         me
     }
 
-    /// 后台连一次：签名握手 → 记录服务端判定的角色与 RTT → 再 Ping 一次。
+    /// 后台连一次：Probe 探证书指纹 → TOFU 核对 → 开会话。
+    ///
+    /// 两段式的原因：证书指纹要在**握手之前**拿到，而"要不要信任这台机器"
+    /// 这个决定必须由用户（UI 线程）做。现在先自动信任首次见到的机器并落盘，
+    /// 确认框随后补（判据 M5-5 的"首次连接确认"）。
+    /// 首连面板里的按钮：拿窗口里记着的 target/key/指纹重开一次 probe。
+    fn apply_pending_trust(
+        &mut self,
+        decision: TrustDecision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let target = self.addr.clone();
+        let key_path = self.key_path.clone();
+        let sel = self.monitor_selector();
+        let fp = self.pending_trust.clone().unwrap_or_default();
+        if decision == TrustDecision::Accept {
+            let tofu = crate::infra::book_io::book_json_path().with_file_name("known_hosts.json");
+            match opsdesk_client::KnownHosts::load(&tofu) {
+                Ok(mut hosts) => {
+                    if let Err(e) = hosts.remember(&target, &fp, now_ms()) {
+                        self.status = format!("写入信任库失败：{e}");
+                        cx.notify();
+                        return;
+                    }
+                }
+                Err(e) => {
+                    self.status = format!("信任库读取失败：{e}");
+                    cx.notify();
+                    return;
+                }
+            }
+        }
+        self.connect_with_trust(target, key_path, sel, decision, window, cx);
+    }
+
+
+    /// 带着用户的选择重开一次 probe。首连面板与"连接一次"共用。
+    fn connect_with_trust(
+        &mut self,
+        target: String,
+        key_path: std::path::PathBuf,
+        sel: u8,
+        decision: TrustDecision,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        self.pending_trust = None;
+        self.cert_mismatch = None;
+        self.status = "正在连接…".into();
+        cx.notify();
+        self.start_probe(target, key_path, sel, decision, window, cx);
+    }
+
     fn start_probe(
         &mut self,
         target: String,
         key_path: std::path::PathBuf,
         monitor_sel: u8,
+        decision: TrustDecision,
         window: &mut Window,
         cx: &mut Context<Self>,
     ) {
         let conn_slot = self.conn.clone();
+        let tofu = crate::infra::book_io::book_json_path().with_file_name("known_hosts.json");
         cx.spawn_in(window, async move |this, cx| {
-            let outcome = cx
+            let outcome: Result<ProbeOutcome, String> = cx
                 .background_spawn(async move {
-                    match crate::infra::client::WireClient::connect(&target, &key_path) {
-                        Ok(mut c) => {
-                            let control = c.control();
-                            let rtt = c.rtt();
-                            let ping = c.ping().ok();
-                            // 连取 3 帧：既取画面，也算帧率/码率
-                            let t0 = std::time::Instant::now();
-                            let mut frames = 0u32;
-                            let mut bytes = 0usize;
-                            let mut last: Option<(u32, u32, Vec<u8>)> = None;
-                            for _ in 0..3 {
-                                if let Ok((w, h, bgra)) = c.frame(monitor_sel) {
-                                    frames += 1;
-                                    bytes += bgra.len();
-                                    last = Some((w, h, bgra));
-                                }
-                            }
-                            let elapsed = t0.elapsed().as_secs_f64().max(0.001);
-                            let fps = frames as f64 / elapsed;
-                            let mbps = (bytes as f64 / (1024.0 * 1024.0)) / elapsed;
-                            let frame = last.and_then(|(w, h, jpg)| {
-                                // JPEG 字节直接落盘，img() 能读；不再转 BMP
-                                let path = std::env::temp_dir()
-                                    .join(format!("aerlyn-frame-{}.jpg", std::process::id()));
-                                std::fs::write(&path, &jpg).ok().map(|_| (path, (w, h)))
-                            });
-                            Ok((c, control, rtt, ping, frame, fps, mbps))
+                    let addr: std::net::SocketAddr =
+                        target.parse().map_err(|e| format!("地址无效（{target}）：{e}"))?;
+                    let key = opsdesk_identity::KeyPair::load(&key_path)
+                        .map_err(|e| format!("读私钥失败（{}）：{e}", key_path.display()))?;
+                    let mut opts = opsdesk_client::LinkOptions::new(addr);
+                    opts.video.display = monitor_sel;
+
+                    // 第一步只建 QUIC、读出对端证书指纹，不开始会话——
+                    // 连接线程里问不了"要不要信任"，UI 线程里等不了握手，
+                    // 所以必须分成"先看一眼"和"真连"两段。
+                    let probe = opsdesk_client::Probe::open(
+                        &opts,
+                        std::time::Duration::from_secs(5),
+                    )
+                    .map_err(|e| format!("{e}"))?;
+                    let cert_fp = probe.cert_fp.clone();
+
+                    let mut hosts = opsdesk_client::KnownHosts::load(&tofu)
+                        .map_err(|e| format!("信任库读取失败：{e}"))?;
+                    match hosts.check(&target, &cert_fp) {
+                        opsdesk_client::Trust::Mismatch { known } => {
+                            // 不给"继续"按钮：指纹变了只有人工删记录一条路。
+                            return Ok(ProbeOutcome::Mismatch { known, now: cert_fp });
                         }
-                        Err(e) => Err(e),
+                        opsdesk_client::Trust::FirstSeen => match decision {
+                            TrustDecision::Ask => {
+                                // 丢掉这次 probe，等用户在三按钮里选。
+                                return Ok(ProbeOutcome::NeedTrust(cert_fp));
+                            }
+                            TrustDecision::Accept => {
+                                hosts.remember(&target, &cert_fp, now_ms()).map_err(|e| {
+                                    format!("写入信任库失败：{e}")
+                                })?;
+                                tracing::info!(%target, %cert_fp, "首次连接，已记住指纹");
+                            }
+                            TrustDecision::Once => {
+                                tracing::info!(%target, %cert_fp, "首次连接，仅此一次");
+                            }
+                        },
+                        opsdesk_client::Trust::Trusted => {
+                            hosts.touch(&target, now_ms());
+                        }
                     }
+
+                    let link = probe.start(&opts, key).map_err(|e| format!("{e}"))?;
+                    Ok(ProbeOutcome::Connected(link, cert_fp))
                 })
                 .await;
-            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+            let r = this.update_in(cx, |v: &mut Self, _w, cx| {
                 match outcome {
-                    Ok((client, control, rtt, ping, frame, fps, mbps)) => {
+                    Ok(ProbeOutcome::Connected(link, cert_fp)) => {
+                        tracing::info!(%cert_fp, "会话链路已建立");
                         if let Ok(mut slot) = conn_slot.lock() {
-                            *slot = Some(client);
+                            *slot = Some(link);
                         }
+                        v.pending_trust = None;
+                        v.cert_mismatch = None;
                         v.connected = true;
-                        v.control = Some(control);
-                        v.rtt_ms = Some(ping.unwrap_or(rtt).as_millis());
-                        v.fps = Some(fps);
-                        v.mbps = Some(mbps);
-                        if let Some((path, size)) = frame {
-                            v.frame_path = Some(path);
-                            v.frame_size = Some(size);
-                        }
+                        v.status = "已连接".to_string();
                         v.start_streaming(cx);
                         v.ensure_input_conn();
-                        v.status = if control {
-                            "已连接（服务端判定：控制）— 画面协议待接入".to_string()
-                        } else {
-                            "已连接（服务端判定：监视，只送画面）".to_string()
-                        };
+                    }
+                    Ok(ProbeOutcome::NeedTrust(cert_fp)) => {
+                        tracing::info!(%cert_fp, "首次连接：等待人工确认指纹");
+                        v.pending_trust = Some(cert_fp);
+                        v.connected = false;
+                        v.status = "首次连接：请确认主机指纹".to_string();
+                    }
+                    Ok(ProbeOutcome::Mismatch { known, now }) => {
+                        tracing::warn!(%known, %now, "主机指纹已变化，拒绝连接");
+                        v.cert_mismatch = Some((known, now));
+                        v.pending_trust = None;
+                        v.connected = false;
+                        v.status = "主机指纹已变化，已拒绝连接".to_string();
                     }
                     Err(e) => {
                         v.connected = false;
@@ -295,11 +467,17 @@ impl SessionWindow {
                 }
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("会话窗已关闭，连接结果被丢弃");
+            }
         })
         .detach();
     }
 
     /// 把本机剪贴板文本写到被控端（监视会话不发送）。
+    ///
+    /// 剪贴板要走 `ClipOffer → ClipAccept → 分块` 三步，等 host 侧补齐后接；
+    /// 现在先明确告诉用户没接，而不是假装成功。
     fn set_clipboard_remote(&mut self) {
         if !self.can_control() {
             self.status = "监视会话不允许写剪贴板".into();
@@ -310,17 +488,7 @@ impl SessionWindow {
             self.status = "本机剪贴板没有文本".into();
             return;
         }
-        let Ok(mut guard) = self.conn.lock() else {
-            return;
-        };
-        let Some(c) = guard.as_mut() else {
-            self.status = "未连接".into();
-            return;
-        };
-        self.status = match c.set_clipboard(&text) {
-            Ok(()) => format!("已同步剪贴板（{} 字符）", text.chars().count()),
-            Err(e) => format!("同步剪贴板失败：{e}"),
-        };
+        self.status = format!("剪贴板同步待接入（本地已读到 {} 字符）", text.chars().count());
     }
 
     /// 向被控端发 Ctrl+Alt+Del。
@@ -329,80 +497,67 @@ impl SessionWindow {
             self.status = "监视会话不允许发送组合键".into();
             return;
         }
-        let Ok(mut guard) = self.conn.lock() else {
-            return;
-        };
-        let Some(c) = guard.as_mut() else {
-            self.status = "未连接".into();
-            return;
-        };
-        self.status = match c.send_cad() {
-            Ok(()) => "已发送 Ctrl+Alt+Del".into(),
-            Err(e) => format!("发送失败：{e}"),
+        let display = self.monitor_selector();
+        let msg = opsdesk_client::ControlMessage::SendCad(opsdesk_client::SendCad { display });
+        self.status = match self.send_control(msg) {
+            true => "已请求 Ctrl+Alt+Del".into(),
+            false => "发送失败：未连接".into(),
         };
     }
 
     /// 让被控端截图（存到它自己的 inbox）。
     fn screenshot_remote(&mut self) {
-        let Ok(mut guard) = self.conn.lock() else {
-            return;
+        let display = self.monitor_selector();
+        let msg = opsdesk_client::ControlMessage::Screenshot(opsdesk_client::Screenshot {
+            display,
+            format: 1, // 1 = JPEG（协议 §12）
+        });
+        self.status = match self.send_control(msg) {
+            true => "已请求被控端截图".into(),
+            false => "发送失败：未连接".into(),
         };
-        let Some(c) = guard.as_mut() else {
-            self.status = "未连接".into();
-            return;
+    }
+
+    /// 往链路塞一条控制消息；返回是否投递成功。
+    fn send_control(&self, msg: opsdesk_client::ControlMessage) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
         };
-        self.status = match c.screenshot() {
-            Ok(path) => format!("已保存到被控端：{path}"),
-            Err(e) => format!("截图失败：{e}"),
+        let Some(link) = guard.as_ref() else {
+            return false;
         };
+        link.send(opsdesk_client::LinkCommand::Control(msg))
     }
     /// 启动低层钩子（只装一次）。gpui 的鼠标事件在画面区不触发，
     /// 所以走 WH_MOUSE_LL / WH_KEYBOARD_LL —— 见 infra/input_hook.rs 顶部说明。
+    ///
+    /// 输入不再另开连接：`Link` 内部按平面分路，input 平面与画面互不阻塞。
     fn ensure_input_conn(&mut self) {
         if self.hook_started {
             return;
         }
         self.hook_started = true;
-        // 输入走单独一条连接：和取帧共用 socket 会让请求/响应串帧。
-        // 服务端现在按连接并发处理，第二条连接不会被画面会话挡住。
-        let slot = self.input_conn.clone();
-        let addr = self.addr.clone();
-        let key_path = self.key_path.clone();
-        std::thread::Builder::new()
-            .name("aerlyn-input-conn".into())
-            .spawn(move || {
-                tracing::info!(%addr, "会话：正在建立输入连接");
-                match crate::infra::client::WireClient::connect(&addr, &key_path) {
-                    Ok(c) => {
-                        tracing::info!("会话：输入连接已建立（独立 socket）");
-                        if let Ok(mut g) = slot.lock() {
-                            *g = Some(c);
-                        }
-                    }
-                    Err(e) => tracing::error!(error = %e, "输入连接建立失败"),
-                }
-            })
-            .ok();
 
-        // 装低层钩子（照搬 LDesk 的结构：OnceLock + 无界 channel + 回调内换算），
-        // 再用一个 drain 线程把 HookEvent 转成我们的 InputFire 发走。
+        // 装低层钩子（OnceLock + 无界 channel + 回调内换算），
+        // 再用一个 drain 线程把 HookEvent 转成协议的 InputBatch 发走。
         let (tx, rx) = std::sync::mpsc::channel();
         match crate::infra::input_hook::install(tx) {
             Ok(()) => tracing::info!("会话：输入钩子已安装"),
             Err(e) => tracing::warn!(error = %e, "输入钩子安装失败"),
         }
-        let slot = self.input_conn.clone();
+        let slot = self.conn.clone();
         std::thread::Builder::new()
-            .name("aerlyn-input-drain".into())
+            .name("opsdesk-input-drain".into())
             .spawn(move || {
+                let mut seq: u32 = 0;
                 while let Ok(ev) = rx.recv() {
-                    let input = match ev {
+                    let event = match ev {
                         crate::infra::input_hook::HookEvent::Move { x, y } => {
-                            crate::infra::wire::InputEvent::MouseMove { x, y }
+                            opsdesk_client::InputEvent::Move { x, y }
                         }
                         crate::infra::input_hook::HookEvent::Button { x, y, button, down } => {
-                            crate::infra::wire::InputEvent::MouseButton {
-                                // LDesk 用 1=左 2=右；我们的协议是 0=左 1=右
+                            opsdesk_client::InputEvent::Button {
+                                // 钩子给 1=左 2=右；协议是 0=左 1=右
                                 button: button.saturating_sub(1) as u8,
                                 down,
                                 x,
@@ -410,12 +565,25 @@ impl SessionWindow {
                             }
                         }
                         crate::infra::input_hook::HookEvent::Key { vk, down } => {
-                            crate::infra::wire::InputEvent::Key { vk: vk as u16, down }
+                            opsdesk_client::InputEvent::Key {
+                                vk: vk as u16,
+                                scan: 0,
+                                chr: 0,
+                                mods: 0,
+                                down,
+                            }
                         }
                     };
-                    if let Ok(mut g) = slot.lock() {
-                        if let Some(c) = g.as_mut() {
-                            let _ = c.send_input_fire(&input);
+                    let batch = opsdesk_client::InputBatch {
+                        seq,
+                        ts_us: now_us(),
+                        monitor: 0,
+                        events: vec![event],
+                    };
+                    seq = seq.wrapping_add(1);
+                    if let Ok(g) = slot.lock() {
+                        if let Some(link) = g.as_ref() {
+                            let _ = link.send(opsdesk_client::LinkCommand::Input(batch));
                         }
                     }
                 }
@@ -467,108 +635,387 @@ impl SessionWindow {
         }
     }
 
-    /// 连续推流：每 250ms 取一帧（约 4 fps），HUD 顺便更新帧率与码率。
+    /// 事件泵：链路把帧和控制消息推进队列，这里每 16 ms 取干一次。
     ///
-    /// 说明：取帧是**阻塞**调用（内部是同步 socket）。250ms 一轮、单帧几十毫秒，
-    /// 换成异步要把 WireClient 拆成读写两个任务，属于后续优化；
-    /// 现在这样能把"像远程桌面"先跑起来。
+    /// 编码（BGRA→JPEG）不在 UI 线程做：1080p 一帧 7.4 MB，拷一次加编码要
+    /// 30–60 ms，放在这里会把界面拖到个位数帧率。改成有界 1 的队列：
+    /// 编码跟不上就丢帧，永远只处理最新一帧。
     fn start_streaming(&mut self, cx: &mut Context<Self>) {
         if self.stream_tick.is_some() {
             return;
         }
-        let conn = self.conn.clone();
+        let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<FrameWork>(1);
+        let (done_tx, done_rx) = std::sync::mpsc::channel::<EncodedFrame>();
+        std::thread::Builder::new()
+            .name("opsdesk-encoder".into())
+            .spawn(move || {
+                let mut decoder: Option<opsdesk_media::ffmpeg_decode::FfmpegDecoder> = None;
+                while let Ok(work) = raw_rx.recv() {
+                    let (w, h, rgba, net_bytes) = match work {
+                        FrameWork::Init {
+                            width,
+                            height,
+                            extradata,
+                        } => {
+                            // 解码走 ffmpeg 子进程（见 crates/opsdesk-media/src/ffmpeg_decode.rs）。
+                            // 不用 MFT：本机那个 decoder 不 DRAIN 就不出帧、DRAIN 后又只吐首帧。
+                            let _ = &extradata;
+                            match opsdesk_media::ffmpeg_decode::find_ffmpeg() {
+                                Some(exe) => match opsdesk_media::ffmpeg_decode::FfmpegDecoder::new(
+                                    &exe, width, height,
+                                ) {
+                                    Ok(d) => {
+                                        tracing::info!(
+                                            "H.264 解码走 ffmpeg：{} 输出 {}x{}",
+                                            exe.display(),
+                                            width,
+                                            height
+                                        );
+                                        decoder = Some(d);
+                                    }
+                                    Err(e) => tracing::warn!("ffmpeg 解码器建立失败：{e}"),
+                                },
+                                None => tracing::warn!(
+                                    "找不到 ffmpeg.exe：H.264 画面不可用（设 OPSDESK_FFMPEG，或把 ffmpeg.exe 放到 exe 同级）"
+                                ),
+                            }
+                            continue;
+                        }
+                        FrameWork::Raw(w, h, rgba, nb) => (w, h, rgba, nb),
+                        FrameWork::H264(au) => {
+                            static N: std::sync::atomic::AtomicU64 =
+                                std::sync::atomic::AtomicU64::new(0);
+                            let n = N.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                            let Some(dec) = decoder.as_mut() else {
+                                if n % 30 == 0 {
+                                    tracing::warn!("收到 H.264 帧但解码器未建立（len={}）", au.len());
+                                }
+                                continue;
+                            };
+                            // 先取尺寸，再 decode（decode 借 &mut self，返回借用）。
+                            let (w, h) = dec.dimensions();
+                            let Some(bgra) = dec.decode(&au) else {
+                                if n % 30 == 0 {
+                                    tracing::debug!("H.264 解码无输出 n={}", n);
+                                }
+                                continue;
+                            };
+                            if n % 30 == 0 {
+                                tracing::info!("H.264 解码 ok n={} au={} out={}x{}", n, au.len(), w, h);
+                            }
+                            let mut rgba = bgra;
+                            // BGRA → RGBA：`image` 只认 RGBA 顺序，偷懒用 swap 而不是再分配一份。
+                            for px in rgba.chunks_exact_mut(4) {
+                                px.swap(0, 2);
+                            }
+                            let nb = au.len();
+                            (w, h, rgba, nb)
+                        }
+                    };
+                    let Some(img) = image::RgbaImage::from_raw(w, h, rgba) else {
+                        continue;
+                    };
+                    let mut jpg = Vec::with_capacity(512 * 1024);
+                    let ok = image::DynamicImage::ImageRgba8(img)
+                        .write_to(
+                            &mut std::io::Cursor::new(&mut jpg),
+                            image::ImageFormat::Jpeg,
+                        )
+                        .is_ok();
+                    if !ok || jpg.is_empty() {
+                        continue;
+                    }
+                    // 文件名带长度：同路径会命中 img() 的解码缓存
+                    let path =
+                        std::env::temp_dir().join(format!("opsdesk-frame-{}.jpg", jpg.len()));
+                    if std::fs::write(&path, &jpg).is_err() {
+                        continue;
+                    }
+                    if done_tx.send((path, w, h, net_bytes)).is_err() {
+                        break;
+                    }
+                }
+            })
+            .ok();
+        self.frame_tx = Some(raw_tx);
+        self.frame_rx = Some(done_rx);
         let this = cx.entity().downgrade();
         self.stream_tick = Some(cx.spawn(async move |_weak, cx| loop {
+            // 16 ms 一拍：帧是链路主动推来的，这里只是把队列取干。
             cx.background_executor()
-                .timer(std::time::Duration::from_millis(250))
+                .timer(std::time::Duration::from_millis(16))
                 .await;
-            let Ok(alive) = this.update(cx, |this: &mut Self, cx| {
-                this.refresh_frame();
-                cx.notify();
+            let Ok(()) = this.update(cx, |this: &mut Self, cx| {
+                if this.drain_link_events() {
+                    cx.notify();
+                }
             }) else {
                 break;
             };
-            let _ = (alive);
         }));
-        let _ = conn;
     }
 
-    /// 取一帧并更新画面与统计。
-    fn refresh_frame(&mut self) {
-        let Ok(mut guard) = self.conn.lock() else {
-            return;
+    /// 把链路事件取干（单次最多 8 条，避免长帧把 UI 线程占住）。返回画面是否更新。
+    fn drain_link_events(&mut self) -> bool {
+        let mut changed = false;
+        // HUD 要真值：每 2 秒一条 Ping。RTT 以本端 elapsed 为准——`Pong.rtt_ms`
+        // 是被控端填的，它只知道"收到 Ping 的时刻"，算不出往返。
+        let now = now_ms();
+        if self.connected && self.ping_at.is_none() && now.saturating_sub(self.ping_sent_ms) >= 2_000
+        {
+            self.ping_sent_ms = now;
+            self.ping_seq = self.ping_seq.wrapping_add(1);
+            let seq = self.ping_seq;
+            self.ping_at = Some(std::time::Instant::now());
+            self.send_control(opsdesk_client::ControlMessage::Ping(opsdesk_client::Ping {
+                seq,
+                ts_ms: now,
+            }));
+        }
+        // 先收编码线程的成果：路径换了才需要重绘
+        let encoded: Vec<EncodedFrame> = match &self.frame_rx {
+            Some(rx) => {
+                let mut out = Vec::new();
+                while let Ok(item) = rx.try_recv() {
+                    out.push(item);
+                    if out.len() >= 4 {
+                        break;
+                    }
+                }
+                out
+            }
+            None => Vec::new(),
         };
-        let Some(client) = guard.as_mut() else {
-            return;
-        };
-        let t0 = std::time::Instant::now();
-        let Ok((w, h, jpg)) = client.frame(self.monitor_selector()) else {
-            return;
-        };
-        let dt = t0.elapsed().as_secs_f64().max(0.001);
-        let path = std::env::temp_dir().join("aerlyn-frame-live.jpg");
-        if std::fs::write(&path, &jpg).is_ok() {
-            // 换文件名强制 img() 重新解码（同路径可能命中缓存）
-            let stamped = std::env::temp_dir()
-                .join(format!("aerlyn-frame-live-{}.jpg", jpg.len()));
-            let _ = std::fs::rename(&path, &stamped);
-            self.frame_path = Some(stamped);
-            self.frame_size = Some((w, h));
-            // 告诉钩子"远端画面多大"，它据此把屏幕坐标换算成远端像素
-            crate::infra::input_hook::set_remote_size(w, h);
-            // 再把"画面区的屏幕矩形"喂给它：基准永远是我们自己的窗口，不用前台窗口。
-            // ⚠️ 不能每帧调 our_window_rect_on_screen（里面 EnumWindows，昂贵且会在渲染线程
-            // 嵌套进 Win32；实测每帧调用会让窗口几秒内退出）。
-            // 策略：画面区矩形变了就立刻同步；否则每 40 帧（约 10 秒）补一次，跟上窗口移动。
-            self.frame_sync_tick = self.frame_sync_tick.wrapping_add(1);
-            let rect_now = self.image_bounds.get();
-            let origin_changed = rect_now
-                .map(|r| {
-                    (r.origin.x.as_f32() as i32, r.origin.y.as_f32() as i32)
-                        != (self.frame_rect_seen.0, self.frame_rect_seen.1)
-                })
-                .unwrap_or(false);
-            // 每 40 帧看一次钩子统计：定位"为什么不转发"（回调里不能写日志，只能这样看）
-            if self.frame_sync_tick % 40 == 0 {
-                let st = crate::infra::input_hook::take_stats();
-                if st.calls > 0 || st.sent > 0 {
-                    tracing::info!(
-                        calls = st.calls,
-                        sent = st.sent,
-                        no_remote = st.no_remote,
-                        no_frame = st.no_frame,
-                        fg_rejected = st.fg_rejected,
-                        geom_rejected = st.geom_rejected,
-                        pt_x = st.last_pt_x,
-                        pt_y = st.last_pt_y,
-                        frame_x = st.last_frame_x,
-                        frame_w = st.last_frame_w,
-                        rx = st.last_rx,
-                        ry = st.last_ry,
-                        "钩子统计（40 帧窗口，末次映射的输入/基准/输出）"
-                    );
+        for (path, _w, _h, net_bytes) in encoded {
+            // 统计按真实帧算，渲染按节流走：
+            // `img()` 每次换路径都要重新解码一张 1728×1080 JPEG，20 fps 全换
+            // 会把 UI 线程喂满、反而一帧都上不了屏（实测画面全黑）。
+            self.account_frame(net_bytes);
+            let now = now_ms();
+            if now.saturating_sub(self.last_render_ms) >= FRAME_RENDER_INTERVAL_MS {
+                self.last_render_ms = now;
+                self.frame_path = Some(path);
+                self.sync_frame_rect();
+                changed = true;
+            }
+        }
+        let events: Vec<opsdesk_client::LinkEvent> = {
+            let Ok(guard) = self.conn.lock() else {
+                return false;
+            };
+            let Some(link) = guard.as_ref() else {
+                return false;
+            };
+            let mut out = Vec::new();
+            while let Some(ev) = link.try_recv() {
+                out.push(ev);
+                if out.len() >= 8 {
+                    break;
                 }
             }
-            if origin_changed || self.frame_sync_tick % 40 == 0 {
-                if let (Some((ox, oy, _cw, _ch)), Some(rect)) =
-                    (our_window_rect_on_screen(), rect_now)
-                {
-                    let fx = ox + rect.origin.x.as_f32() as i32;
-                    let fy = oy + rect.origin.y.as_f32() as i32;
-                    let fw = rect.size.width.as_f32() as i32;
-                    let fh = rect.size.height.as_f32() as i32;
-                    crate::infra::input_hook::set_frame_rect(fx, fy, fw, fh);
-                    self.frame_rect_seen = (fx, fy, fw, fh);
+            out
+        };
+        for ev in events {
+            match ev {
+                opsdesk_client::LinkEvent::Ready {
+                    width,
+                    height,
+                    codec,
+                    extradata,
+                    ..
+                } => {
+                    let (w, h) = (width as u32, height as u32);
+                    tracing::info!(w, h, codec, extra = extradata.len(), "会话：画面就绪");
+                    self.frame_size = Some((w, h));
+                    crate::infra::input_hook::set_remote_size(w, h);
+                    self.status = format!("已连接 {w}×{h}");
+                    // H.264 解码器要在后台线程里建：`connect` 已经把 CodecConfig
+                    // 吃掉了，extradata 只能从这里带下来。
+                    if let Some(tx) = &self.frame_tx {
+                        let _ = tx.try_send(FrameWork::Init {
+                            width: w,
+                            height: h,
+                            extradata,
+                        });
+                    }
+                    changed = true;
+                }
+                opsdesk_client::LinkEvent::Frame { header, payload } => {
+                    if self.submit_frame(header.codec_id, &payload) {
+                        changed = true;
+                    }
+                }
+                opsdesk_client::LinkEvent::Control(msg) => {
+                    use opsdesk_client::ControlMessage as M;
+                    match msg {
+                        // 协议里没有"告诉我你是什么角色"的消息（1.0.0 已冻结），
+                        // 所以角色靠**越权被拒**反向得知：裁决只在被控端，
+                        // 客户端据 PolicyDenied 把自己降成监视态。
+                        M::Error(ref e) if e.code == 4 => {
+                            tracing::warn!(code = e.code, "会话：被控端判定为监视权限");
+                            self.control = Some(false);
+                            self.status = "被控端判定：监视（只读）".to_string();
+                            changed = true;
+                        }
+                        M::Error(ref e) => {
+                            tracing::warn!(code = e.code, "会话：被控端返回错误");
+                            self.status = format!("被控端返回错误（code {}）", e.code);
+                            changed = true;
+                        }
+                        M::DisplayList(ref list) => {
+                            tracing::info!(n = list.displays.len(), "会话：显示器列表");
+                        }
+                        M::CodecConfig(ref cfg) => {
+                            // SPS/PPS 只在建会话时来一次；交给后台线程起解码器。
+                            tracing::info!(
+                                codec = cfg.codec,
+                                extra = cfg.extradata.len(),
+                                "会话：编解码配置"
+                            );
+                            if let (Some(tx), Some((w, h))) = (&self.frame_tx, self.frame_size) {
+                                let _ = tx.try_send(FrameWork::Init {
+                                    width: w,
+                                    height: h,
+                                    extradata: cfg.extradata.clone(),
+                                });
+                            }
+                            changed = true;
+                        }
+                        M::DisplayChanged(ref list) => {
+                            tracing::info!(n = list.displays.len(), "会话：显示器列表变化");
+                        }
+                        M::Pong(_) => {
+                            if let Some(at) = self.ping_at.take() {
+                                self.rtt_ms = Some(at.elapsed().as_millis());
+                                changed = true;
+                            }
+                        }
+                        other => tracing::debug!(?other, "会话：控制消息"),
+                    }
+                }
+                opsdesk_client::LinkEvent::Closed { reason } => {
+                    tracing::warn!(%reason, "会话：链路关闭");
+                    self.connected = false;
+                    self.status = format!("已断开：{reason}");
+                    if let Ok(mut g) = self.conn.lock() {
+                        *g = None;
+                    }
+                    changed = true;
                 }
             }
-            self.fps = Some(1.0 / dt);
-            self.mbps = Some((jpg.len() as f64 / (1024.0 * 1024.0)) / dt);
+        }
+        changed
+    }
+
+    /// 把一帧远端画面落成 JPEG（`img()` 只认文件路径），并返回分辨率。
+    ///
+    /// 现在只有 RAW（codec 5，BGRA）一条路径：`frame_size` 由 `Ready` 给出，
+    /// payload 是裸像素。换成 H.264 后这里改成解码。
+    /// 把一帧远端画面交给后台编码线程（`img()` 只认文件路径）。
+    ///
+    /// 现在只有 RAW（codec 5，BGRA）一条路径：`frame_size` 由 `Ready` 给出，
+    /// payload 是裸像素。换成 H.264 后这里改成"投解码任务"。
+    /// 队列有界 1：编码跟不上就丢这一帧，不排队。
+    fn submit_frame(&mut self, codec: u8, payload: &[u8]) -> bool {
+        const CODEC_RAW: u8 = 5;
+        const CODEC_H264: u8 = 0;
+        let Some(tx) = &self.frame_tx else {
+            return false;
+        };
+        if codec == CODEC_H264 {
+            // H.264 不在这里解：解码器要跨帧保持状态，只能活在后台线程里。
+            return tx.try_send(FrameWork::H264(payload.to_vec())).is_ok();
+        }
+        if codec != CODEC_RAW {
+            return false;
+        }
+        let Some((w, h)) = self.frame_size else {
+            return false;
+        };
+        let Some(expect) = (w as usize)
+            .checked_mul(h as usize)
+            .and_then(|n| n.checked_mul(4))
+        else {
+            return false;
+        };
+        if payload.len() < expect {
+            return false;
+        }
+        // BGRA → RGBA（原地两两交换）
+        let mut rgba = payload[..expect].to_vec();
+        for px in rgba.chunks_exact_mut(4) {
+            px.swap(0, 2);
+        }
+        // 满 = 上一帧还在处理，这一帧直接丢（try_send 返回 Full）
+        tx.try_send(FrameWork::Raw(w, h, rgba, payload.len()))
+            .is_ok()
+    }
+
+    /// 把「画面区在屏幕上的矩形」同步给输入钩子（钩子据此把屏幕坐标换算成远端像素）。
+    ///
+    /// ⚠️ 不能每帧调 `our_window_rect_on_screen`（内部 EnumWindows，昂贵且会在渲染
+    /// 线程嵌套 Win32；实测每帧调用会让窗口几秒内退出）。策略：画面区矩形变化时
+    /// 立刻同步，否则每 40 帧补一次，跟上窗口移动。
+    fn sync_frame_rect(&mut self) {
+        self.frame_sync_tick = self.frame_sync_tick.wrapping_add(1);
+        let rect_now = self.image_bounds.get();
+        let origin_changed = rect_now
+            .map(|r| {
+                (r.origin.x.as_f32() as i32, r.origin.y.as_f32() as i32)
+                    != (self.frame_rect_seen.0, self.frame_rect_seen.1)
+            })
+            .unwrap_or(false);
+        if self.frame_sync_tick % 40 == 0 {
+            let st = crate::infra::input_hook::take_stats();
+            if st.calls > 0 || st.sent > 0 {
+                tracing::info!(
+                    calls = st.calls,
+                    sent = st.sent,
+                    no_remote = st.no_remote,
+                    no_frame = st.no_frame,
+                    fg_rejected = st.fg_rejected,
+                    geom_rejected = st.geom_rejected,
+                    pt_x = st.last_pt_x,
+                    pt_y = st.last_pt_y,
+                    frame_x = st.last_frame_x,
+                    frame_w = st.last_frame_w,
+                    rx = st.last_rx,
+                    ry = st.last_ry,
+                    "钩子统计（40 帧窗口，末次映射的输入/基准/输出）"
+                );
+            }
+        }
+        if origin_changed || self.frame_sync_tick % 40 == 0 {
+            if let (Some((ox, oy, _cw, _ch)), Some(rect)) = (our_window_rect_on_screen(), rect_now) {
+                let fx = ox + rect.origin.x.as_f32() as i32;
+                let fy = oy + rect.origin.y.as_f32() as i32;
+                let fw = rect.size.width.as_f32() as i32;
+                let fh = rect.size.height.as_f32() as i32;
+                crate::infra::input_hook::set_frame_rect(fx, fy, fw, fh);
+                self.frame_rect_seen = (fx, fy, fw, fh);
+            }
         }
     }
-    /// 把窗口内鼠标位置映射成远端像素并发送。
-    ///
-    /// `button = 255` 表示只移动不按键。监视意图下直接不发
-    /// （服务端也会拒，但少一次往返更好）。
+
+    /// 1 秒滑动窗口算帧率与码率。
+    fn account_frame(&mut self, bytes: usize) {
+        self.stats_frames += 1;
+        self.stats_bytes += bytes;
+        let now = std::time::Instant::now();
+        match self.stats_at {
+            None => self.stats_at = Some(now),
+            Some(t) => {
+                let dt = now.duration_since(t).as_secs_f64();
+                if dt >= 1.0 {
+                    self.fps = Some(self.stats_frames as f64 / dt);
+                    self.mbps = Some((self.stats_bytes as f64 / (1024.0 * 1024.0)) / dt);
+                    self.stats_at = Some(now);
+                    self.stats_frames = 0;
+                    self.stats_bytes = 0;
+                }
+            }
+        }
+    }
     fn send_pointer(
         &mut self,
         button: u8,
@@ -593,26 +1040,26 @@ impl SessionWindow {
         let x = (pos.x.as_f32() * rw as f32 / ww).clamp(0.0, rw as f32 - 1.0) as i32;
         let y = (pos.y.as_f32() * rh as f32 / wh).clamp(0.0, rh as f32 - 1.0) as i32;
 
-        let ev = if button == 255 {
-            crate::infra::wire::InputEvent::MouseMove { x, y }
+        let event = if button == 255 {
+            opsdesk_client::InputEvent::Move { x, y }
         } else {
-            crate::infra::wire::InputEvent::MouseButton {
-                button,
-                down,
-                x,
-                y,
-            }
+            opsdesk_client::InputEvent::Button { button, down, x, y }
         };
-        if let Ok(mut guard) = self.conn.lock() {
-            if let Some(c) = guard.as_mut() {
-                match c.send_input(&ev) {
-                    Ok(()) => {
-                        if self.sent_events < 3 {
-                            self.sent_events += 1;
-                            tracing::info!(x, y, button, "会话：已发送鼠标事件到被控端");
-                        }
+        let batch = opsdesk_client::InputBatch {
+            seq: self.sent_events,
+            ts_us: now_us(),
+            monitor: self.monitor_selector(),
+            events: vec![event],
+        };
+        if let Ok(guard) = self.conn.lock() {
+            if let Some(link) = guard.as_ref() {
+                if link.send(opsdesk_client::LinkCommand::Input(batch)) {
+                    if self.sent_events < 3 {
+                        self.sent_events += 1;
+                        tracing::info!(x, y, button, "会话：已发送鼠标事件到被控端");
                     }
-                    Err(e) => tracing::warn!(error = %e, "发送鼠标事件失败"),
+                } else {
+                    tracing::warn!("发送鼠标事件失败：链路已关闭");
                 }
             }
         }
@@ -686,7 +1133,7 @@ impl Render for SessionWindow {
                     })
                     .when(can_ctrl, |b| {
                         b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.status = "剪贴板同步待协议接入".into();
+                            this.set_clipboard_remote();
                             cx.notify();
                         }))
                     }),
@@ -702,8 +1149,7 @@ impl Render for SessionWindow {
                     })
                     .when(can_ctrl, |b| {
                         b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.status =
-                                "Ctrl+Alt+Del 待协议接入（服务端还会再校验一次权限）".into();
+                            this.send_cad_remote();
                             cx.notify();
                         }))
                     }),
@@ -713,7 +1159,7 @@ impl Render for SessionWindow {
                     .label("截图")
                     .ghost()
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                        this.status = "截图待协议接入".into();
+                        this.screenshot_remote();
                         cx.notify();
                     })),
             )
@@ -789,6 +1235,9 @@ impl Render for SessionWindow {
                     .child(match self.control {
                         Some(true) => "服务端判定：控制",
                         Some(false) => "服务端判定：监视",
+                        // 链路已通但还没拿到角色时，别显示"未连接"——那会让
+                        // 正在出画面却写着"未连接"的界面自相矛盾。
+                        None if self.connected => "已连接",
                         None => "未连接",
                     }),
             );
@@ -821,6 +1270,146 @@ impl Render for SessionWindow {
                     .items_center()
                     .justify_center()
                     .child(match self.frame_path.clone() {
+                        // 首连确认优先于画面：还没决定要不要信任这台机器时不拉流。
+                        _ if self.pending_trust.is_some() => {
+                            let fp = self.pending_trust.clone().unwrap_or_default();
+                            let target = self.addr.clone();
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .p_6()
+                                .child(
+                                    div()
+                                        .text_color(cx.theme().foreground)
+                                        .child("首次连接这台机器，请核对证书指纹"),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child(format!("{target}  {fp}")),
+                                )
+                                .child(
+                                    div()
+                                        .flex()
+                                        .gap_2()
+                                        .child(
+                                            gpui_component::button::Button::new("accept-trust")
+                                                .label("接受并记住")
+                                                .on_click(cx.listener(
+                                                    |this: &mut Self, _e, w, cx| {
+                                                        this.apply_pending_trust(
+                                                            TrustDecision::Accept,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            gpui_component::button::Button::new("once-trust")
+                                                .label("连接一次")
+                                                .on_click(cx.listener(
+                                                    |this: &mut Self, _e, w, cx| {
+                                                        this.apply_pending_trust(
+                                                            TrustDecision::Once,
+                                                            w,
+                                                            cx,
+                                                        );
+                                                    },
+                                                )),
+                                        )
+                                        .child(
+                                            gpui_component::button::Button::new("cancel-trust")
+                                                .label("取消")
+                                                .on_click(cx.listener(
+                                                    |this: &mut Self, _e, w, _cx| {
+                                                        this.pending_trust = None;
+                                                        this.status =
+                                                            "已取消：未信任这台机器".into();
+                                                        w.remove_window();
+                                                    },
+                                                )),
+                                        ),
+                                )
+                                .into_any_element()
+                        }
+                        // 指纹变化：红色告警，不给"继续"按钮（只能人工删 known_hosts 记录）
+                        _ if self.cert_mismatch.is_some() => {
+                            let (known, now) = self
+                                .cert_mismatch
+                                .clone()
+                                .unwrap_or((String::new(), String::new()));
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_2()
+                                .p_6()
+                                .child(
+                                    div()
+                                        .text_color(cx.theme().foreground)
+                                        .font_weight(gpui_kit::FontWeight::BOLD)
+                                        .child("主机指纹已变化，连接被拒绝"),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child(format!("记录的是 {known}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child(format!("现在拿到的是 {now}")),
+                                )
+                                .child(
+                                    div().text_color(faint).text_sm().child(
+                                        "确认是重装或换机后，删掉 known_hosts.json 里这条记录再连",
+                                    ),
+                                )
+                                .into_any_element()
+                        }
+                        // 指纹变化：红色告警，不给"继续"按钮（只能人工删 known_hosts 记录）
+                        _ if self.cert_mismatch.is_some() => {
+                            let (known, now) = self
+                                .cert_mismatch
+                                .clone()
+                                .unwrap_or((String::new(), String::new()));
+                            div()
+                                .flex()
+                                .flex_col()
+                                .items_center()
+                                .gap_3()
+                                .p_6()
+                                .child(
+                                    div()
+                                        .text_color(gpui_kit::red(), )
+                                        .child("主机指纹已变化，连接被拒绝"),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child(format!("记录的是 {known}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child(format!("现在拿到的是 {now}")),
+                                )
+                                .child(
+                                    div()
+                                        .text_color(faint)
+                                        .text_sm()
+                                        .child("确认是重装或换机后，删掉 known_hosts.json 里这条记录再连"),
+                                )
+                                .into_any_element()
+                        }
                         Some(path) => match self.scale {
                             // 实际大小：按远端原始像素铺开，超出部分由容器裁切
                             Scale::Actual => {
@@ -1001,11 +1590,22 @@ mod tests {
             connected: false,
             control: None,
             rtt_ms: None,
+            pending_trust: None,
+            cert_mismatch: None,
+            ping_seq: 0,
+            ping_sent_ms: 0,
+            ping_at: None,
             frame_path: None,
+            last_render_ms: 0,
             frame_size: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
+            stats_at: None,
+            stats_frames: 0,
+            stats_bytes: 0,
+            frame_tx: None,
+            frame_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
@@ -1014,7 +1614,7 @@ mod tests {
             frame_rect_seen: (0, 0, 0, 0),
             scale_factor: 1.0,
             logged_layout: false,
-            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+
             addr: String::new(),
             key_path: std::path::PathBuf::new(),
             status: String::new(),
@@ -1035,11 +1635,22 @@ mod tests {
             connected: false,
             control: None,
             rtt_ms: None,
+            pending_trust: None,
+            cert_mismatch: None,
+            ping_seq: 0,
+            ping_sent_ms: 0,
+            ping_at: None,
             frame_path: None,
+            last_render_ms: 0,
             frame_size: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
+            stats_at: None,
+            stats_frames: 0,
+            stats_bytes: 0,
+            frame_tx: None,
+            frame_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
@@ -1048,7 +1659,7 @@ mod tests {
             frame_rect_seen: (0, 0, 0, 0),
             scale_factor: 1.0,
             logged_layout: false,
-            input_conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
+
             addr: String::new(),
             key_path: std::path::PathBuf::new(),
             status: String::new(),

@@ -47,7 +47,7 @@ use gpui_component::{
 };
 use gpui_kit::assets::IconName;
 use gpui_kit::{
-    App, AppContext, Entity, FontWeight, MouseButton, SharedString, Window, div, prelude::*, px,
+    App, AppContext, Entity, FontWeight, SharedString, Window, div, prelude::*, px,
 };
 
 use crate::infra::book_io::Group;
@@ -642,9 +642,19 @@ impl BookTree {
                         let id_b = id.clone();
                         item = item
                             .accessibility_label(format!("{}，{}", name, addr))
-                            .on_click(move |_ev, window, cx| {
-                                if let Some(row) = rows_a.get(&id_a) {
-                                    on_select_a(row.to_node(), window, cx);
+                            .on_click(move |ev, window, cx| {
+                                let Some(row) = rows_a.get(&id_a) else {
+                                    return;
+                                };
+                                on_select_a(row.to_node(), window, cx);
+                                // 双击判定放在 on_click 里：ListItem 上再挂一个
+                                // on_mouse_down 会和这里的 click 抢同一个事件，
+                                // 而 click_count 由平台的双击间隔算出，只有 click
+                                // 侧能稳定拿到 2。
+                                if ev.click_count() >= 2 {
+                                    if let Some(row) = rows_b.get(&id_b) {
+                                        on_double_b(row.to_node(), window, cx);
+                                    }
                                 }
                             })
                             .on_mouse_enter({
@@ -652,14 +662,6 @@ impl BookTree {
                                 let (n, t, a) = (h_name.clone(), h_note.clone(), h_addr.clone());
                                 move |_ev, _w, _cx| {
                                     *slot.borrow_mut() = Some((n.clone(), t.clone(), a.clone()));
-                                }
-                            })
-                            .on_mouse_down(MouseButton::Left, move |ev, window, cx| {
-                                // 双击才抛出去（沿用 book_window 的 click_count >= 2 判定）
-                                if ev.click_count >= 2 {
-                                    if let Some(row) = rows_b.get(&id_b) {
-                                        on_double_b(row.to_node(), window, cx);
-                                    }
                                 }
                             })
                             .child({

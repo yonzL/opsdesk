@@ -64,7 +64,7 @@ impl PermWindow {
                 .file_stem()
                 .map(|s| s.to_string_lossy().to_string())
                 .unwrap_or_else(|| "未命名密钥".into());
-            let _ = this.update_in(cx, |v: &mut Self, _w, cx| {
+            let r = this.update_in(cx, |v: &mut Self, _w, cx| {
                 v.reg.upsert(KeySpec {
                     name: name.clone(),
                     path: p.display().to_string(),
@@ -77,6 +77,9 @@ impl PermWindow {
                 v.status = format!("已导入密钥「{name}」");
                 cx.notify();
             });
+            if r.is_err() {
+                tracing::warn!("密钥窗已关闭，界面回写被丢弃");
+            }
         })
         .detach();
     }
