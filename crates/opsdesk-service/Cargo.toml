@@ -7,7 +7,10 @@ description = "opsDesk 被控端服务：用 Aerlyn Wire 处理握手、视频�
 
 [dependencies]
 opsdesk-net = { path = "../opsdesk-net" }
+opsdesk-host = { path = "../opsdesk-host" }
+opsdesk-media = { path = "../opsdesk-media" }
 aerlyn-wire.workspace = true
+log.workspace = true
 sha2 = "0.11"
 zstd = "0.13"
 serde = { workspace = true }

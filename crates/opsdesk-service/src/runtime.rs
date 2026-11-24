@@ -1,0 +1,1312 @@
+//! `HostRuntime`：协议执行层。
+//!
+//! 这是两层边界的上面一层：把 53 条控制消息 **穷尽 match** 成 [`HostBackend`] 调用，
+//! 再把结果编码成回复消息。这里不认识任何 Win32 类型；backend 不认识任何 wire 类型。
+//!
+//! 与 `HostSession` 的分工：`HostSession` 管握手与视频协商（后续逐步并入），
+//! `HostRuntime` 管"收到一条控制消息该干什么"。它不强加线程模型——调用方决定
+//! 在哪个线程 `recv()`、在哪个线程跑 `on_control()`。
+
+use std::collections::HashMap;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, Instant};
+
+use aerlyn_wire::{
+    channel::CH_VIDEO, media::MediaHeader, plane::type_id, AdjustReason, ClipItem, ClipOffer,
+    Codec, ControlMessage, DisplayInfo, DisplayList, ErrorCode, ErrorInfo, ErrorReply, FileAccept,
+    FileDelete, FileEntry as WireFileEntry, FileListing, FileMkdir, FileMeta, FileOffer, FileRename,
+    OkReply, Ping, PlanePriorities, Pong, Role, Saved, Screenshot, SessionInfo as WireSessionInfo,
+    VideoAdjusted, VideoConfig,
+};
+use opsdesk_host::{
+    ClipPayload, DisplaySelector, FileEntry as HostFileEntry, HostBackend, HostError, ShotFormat,
+};
+use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
+
+use crate::video::{self, VideoSession};
+use crate::ServiceError;
+
+/// 没有推流会话时，`serve_loop` 一轮最多等这么久再检查一次时钟。
+const IDLE_TICK: Duration = Duration::from_millis(200);
+
+/// 协议允许的单条 `FileList.limit` 上限。
+const FILE_LIST_LIMIT_MAX: u32 = 2000;
+
+/// 下载/浏览用的默认块大小（协议 §8 的 1 MiB）。
+const DEFAULT_FILE_BLOCK: u32 = 1024 * 1024;
+
+/// 连续多少条未知控制消息才断链（协议 §12 的口径，`machine.rs` 里此前写成无限）。
+const MAX_CONSECUTIVE_UNKNOWN: u32 = 8;
+
+/// 客户端正在推上来的剪贴板内容。
+#[derive(Clone, Debug)]
+pub struct ClipIncoming {
+    pub seq: u32,
+    pub format: u16,
+    pub expect: usize,
+    pub buf: Vec<u8>,
+}
+
+/// 一个进行中的文件任务。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FileTask {
+    pub dir: String,
+    pub name: String,
+    pub size: u64,
+    /// true = 客户端推上来，false = 客户端在下载
+    pub uploading: bool,
+}
+
+/// 一次进行中的上传（`FileOffer` 起、`FILE_END` 止）。
+pub struct FileIncoming {
+    pub task_id: u32,
+    pub dir: String,
+    pub name: String,
+    pub size: u64,
+    /// `FileOffer.sha256`（32 B；全 0 表示对端不要求校验）
+    pub expect_sha: Vec<u8>,
+    /// 已收到的最远字节位置（用于回 `FILE_ACK` 的 `received_upto`）
+    pub received: u64,
+}
+
+/// 协议执行层。
+pub struct HostRuntime<C: Transport, B: HostBackend> {
+    /// 平面 IO（控制消息、帧、数据报都从这里走）。
+    pub io: PlaneIo<C>,
+    /// 执行器。M0 用 `FakeHost`，M2 之后换成 Win32 实现。
+    pub backend: B,
+    /// 被控端文件根目录：客户端给的相对路径都相对它解析。
+    pub root: PathBuf,
+    /// 进行中的文件任务。
+    pub tasks: HashMap<u32, FileTask>,
+    /// 连续未识别控制消息计数；到阈值才断链。
+    pub unknown_controls: u32,
+    /// 剪贴板 offer 的序号。
+    pub clip_seq: u32,
+    /// 客户端正在推上来的剪贴板（`ClipOffer` 建立，`ClipData` 累积，写完清空）。
+    pub clip_in: Option<ClipIncoming>,
+    /// 客户端正在推上来的文件（`FileOffer` 建立，`FILE_END` 收尾清空）。
+    pub file_in: Option<FileIncoming>,
+    /// 进行中的推流会话（`VideoConfig.active == true` 建立，`VideoStop` 清除）。
+    pub video: Option<VideoSession>,
+    /// H.264 编码器。跟 `video` 同生命周期，但单独持有——换编码要重建它，
+    /// 而 `VideoSession` 只是统计与节奏。
+    #[cfg(windows)]
+    pub encoder: Option<opsdesk_media::stream::H264Encoder>,
+    /// `CodecConfig.extradata`（SPS+PPS，Annex B）。第一帧编出来才有。
+    pub extradata: Vec<u8>,
+    /// 建会话时预热编码出的那一个 AU（含 IDR）。按协议顺序它必须排在
+    /// `VideoReady` / `CodecConfig` 之后，所以先存着，下一次 tick 发出去。
+    #[cfg(windows)]
+    pub pending_au: Vec<opsdesk_media::stream::AccessUnit>,
+    /// 这条会话按公钥换来的角色。
+    ///
+    /// 协议只约束**方向**（`machine::direction_allowed`），不约束角色；
+    /// 「监视只能看」这条是产品规则（`docs/security.md` K2/K3），必须在被控端
+    /// 自己拦，不能指望客户端不发。
+    pub role: Role,
+}
+
+impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
+    /// 组装运行时。
+    pub fn new(io: PlaneIo<C>, backend: B, root: impl Into<PathBuf>) -> Self {
+        Self {
+            io,
+            backend,
+            root: root.into(),
+            tasks: HashMap::new(),
+            unknown_controls: 0,
+            clip_seq: 0,
+            clip_in: None,
+            file_in: None,
+            video: None,
+            #[cfg(windows)]
+            encoder: None,
+            extradata: Vec::new(),
+            #[cfg(windows)]
+            pending_au: Vec::new(),
+            role: Role::Control,
+        }
+    }
+
+    /// 指定角色（监视会话只读）。
+    pub fn with_role(mut self, role: Role) -> Self {
+        self.role = role;
+        self
+    }
+
+    /// 文件根目录。
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    /// 把一条控制消息发出去。
+    fn reply(&mut self, msg: ControlMessage) -> Result<(), ErrorCode> {
+        self.io.send_control(&msg).map_err(|_| ErrorCode::SessionGone)
+    }
+
+    /// 回一条错误（请求型消息用，带 `req_id`）。
+    fn reply_error(&mut self, req_id: u32, err: &HostError) -> Result<(), ErrorCode> {
+        let code = ErrorCode::from_code(err.code()).unwrap_or(ErrorCode::Unspecified);
+        let info = ErrorInfo::new(code);
+        self.reply(ControlMessage::Error(ErrorReply::from_info(req_id, &info)))
+    }
+
+    /// 直接按协议错误码回一条 `Error`。
+    fn reply_code(&mut self, req_id: u32, code: ErrorCode) -> Result<(), ErrorCode> {
+        let info = ErrorInfo::new(code);
+        self.reply(ControlMessage::Error(ErrorReply::from_info(req_id, &info)))
+    }
+
+    /// 收到一条平面消息（二进制负载：帧、文件块、剪贴板数据……）。
+    ///
+    /// 目前只接剪贴板：客户端推上来的内容必须真的落进被控端剪贴板，
+    /// 否则"文本剪贴板"按钮就只是个装饰。
+    pub fn on_plane(&mut self, msg: aerlyn_wire::plane_message::PlaneMessage) -> Result<(), ErrorCode> {
+        use aerlyn_wire::plane_message::PlaneMessage;
+        match msg {
+            PlaneMessage::FileChunk(chunk) => return self.on_file_chunk(chunk),
+            PlaneMessage::FileEnd(end) => return self.on_file_end(&end),
+            PlaneMessage::ClipData(clip) => return self.on_clip_data(clip),
+            _ => return Ok(()),
+        }
+    }
+
+    /// ch3 `FILE_CHUNK`：把块写进暂存文件，回 `FILE_ACK` 让对端继续发。
+    fn on_file_chunk(&mut self, chunk: aerlyn_wire::payload::FileChunk) -> Result<(), ErrorCode> {
+        let Some(mut inc) = self.file_in.take() else {
+            log::debug!("file_chunk: 没有进行中的上传，丢弃");
+            return Ok(());
+        };
+        let root = self.root.clone();
+        // 允许乱序（协议里 offset 是绝对的），所以这里不强制连续。
+        if let Err(e) = self
+            .backend
+            .fs_write_block(&root, &inc.dir, &inc.name, chunk.offset, &chunk.data)
+        {
+            log::warn!("file_chunk 写盘失败：{e}");
+            self.file_in = None;
+            return self.reply_error(inc.task_id, &e);
+        }
+        inc.received = inc.received.max(chunk.offset + chunk.data.len() as u64);
+        let ack = aerlyn_wire::FileAck {
+            received_upto: inc.received,
+            credit: 8,
+        };
+        self.io
+            .send_frame(
+                aerlyn_wire::channel::CH_FILE,
+                aerlyn_wire::plane::type_id::file::FILE_ACK,
+                0,
+                &ack.encode(),
+            )
+            .map_err(|_| ErrorCode::SessionGone)?;
+        self.file_in = Some(inc);
+        Ok(())
+    }
+
+    /// ch3 `FILE_END`：整文件 SHA-256 校验 + 落盘，然后回 `FileDone`。
+    fn on_file_end(&mut self, end: &aerlyn_wire::plane::FileEnd) -> Result<(), ErrorCode> {
+        let Some(inc) = self.file_in.take() else {
+            log::debug!("file_end: 没有进行中的上传，丢弃");
+            return Ok(());
+        };
+        let root = self.root.clone();
+        let expect = if end.sha256.iter().all(|b| *b == 0) {
+            None
+        } else {
+            Some(end.sha256)
+        };
+        match self
+            .backend
+            .fs_finish(&root, &inc.dir, &inc.name, expect)
+        {
+            Ok(size) => {
+                self.tasks.remove(&inc.task_id);
+                self.reply(ControlMessage::FileDone(aerlyn_wire::FileDone {
+                    task_id: inc.task_id,
+                    ok: true,
+                    size,
+                    error_code: None,
+                }))
+            }
+            Err(e) => {
+                log::warn!("file_end 校验失败：{e}");
+                self.tasks.remove(&inc.task_id);
+                self.reply(ControlMessage::FileDone(aerlyn_wire::FileDone {
+                    task_id: inc.task_id,
+                    ok: false,
+                    size: inc.size,
+                    error_code: Some(e.code()),
+                }))
+            }
+        }
+    }
+
+    fn on_clip_data(&mut self, clip: aerlyn_wire::ClipData) -> Result<(), ErrorCode> {
+        let Some(mut inc) = self.clip_in.take() else {
+            return Ok(());
+        };
+        if clip.header.seq != inc.seq || clip.header.format != inc.format {
+            log::debug!("clip_data: seq/format mismatch, dropped");
+            return Ok(());
+        }
+        let offset = clip.header.offset as usize;
+        if offset != inc.buf.len() {
+            log::debug!("clip_data: offset {offset} != {}", inc.buf.len());
+            self.clip_in = Some(inc);
+            return Ok(());
+        }
+        inc.buf.extend_from_slice(&clip.data);
+        if inc.buf.len() < inc.expect {
+            // 还没收齐：回一条 ClipAck 让对端继续发（credit 流控）。
+            // 注意 ClipAck 是 ch7 **平面**消息，不是控制消息。
+            let ack = aerlyn_wire::ClipAck {
+                seq: inc.seq,
+                received_upto: inc.buf.len() as u32,
+                credit: 4,
+            };
+            self.io
+                .send_frame(
+                    aerlyn_wire::channel::CH_CLIPBOARD,
+                    aerlyn_wire::plane::type_id::clipboard::CLIP_ACK,
+                    0,
+                    &ack.encode(),
+                )
+                .map_err(|_| ErrorCode::SessionGone)?;
+            self.clip_in = Some(inc);
+            return Ok(());
+        }
+        // 收齐了：写进被控端剪贴板，再确认
+        let payload = ClipPayload {
+            format: clip_format_of(inc.format),
+            bytes: std::mem::take(&mut inc.buf),
+        };
+        match self.backend.clipboard_set(&payload) {
+            Ok(()) => self.reply(ControlMessage::ClipDone(aerlyn_wire::ClipDone { seq: inc.seq })),
+            Err(e) => self.reply_error(inc.seq, &e),
+        }
+    }
+
+    /// 收到一条控制消息。**穷尽 53 条**，没有 `_ =>` 兜底。
+    ///
+    /// A/G/I 三组（18 条）在这里只做记账，不碰 backend；B 组只碰 `capture()`，
+    /// 而视频循环不在本函数里（由 `on_tick` 驱动，M2 接入）。
+    pub fn on_control(&mut self, msg: ControlMessage) -> Result<(), ErrorCode> {
+        // 收到任何已知消息都说明链路还活着，未知计数清零
+        if !matches!(msg, ControlMessage::Unknown { .. }) {
+            self.unknown_controls = 0;
+        }
+
+        // 监视会话（monitor 公钥）只许看：写类请求一律按 PolicyDenied 拒。
+        // 放在 match 之前统一拦，比在每个分支里各写一遍更难漏。
+        if !self.role.can_write() {
+            if let Some(id) = write_request_id(&msg) {
+                log::info!("监视会话拒绝写请求：{msg:?}");
+                return self.reply_code(id, ErrorCode::PolicyDenied);
+            }
+        }
+
+        match msg {
+            // —— A 组：握手/连接（12 条）——
+            ControlMessage::Ping(Ping { seq, ts_ms }) => {
+                return self.reply(ControlMessage::Pong(Pong {
+                    seq,
+                    ts_ms,
+                    rtt_ms: 0,
+                }))
+            }
+            ControlMessage::Pong(_) => return Ok(()),
+            ControlMessage::Bye(_) => return Err(ErrorCode::ShuttingDown),
+            ControlMessage::Hello(_)
+            | ControlMessage::Challenge(_)
+            | ControlMessage::Auth(_)
+            | ControlMessage::Welcome(_)
+            | ControlMessage::Resume(_)
+            | ControlMessage::ResumeResult(_)
+            | ControlMessage::ChannelHello(_)
+            | ControlMessage::ChannelWelcome(_)
+            | ControlMessage::Rejected(_) => {
+                // 握手消息不该出现在稳态；记账后忽略，不据此断链。
+                log::debug!("control: handshake message in steady state, ignored");
+                return Ok(());
+            }
+
+            // —— C 组：显示（2 条）——
+            // `DisplayList`/`DisplayChanged` 在协议里是 **host→client 单向**（`machine.rs`
+            // 的 `direction_allowed` 只允许 Client 侧接收）。客户端"请求刷新"没有对应消息，
+            // 由 host 在握手完成时与热插拔时主动推。收到说明对端站错侧。
+            ControlMessage::DisplayList(_) | ControlMessage::DisplayChanged(_) => {
+                log::debug!("control: display list is host→client only, ignored");
+                return Ok(());
+            }
+
+            // —— D 组：输入（3 条）。M2 接入注入循环后在此转 backend.inject ——
+            ControlMessage::InputConfig(_)
+            | ControlMessage::InputState(_)
+            | ControlMessage::InputStatus(_) => return Ok(()),
+
+            // —— E 组：文件（12 条）——
+            ControlMessage::FileList(l) => {
+                return self.serve_file_list(l.task_id, &l.dir, l.offset, l.limit, l.show_hidden)
+            }
+            ControlMessage::FileGet(g) => {
+                return self.serve_file_get(g.task_id, &g.dir, &g.name, g.offset)
+            }
+            ControlMessage::FileOffer(o) => return self.serve_file_offer(&o),
+            ControlMessage::FileCancel(c) => {
+                self.tasks.remove(&c.task_id);
+                log::debug!("file task {} cancelled: {}", c.task_id, c.reason);
+                return Ok(());
+            }
+            ControlMessage::FileMkdir(m) => return self.serve_mkdir(&m),
+            ControlMessage::FileDelete(d) => return self.serve_delete(&d),
+            ControlMessage::FileRename(r) => return self.serve_rename(&r),
+            ControlMessage::FileAccept(_)
+            | ControlMessage::FileMeta(_)
+            | ControlMessage::FileListing(_)
+            | ControlMessage::FileDone(_)
+            | ControlMessage::FileError(_) => {
+                // 这五条是 host→client 的应答；收到说明对端站错侧。
+                log::debug!("control: host-side file reply received from client, ignored");
+                return Ok(());
+            }
+
+            // —— F 组：剪贴板（4 条）——
+            ControlMessage::ClipPull(_) => return self.serve_clip_pull(),
+            ControlMessage::ClipOffer(o) => return self.serve_clip_offer(&o),
+            ControlMessage::ClipAccept(_) | ControlMessage::ClipDone(_) => return Ok(()),
+
+            // —— H 组：桌面/会话（7 条）——
+            ControlMessage::Screenshot(s) => return self.serve_screenshot(&s),
+            ControlMessage::SendCad(_) => {
+                return match self.backend.send_sas() {
+                    Ok(()) => self.reply(ControlMessage::Ok(OkReply { req_id: 0 })),
+                    Err(e) => self.reply_error(0, &e),
+                }
+            }
+            ControlMessage::SessionInfo(_) => {
+                return match self.backend.session_info() {
+                    Ok(info) => self.reply(ControlMessage::SessionInfo(WireSessionInfo {
+                        session_id: info.session_id as u64,
+                        share: 0,
+                        control_owner: None,
+                        client_name: String::new(),
+                    })),
+                    Err(e) => self.reply_error(0, &e),
+                }
+            }
+            ControlMessage::Saved(_)
+            | ControlMessage::SessionEnded(_)
+            | ControlMessage::ControlOwner(_)
+            | ControlMessage::ShareRequest(_) => return Ok(()),
+
+            // —— B 组：视频（7 条）。推流循环在 `on_tick`，这里只建立/调参/记账 ——
+            ControlMessage::VideoConfig(cfg) => return self.start_video(cfg),
+            ControlMessage::VideoStop(_) => {
+                self.video = None;
+                return Ok(());
+            }
+            ControlMessage::RequestKeyframe(_) => {
+                if let Some(v) = self.video.as_mut() {
+                    v.make_due_now();
+                }
+                return Ok(());
+            }
+            ControlMessage::VideoReady(_)
+            | ControlMessage::CodecConfig(_)
+            | ControlMessage::VideoAdjusted(_)
+            | ControlMessage::DecodeError(_) => return Ok(()),
+
+            // —— G 组：音频（2 条）。M6 之前不接采集 ——
+            ControlMessage::AudioStart(_) | ControlMessage::AudioStop(_) => return Ok(()),
+
+            // —— I 组：应答与网络（4 条）——
+            ControlMessage::Ok(_)
+            | ControlMessage::Error(_)
+            | ControlMessage::HostStats(_) => return Ok(()),
+            ControlMessage::PlanePriorities(p) => {
+                self.io
+                    .set_stream_priorities(p.priorities)
+                    .map_err(|_| ErrorCode::SessionGone)?;
+                // 协议要求 ack 回显同一个 req_id
+                return self.reply(ControlMessage::PlanePriorities(PlanePriorities {
+                    req_id: p.req_id,
+                    priorities: p.priorities,
+                    ack: true,
+                }));
+            }
+
+            // —— 未知 type：前向兼容，连续 8 条才断 ——
+            ControlMessage::Unknown { type_name, .. } => {
+                self.unknown_controls = self.unknown_controls.saturating_add(1);
+                log::warn!(
+                    "control: unknown type {type_name:?} ({} in a row)",
+                    self.unknown_controls
+                );
+                if self.unknown_controls >= MAX_CONSECUTIVE_UNKNOWN {
+                    return Err(ErrorCode::ProtocolError);
+                }
+                return Ok(());
+            }
+        }
+    }
+
+    /// 主动推一次完整显示器列表。
+    ///
+    /// `DisplayList` 在协议里是 host→client 单向：握手完成后推一次，热插拔时再推
+    /// （`DisplayChanged` 同构）。客户端没有"请求刷新"的消息。
+    pub fn push_display_list(&mut self) -> Result<(), ErrorCode> {
+        match self.backend.displays() {
+            Ok(ds) => {
+                let wire: Vec<DisplayInfo> = ds
+                    .iter()
+                    .map(|d| DisplayInfo {
+                        id: d.id,
+                        x: d.x,
+                        y: d.y,
+                        w: d.w,
+                        h: d.h,
+                        scale: d.scale,
+                        primary: d.primary,
+                        name: d.name.clone(),
+                    })
+                    .collect();
+                self.reply(ControlMessage::DisplayList(DisplayList { displays: wire }))
+            }
+            Err(e) => self.reply_error(0, &e),
+        }
+    }
+
+    fn serve_file_list(
+        &mut self,
+        task_id: u32,
+        dir: &str,
+        offset: u32,
+        limit: u32,
+        show_hidden: bool,
+    ) -> Result<(), ErrorCode> {
+        if limit == 0 || limit > FILE_LIST_LIMIT_MAX {
+            return self.reply_error(
+                task_id,
+                &HostError::PathInvalid(format!("limit {limit} out of 1..={FILE_LIST_LIMIT_MAX}")),
+            );
+        }
+        let root = self.root.clone();
+        match self
+            .backend
+            .fs_list(&root, dir, offset, limit as u16, show_hidden)
+        {
+            Ok((entries, total)) => {
+                let wire: Vec<WireFileEntry> = entries.iter().map(to_wire_entry).collect();
+                let next = offset.saturating_add(wire.len() as u32);
+                self.reply(ControlMessage::FileListing(FileListing {
+                    task_id,
+                    entries: wire,
+                    next_offset: next,
+                    total,
+                }))
+            }
+            Err(e) => self.reply_error(task_id, &e),
+        }
+    }
+
+    fn serve_file_get(
+        &mut self,
+        task_id: u32,
+        dir: &str,
+        name: &str,
+        offset: u64,
+    ) -> Result<(), ErrorCode> {
+        let root = self.root.clone();
+        let stat = match self.backend.fs_stat(&root, dir, name) {
+            Ok(s) => s,
+            Err(e) => return self.reply_error(task_id, &e),
+        };
+        if stat.is_dir {
+            return self.reply_error(task_id, &HostError::PathInvalid("is a directory".into()));
+        }
+        // A-6：`FileMeta.sha256` 必须真算，否则下载方无法校验完整性
+        let sha = match hash_via_backend(&self.backend, &root, dir, name, stat.size) {
+            Ok(h) => h,
+            Err(e) => return self.reply_error(task_id, &e),
+        };
+        self.tasks.insert(
+            task_id,
+            FileTask {
+                dir: dir.to_string(),
+                name: name.to_string(),
+                size: stat.size,
+                uploading: false,
+            },
+        );
+        self.reply(ControlMessage::FileMeta(FileMeta {
+            task_id,
+            size: stat.size,
+            sha256: sha.to_vec(),
+            mtime_ms: stat.mtime_ms,
+            block_size: DEFAULT_FILE_BLOCK,
+            block_sha256: Vec::new(),
+        }))
+        .and_then(|()| {
+            // `offset` 之后的数据块由文件平面发送（M1 接入 `FileSendStream`）。
+            // M0 只把元信息回出去，并在任务表里留下起点，供发送循环继续。
+            let _ = offset;
+            Ok(())
+        })
+    }
+
+    fn serve_file_offer(&mut self, o: &FileOffer) -> Result<(), ErrorCode> {
+        let root = self.root.clone();
+        // 先探一次路径合法性；新建文件时"不存在"是正常的，只把 PathInvalid 当失败。
+        if let Err(HostError::PathInvalid(msg)) = self.backend.fs_stat(&root, &o.dir, &o.name) {
+            return self.reply_error(o.task_id, &HostError::PathInvalid(msg));
+        }
+        self.tasks.insert(
+            o.task_id,
+            FileTask {
+                dir: o.dir.clone(),
+                name: o.name.clone(),
+                size: o.size,
+                uploading: true,
+            },
+        );
+        // 记下这次上传的期望摘要，`FILE_END` 到了要用它做整文件校验。
+        self.file_in = Some(FileIncoming {
+            task_id: o.task_id,
+            dir: o.dir.clone(),
+            name: o.name.clone(),
+            size: o.size,
+            expect_sha: o.sha256.clone(),
+            received: 0,
+        });
+        self.reply(ControlMessage::FileAccept(FileAccept {
+            task_id: o.task_id,
+            resume_offset: 0,
+            received_bitmap: Vec::new(),
+            block_sha256: Vec::new(),
+            final_name: None,
+            error: None,
+            extensions: Vec::new(),
+        }))
+    }
+
+    fn serve_mkdir(&mut self, m: &FileMkdir) -> Result<(), ErrorCode> {
+        let root = self.root.clone();
+        match self.backend.fs_mkdir(&root, &m.dir) {
+            Ok(()) => self.reply(ControlMessage::Ok(OkReply { req_id: m.req_id })),
+            Err(e) => self.reply_error(m.req_id, &e),
+        }
+    }
+
+    fn serve_delete(&mut self, d: &FileDelete) -> Result<(), ErrorCode> {
+        let root = self.root.clone();
+        match self.backend.fs_delete(&root, &d.dir, &d.name) {
+            Ok(()) => self.reply(ControlMessage::Ok(OkReply { req_id: d.req_id })),
+            Err(e) => self.reply_error(d.req_id, &e),
+        }
+    }
+
+    fn serve_rename(&mut self, r: &FileRename) -> Result<(), ErrorCode> {
+        let root = self.root.clone();
+        match self.backend.fs_rename(&root, &r.dir, &r.from, &r.to) {
+            Ok(()) => self.reply(ControlMessage::Ok(OkReply { req_id: r.req_id })),
+            Err(e) => self.reply_error(r.req_id, &e),
+        }
+    }
+
+    /// 客户端要把自己的剪贴板推到被控端：回 `ClipAccept`，然后在 ch7 上等 `ClipData`。
+    ///
+    /// 三步是协议定的（§9）：`ClipOffer` → `ClipAccept` → `ClipData`/`ClipAck` → `ClipDone`。
+    /// 这里只受理 `owner == 1`（1 = client）的 offer；host 自己的 offer 走 `serve_clip_pull`。
+    fn serve_clip_offer(&mut self, offer: &ClipOffer) -> Result<(), ErrorCode> {
+        let owner_is_client = offer.owner == 1;
+        let item = offer.items.iter().find(|i| i.size > 0);
+        let (Some(item), true) = (item, owner_is_client) else {
+            log::debug!("clip_offer: ignored (owner={} items={})", offer.owner, offer.items.len());
+            return Ok(());
+        };
+        if item.size as usize > opsdesk_host::MAX_CLIP_BYTES {
+            return self.reply_code(offer.seq, ErrorCode::ClipboardTooLarge);
+        }
+        self.clip_in = Some(ClipIncoming {
+            seq: offer.seq,
+            format: item.format,
+            expect: item.size as usize,
+            buf: Vec::with_capacity(item.size as usize),
+        });
+        self.reply(ControlMessage::ClipAccept(aerlyn_wire::ClipAccept {
+            seq: offer.seq,
+            formats: vec![item.format],
+            credit: 4,
+        }))
+    }
+
+    fn serve_clip_pull(&mut self) -> Result<(), ErrorCode> {
+        let payload: Option<ClipPayload> = match self.backend.clipboard_get() {
+            Ok(p) => p,
+            Err(e) => return self.reply_error(0, &e),
+        };
+        let items = match payload {
+            // `ClipOffer::validate` 要求 items 非空（协议 §9），所以"剪贴板为空"
+            // 没有合法应答。保持静默，由客户端按超时处理——与产品口径
+            // 「取不到就显示 --」一致。协议若要表达空，需要一条新消息。
+            None => {
+                log::debug!("clip_pull: clipboard empty, ClipOffer would be invalid, staying silent");
+                return Ok(());
+            }
+            Some(p) => vec![ClipItem {
+                format: p.format.code(),
+                size: p.bytes.len() as u32,
+                sha256_prefix: sha256_prefix(&p.bytes),
+            }],
+        };
+        self.clip_seq = self.clip_seq.wrapping_add(1);
+        self.reply(ControlMessage::ClipOffer(ClipOffer {
+            seq: self.clip_seq,
+            owner: 2, // 2 = host（协议 §9）
+            items,
+        }))
+    }
+
+    fn serve_screenshot(&mut self, s: &Screenshot) -> Result<(), ErrorCode> {
+        let sel = selector_from_u8(s.display);
+        let format = if s.format == 1 {
+            ShotFormat::Jpeg
+        } else {
+            ShotFormat::Png
+        };
+        let path = self
+            .root
+            .join("screenshots")
+            .join(format!("shot-{}.{}", now_ms(), format.ext()));
+        // host 只抓、只落本机；回传由 M5 决策（docs/68 §4）
+        match self.backend.screenshot_to_file(sel, format, &path) {
+            Ok(_n) => self.reply(ControlMessage::Saved(Saved {
+                path: path.display().to_string(),
+            })),
+            Err(e) => self.reply_error(0, &e),
+        }
+    }
+}
+
+fn to_wire_entry(e: &HostFileEntry) -> WireFileEntry {
+    WireFileEntry {
+        name: e.name.clone(),
+        is_dir: e.is_dir,
+        size: e.size,
+        mtime_ms: e.mtime_ms,
+        attrs: e.attrs,
+    }
+}
+
+/// `Screenshot.display` / `VideoStop.display` 的约定：0 = 所有屏，n≥1 = 第 n 块（1 起）。
+///
+/// 内部 `DisplaySelector::Index` 按 `Display.id` 匹配，而 `Display.id` 本身是 1 基
+/// （被控端与 `DisplayList` 回给客户端的是同一批 id），所以这里不减一。
+pub fn selector_from_u8(display: u8) -> DisplaySelector {
+    match display {
+        0 => DisplaySelector::All,
+        n => DisplaySelector::Index(n),
+    }
+}
+
+fn sha256_prefix(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    let d = Sha256::digest(bytes);
+    d[..8].to_vec()
+}
+
+/// 一轮推流的结果，供调用方观测（也便于测试断言"确实发出去了"）。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum TickOutcome {
+    /// 没有推流会话，什么也没做。
+    Idle,
+    /// 有会话但还没到点。
+    NotDue,
+    /// 成功发出一帧。
+    Sent {
+        frame_id: u32,
+        bytes: usize,
+        width: u32,
+        height: u32,
+    },
+    /// 抓屏失败，本格丢弃（会话继续，下个周期再试）。
+    Dropped { code: u16 },
+}
+
+impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
+    /// 收到 `VideoConfig`：建立或替换推流会话。
+    ///
+    /// 协议顺序是 `VideoConfig` → `VideoReady` → `CodecConfig` → 帧，而 `VideoReady`
+    /// 要带**真实尺寸**，所以这里先抓一帧量尺寸（顺便验证这块屏真的抓得到），
+    /// 把这一帧丢掉，真正的推流交给 `on_tick`。编码一旦降级要给客户端一个
+    /// `VideoAdjusted`，否则客户端会一直以为自己拿到了首选编码。
+    fn start_video(&mut self, cfg: VideoConfig) -> Result<(), ErrorCode> {
+        if !cfg.active {
+            self.video = None;
+            self.stop_encoder();
+            return Ok(());
+        }
+        let requested: Vec<Codec> = cfg
+            .codec_pref
+            .iter()
+            .filter_map(|id| Codec::from_id(*id))
+            .collect();
+        let picked = if requested.is_empty() {
+            // 空偏好 = 让被控端挑最好的。有 H.264 就用 H.264：RAW 一帧 7.5 MB，
+            // 跨机只有 4.8 fps（docs/68 §18）。
+            Some(if video::supports(Codec::H264) {
+                Codec::H264
+            } else {
+                Codec::Raw
+            })
+        } else {
+            requested.iter().copied().find(|c| video::supports(*c))
+        };
+        let Some(codec) = picked else {
+            self.video = None;
+            self.stop_encoder();
+            let info = ErrorInfo::new(ErrorCode::CodecUnsupported);
+            return self.reply(ControlMessage::Error(ErrorReply::from_info(
+                cfg.req_id,
+                &info,
+            )));
+        };
+
+        let display = selector_from_u8(cfg.display);
+        let frame = match self.backend.capture(display) {
+            Ok(f) => f,
+            Err(err) => {
+                self.video = None;
+                self.stop_encoder();
+                return self.reply_error(cfg.req_id, &err);
+            }
+        };
+        let (max_w, max_h) = if codec == Codec::H264 {
+            video::encode_cap()
+        } else {
+            (video::RAW_MAX_W, video::RAW_MAX_H)
+        };
+        let fitted = video::fit(&frame, max_w, max_h);
+        let mut session = VideoSession::new(display, codec, cfg.max_fps);
+        session.set_size(fitted.w, fitted.h);
+
+        // 两种编码的 chroma 声明完全不同：
+        //  - RAW 用 chroma 位图表达"像素格式"，bit3 = BGRA8；
+        //  - H.264 是 bit0 = I420（4:2:0），像素格式由 SPS 决定。
+        let (chroma, extradata) = if codec == Codec::H264 {
+            let kbps = if cfg.max_kbps == 0 {
+                video::H264_DEFAULT_KBPS
+            } else {
+                cfg.max_kbps
+            };
+            match self.start_encoder(fitted.w, fitted.h, session.max_fps, kbps, &fitted) {
+                Ok(ex) => (1u8, ex),
+                Err(e) => {
+                    // 编码器起不来就退 RAW，别让整条会话断在编码器上。
+                    log::warn!("H.264 编码器建立失败，退 RAW：{e}");
+                    session.codec = Codec::Raw;
+                    self.stop_encoder();
+                    (1u8 << 3, Vec::new())
+                }
+            }
+        } else {
+            (1u8 << 3, Vec::new())
+        };
+        let codec = session.codec;
+
+        self.reply(ControlMessage::VideoReady(aerlyn_wire::VideoReady {
+            req_id: cfg.req_id,
+            display: cfg.display,
+            codec: codec.id(),
+            profile: 0,
+            level: 0,
+            chroma,
+            bit_depth: 0,
+            width: fitted.w as u16,
+            height: fitted.h as u16,
+            max_fps: session.max_fps,
+            max_kbps: cfg.max_kbps,
+            hw: false,
+        }))?;
+        self.reply(ControlMessage::CodecConfig(aerlyn_wire::CodecConfig {
+            display: cfg.display,
+            codec: codec.id(),
+            profile: 0,
+            level: 0,
+            chroma,
+            bit_depth: 0,
+            extradata,
+        }))?;
+
+        let downgraded = !requested.is_empty() && requested.first().copied() != Some(codec);
+        self.video = Some(session);
+        // 客户端在 `ClientSession::connect` 里会把握手后第一条 DisplayList 吃掉（那一步只等
+        // VideoReady/CodecConfig，其余消息一律忽略），所以进入画面态之后再推一次，
+        // 让事件流里真正拿到屏幕列表。
+        self.push_display_list()?;
+        if downgraded {
+            return self.reply(ControlMessage::VideoAdjusted(VideoAdjusted {
+                display: cfg.display,
+                max_fps: self.video.as_ref().map(|v| v.max_fps).unwrap_or(cfg.max_fps),
+                actual_fps: 0,
+                reason: AdjustReason::CodecFallback,
+                retry_after_ms: 0,
+            }));
+        }
+        Ok(())
+    }
+
+    /// 建立 H.264 编码器，并用当前这一帧预热一次。
+    ///
+    /// 为什么必须预热：`CodecConfig.extradata` 里的 SPS/PPS 只有编出第一帧才拿得到，
+    /// 而协议要求 `VideoReady` → `CodecConfig` → 首帧（KEY）三者的顺序。
+    /// 所以这里先把首帧编好暂存到 `pending_au`，下一次 tick 再发。
+    #[cfg(windows)]
+    fn start_encoder(
+        &mut self,
+        width: u32,
+        height: u32,
+        fps: u16,
+        kbps: u32,
+        frame: &opsdesk_host::Frame,
+    ) -> Result<Vec<u8>, String> {
+        use opsdesk_media::stream::H264Encoder;
+        let mut enc = H264Encoder::new(width, height, u32::from(fps), kbps).map_err(|e| format!("{e:?}"))?;
+        // 首帧不一定立刻出货（MFT 会缓冲），所以要喂到拿全 SPS+PPS 为止；
+        // 喂出来的 AU 全部留在 pending_au 里，下一拍照发，画面不留空档。
+        let mut aus = Vec::new();
+        let mut extradata = Vec::new();
+        for attempt in 0..3 {
+            let mut batch = enc
+                .encode(
+                    &frame.pixels,
+                    frame.stride as usize,
+                    u64::from(attempt as u32) * 1_000_000 / u64::from(fps.max(1)),
+                )
+                .map_err(|e| format!("{e:?}"))?;
+            aus.append(&mut batch);
+            if let Some(h) = enc.sequence_header().filter(|h| !h.is_empty()) {
+                extradata = h;
+                break;
+            }
+            extradata = opsdesk_media::stream::extract_sps_pps(&aus);
+            if !extradata.is_empty() {
+                break;
+            }
+        }
+        self.pending_au = aus;
+        self.encoder = Some(enc);
+        Ok(extradata)
+    }
+
+    fn stop_encoder(&mut self) {
+        #[cfg(windows)]
+        {
+            self.encoder = None;
+            self.pending_au.clear();
+        }
+        self.extradata.clear();
+    }
+
+    /// 发一个访问单元（一个编码帧）到 ch2。
+    fn send_video_au(
+        &mut self,
+        v: &mut VideoSession,
+        now: Instant,
+        body: &[u8],
+        key: bool,
+        capture_ms: u32,
+    ) -> Result<usize, ServiceError> {
+        let mut header = MediaHeader::new(v.codec, v.frame_id, v.pts_us(now));
+        header.set_key(key);
+        header.capture_ms = capture_ms;
+        let mut payload = header
+            .encode()
+            .map_err(|e| ServiceError::Protocol(format!("media header: {e:?}")))?;
+        payload.extend_from_slice(body);
+        self.io
+            .send_frame(CH_VIDEO, type_id::video::VIDEO_FRAME, 0, &payload)
+            .map_err(ServiceError::from)?;
+        v.note_sent(now, v.width, v.height);
+        Ok(payload.len())
+    }
+
+    /// 距离下一帧还有多久；没有会话时给一个宽松的空闲周期。
+    pub fn tick_timeout(&self) -> Duration {
+        match &self.video {
+            None => IDLE_TICK,
+            Some(v) => {
+                let now = Instant::now();
+                let left = v.next_due().saturating_duration_since(now);
+                if left.is_zero() {
+                    Duration::ZERO
+                } else if left > IDLE_TICK {
+                    IDLE_TICK
+                } else {
+                    left
+                }
+            }
+        }
+    }
+
+    /// 推流的一格：到点就抓屏、组 36 B 帧头、推 ch2。
+    ///
+    /// 刻意不在 `on_control` 里做：控制面必须保持"收到就答"的低延迟，
+    /// 而抓屏会阻塞几十毫秒，混在一起会把 `Ping`/文件请求一起拖住。
+    pub fn on_tick(&mut self) -> Result<TickOutcome, ServiceError> {
+        let Some(mut v) = self.video.take() else {
+            return Ok(TickOutcome::Idle);
+        };
+        let now = Instant::now();
+        if !v.is_due(now) {
+            self.video = Some(v);
+            return Ok(TickOutcome::NotDue);
+        }
+        let cap_t0 = Instant::now();
+        let frame = match self.backend.capture(v.display) {
+            Ok(f) => f,
+            Err(err) => {
+                let code = err.code();
+                v.note_dropped(now);
+                self.video = Some(v);
+                return Ok(TickOutcome::Dropped { code });
+            }
+        };
+        // `capture_ms` 是抓屏实现自己填的，可能只算了 BitBlt 那一段；
+        // 这里再量一次整段墙钟，两者对不上就说明计时口径有漏。
+        let cap_wall_ms = cap_t0.elapsed().as_secs_f32() * 1000.0;
+        // 16 MiB 的单帧上限是硬约束：超了线上会直接拒收，所以先缩再编
+        let (max_w, max_h) = if v.codec == Codec::H264 {
+            video::encode_cap()
+        } else {
+            (video::RAW_MAX_W, video::RAW_MAX_H)
+        };
+        let fit_t0 = Instant::now();
+        let fitted = video::fit(&frame, max_w, max_h);
+        let fit_ms = fit_t0.elapsed().as_secs_f32() * 1000.0;
+
+        if v.codec == Codec::H264 {
+            #[cfg(windows)]
+            {
+                let mut aus = std::mem::take(&mut self.pending_au);
+                let mut enc_aus = match self.encoder.as_mut() {
+                    Some(enc) => enc
+                        .encode(&fitted.pixels, fitted.stride as usize, v.pts_us(now))
+                        .map_err(|e| ServiceError::Protocol(format!("h264 encode: {e:?}")))?,
+                    None => Vec::new(),
+                };
+                aus.append(&mut enc_aus);
+                // 分段耗时：抓屏 / 缩放 / YUV 转换 / MFT 编码，单位毫秒。
+                // 端到端 fps 会被客户端硬件拉偏（VM 无 GPU、软件解码），
+                // 所以看瓶颈要看这四段的绝对值，对照 60 fps 的 16.6 ms 预算。
+                let (yuv_ms, enc_ms) = self
+                    .encoder
+                    .as_ref()
+                    .map(|e| e.last_timing_ms())
+                    .unwrap_or((0.0, 0.0));
+                let log_this = v.frame_id % 30 == 0;
+                let send_t0 = Instant::now();
+                let mut last = None;
+                for au in aus {
+                    let bytes = self.send_video_au(&mut v, now, &au.data, au.key, fitted.capture_ms)?;
+                    last = Some(bytes);
+                }
+                let send_ms = send_t0.elapsed().as_secs_f32() * 1000.0;
+                if log_this {
+                    log::info!(
+                        "video tick: capture={}ms capwall={:.1}ms fit={:.1}ms yuv={:.1}ms encode={:.1}ms send={:.1}ms size={}x{}",
+                        fitted.capture_ms,
+                        cap_wall_ms,
+                        fit_ms,
+                        yuv_ms,
+                        enc_ms,
+                        send_ms,
+                        fitted.w,
+                        fitted.h
+                    );
+                }
+                let frame_id = v.frame_id;
+                self.video = Some(v);
+                return match last {
+                    Some(bytes) => Ok(TickOutcome::Sent {
+                        frame_id,
+                        bytes,
+                        width: fitted.w,
+                        height: fitted.h,
+                    }),
+                    None => Ok(TickOutcome::Dropped { code: 50 }),
+                };
+            }
+            #[cfg(not(windows))]
+            {
+                v.note_dropped(now);
+                self.video = Some(v);
+                return Ok(TickOutcome::Dropped { code: 50 });
+            }
+        }
+
+        let Some(pixels) = video::encode_raw(&fitted) else {
+            v.note_dropped(now);
+            self.video = Some(v);
+            return Ok(TickOutcome::Dropped { code: 50 });
+        };
+        let mut header = MediaHeader::new(v.codec, v.frame_id, v.pts_us(now));
+        header.set_key(v.frame_flags() & aerlyn_wire::media::frame_flags::KEY != 0);
+        header.capture_ms = fitted.capture_ms;
+        let mut payload = header
+            .encode()
+            .map_err(|e| ServiceError::Protocol(format!("media header: {e:?}")))?;
+        payload.extend_from_slice(&pixels);
+        if payload.len() > video::MAX_FRAME_LEN {
+            v.note_dropped(now);
+            self.video = Some(v);
+            return Ok(TickOutcome::Dropped { code: 50 });
+        }
+        self.io
+            .send_frame(CH_VIDEO, type_id::video::VIDEO_FRAME, 0, &payload)
+            .map_err(ServiceError::from)?;
+        let frame_id = v.note_sent(now, fitted.w, fitted.h);
+        let bytes = payload.len();
+        let (width, height) = (fitted.w, fitted.h);
+        self.video = Some(v);
+        Ok(TickOutcome::Sent {
+            frame_id,
+            bytes,
+            width,
+            height,
+        })
+    }
+}
+
+/// 经 backend 分块读算出整文件 SHA-256。
+///
+/// 刻意走 `fs_read_block` 而不是直接读盘：这样 Win32 实现与 `FakeHost` 共用同一条路径，
+/// 也顺便保证"读不到就报错"。
+pub fn hash_via_backend<B: HostBackend>(
+    backend: &B,
+    root: &Path,
+    dir: &str,
+    name: &str,
+    size: u64,
+) -> Result<[u8; 32], HostError> {
+    use sha2::{Digest, Sha256};
+    let mut hasher = Sha256::new();
+    let mut offset = 0u64;
+    let mut guard = 0u32;
+    while offset < size {
+        let want = std::cmp::min(DEFAULT_FILE_BLOCK as u64, size - offset) as u32;
+        let buf = backend.fs_read_block(root, dir, name, offset, want)?;
+        if buf.is_empty() {
+            break;
+        }
+        hasher.update(&buf);
+        offset = offset.saturating_add(buf.len() as u64);
+        guard = guard.saturating_add(1);
+        if guard > 1_000_000 {
+            return Err(HostError::Io("hash loop guard tripped".into()));
+        }
+    }
+    Ok(hasher.finalize().into())
+}
+
+/// 从编码输出里抽出 SPS(7)/PPS(8)，拼成 Annex B 的 `extradata`。
+///
+/// 客户端拿它初始化解码器；少一个都解不出来。没有 SPS/PPS 时返回空，
+/// 由客户端按"缺 extradata"处理（RAW 不需要，H.264 缺了就报 DecoderError）。
+#[cfg(windows)]
+pub fn extract_extradata(aus: &[opsdesk_media::stream::AccessUnit]) -> Vec<u8> {
+    fn start_codes(data: &[u8]) -> Vec<(usize, usize)> {
+        // (NAL 起始下标, start code 长度)
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 3 <= data.len() {
+            if data[i] == 0 && data[i + 1] == 0 {
+                if data[i + 2] == 1 {
+                    out.push((i + 3, 3));
+                    i += 3;
+                    continue;
+                }
+                if i + 4 <= data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
+                    out.push((i + 4, 4));
+                    i += 4;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    let mut sps: Option<Vec<u8>> = None;
+    let mut pps: Option<Vec<u8>> = None;
+    for au in aus {
+        let data = &au.data;
+        let marks = start_codes(data);
+        for (idx, (nal, _)) in marks.iter().enumerate() {
+            if *nal >= data.len() {
+                continue;
+            }
+            let end = marks.get(idx + 1).map(|(n, _)| *n - 4).unwrap_or(data.len());
+            if end <= *nal {
+                continue;
+            }
+            let nal_type = data[*nal] & 0x1f;
+            let body = &data[*nal..end];
+            match nal_type {
+                7 if sps.is_none() => sps = Some(body.to_vec()),
+                8 if pps.is_none() => pps = Some(body.to_vec()),
+                _ => {}
+            }
+        }
+        if sps.is_some() && pps.is_some() {
+            break;
+        }
+    }
+    let mut out = Vec::new();
+    for nal in [sps, pps].into_iter().flatten() {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&nal);
+    }
+    out
+}
+
+fn now_ms() -> u64 {    std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis() as u64)
+        .unwrap_or(0)
+}
+
+/// 便于测试的便捷入口：把 [`HostError`] 转成协议错误码。
+pub fn code_of(e: &HostError) -> ErrorCode {
+    ErrorCode::from_code(e.code()).unwrap_or(ErrorCode::ProtocolError)
+}
+
+/// 协议里的剪贴板格式号 → host 层的格式枚举。
+///
+/// 0 text / 1 rtf / 2 html / 3 png / 4 dib / 5 files（协议 §9）。
+pub fn clip_format_of(code: u16) -> opsdesk_host::ClipFormat {
+    use opsdesk_host::ClipFormat;
+    match code {
+        1 => ClipFormat::Rtf,
+        2 => ClipFormat::Html,
+        3 => ClipFormat::Png,
+        4 => ClipFormat::Dib,
+        5 => ClipFormat::Files,
+        _ => ClipFormat::Text,
+    }
+}
+
+/// 这条消息是不是"要动被控端"的请求；是则返回它的请求号（`task_id` 或 `req_id`）。
+///
+/// 返回 `None` 表示与权限无关（心跳、订阅画面、只读查询、纯应答）。
+/// 监视会话（`Role::Monitor`）只放行 `None` 的这一类。
+pub fn write_request_id(msg: &ControlMessage) -> Option<u32> {
+    match msg {
+        // 读目录 / 下载 / 上传 / 取消：都碰文件系统，监视会话不给
+        ControlMessage::FileList(m) => Some(m.task_id),
+        ControlMessage::FileGet(m) => Some(m.task_id),
+        ControlMessage::FileOffer(m) => Some(m.task_id),
+        ControlMessage::FileCancel(m) => Some(m.task_id),
+        ControlMessage::FileMkdir(m) => Some(m.req_id),
+        ControlMessage::FileDelete(m) => Some(m.req_id),
+        ControlMessage::FileRename(m) => Some(m.req_id),
+        // 截图会落到被控端磁盘；SAS/输入配置会动桌面。协议里这三条没有 req_id，
+        // 用 0 回错误（客户端按"非请求类错误"处理）。
+        ControlMessage::Screenshot(_) => Some(0),
+        ControlMessage::SendCad(_) => Some(0),
+        ControlMessage::InputConfig(m) => Some(m.req_id),
+        // 往被控端剪贴板写
+        ControlMessage::ClipOffer(_) => Some(0),
+        _ => None,
+    }
+}
+
+/// 把 [`PlaneIo`] 的一轮读取结果喂给运行时。
+///
+/// 返回 `Ok(true)` 表示处理了一条控制消息；`Ok(false)` 表示这一轮是帧或数据报，
+/// 调用方继续循环。
+pub fn pump<C: Transport, B: HostBackend>(
+    rt: &mut HostRuntime<C, B>,
+) -> Result<bool, ServiceError> {
+    match rt.io.recv_decoded()? {
+        DecodedPlaneEvent::Control(msg) => {
+            rt.on_control(msg)
+                .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
+            Ok(true)
+        }
+        DecodedPlaneEvent::Plane(msg) => {
+            rt.on_plane(msg)
+                .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
+            Ok(false)
+        }
+    }
+}
+
+/// 对端正常离开时 `recv` 报的几种 kind；这些不算错误。
+fn is_peer_gone(err: &std::io::Error) -> bool {
+    matches!(
+        err.kind(),
+        std::io::ErrorKind::UnexpectedEof
+            | std::io::ErrorKind::ConnectionAborted
+            | std::io::ErrorKind::ConnectionReset
+            | std::io::ErrorKind::BrokenPipe
+            | std::io::ErrorKind::NotConnected
+    )
+}
+
+/// 常驻分派：先推流一格，再等控制消息或对端离开。
+///
+/// 顺序是"先推后等"：`on_tick` 未到点时只花一次时钟比较，到了点就把帧发掉，
+/// 然后用剩余时间做一次带超时的读取——这样抓屏不会拖住 `Ping` 和文件请求，
+/// 也不会因为有推流会话就把控制面的延迟抬到帧间隔。
+pub fn serve_loop<C: Transport, B: HostBackend>(
+    rt: &mut HostRuntime<C, B>,
+) -> Result<(), ServiceError> {
+    loop {
+        rt.on_tick()?;
+        let timeout = rt.tick_timeout();
+        match rt.io.recv_timeout(timeout) {
+            Ok(PlaneEvent::Control(msg)) => rt
+                .on_control(msg)
+                .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?,
+            // 平面帧（ch3 文件块、ch7 剪贴板、ch2 视频）要交给 `on_plane`。
+            // 早先这里直接丢弃，表现是 `FileOffer` 答应之后永远收不到块。
+            Ok(PlaneEvent::Frame(frame)) => {
+                if let Ok(msg) = aerlyn_wire::PlaneMessage::decode(&frame) {
+                    rt.on_plane(msg)
+                        .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
+                }
+            }
+            Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => {}
+            Err(err) if is_peer_gone(&err) => return Ok(()),
+            Err(err) => return Err(err.into()),
+        }
+    }
+}
+
+/// 从传输层开始跑一个被控端会话：握手 → 建运行时 → 推显示器列表 → 常驻分派。
+///
+/// 这是 M1 的接缝：`serve()` 走的是 `HostSession`（握手 + 视频协商），这里走
+/// `HostRuntime`（53 条控制消息穷尽分派）。两者共用同一套握手，差别在握手之后。
+/// 会话令牌会灌进运行时的状态机，后续 `ChannelHello` 才通得过。
+pub fn serve_session<C: Transport, B: HostBackend>(
+    mut conn: C,
+    cfg: &aerlyn_wire::ServerConfig,
+    verifier: &dyn aerlyn_wire::Verifier,
+    backend: B,
+    root: impl Into<PathBuf>,
+) -> Result<(), ServiceError> {
+    let session = aerlyn_wire::server_handshake(&mut conn, cfg, verifier)?;
+    let io = PlaneIo::new(conn, aerlyn_wire::Side::Host, aerlyn_wire::Role::Control);
+    let mut rt = HostRuntime::new(io, backend, root);
+    rt.io
+        .machine_mut()
+        .set_channel_token_at(session.token.clone(), session.token_issued_ms);
+    // 会话一建立就把显示器列表推过去：客户端据此渲染屏下拉，
+    // 不必再发明一条"请求刷新"的消息（协议里没有）。
+    rt.push_display_list()
+        .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
+    serve_loop(&mut rt)
+}
