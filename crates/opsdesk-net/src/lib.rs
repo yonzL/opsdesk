@@ -125,6 +125,65 @@ pub fn server_endpoint() -> Result<Endpoint> {
     Ok(Endpoint::server(cfg, "127.0.0.1:0".parse()?)?)
 }
 
+/// 从 PEM 证书里取 DER 字节（算指纹要用）。
+///
+/// 只处理单证书 PEM：去掉 `-----BEGIN/END CERTIFICATE-----` 行，把剩下的
+/// base64 解出来就是 DER。多证书链只取第一张。
+pub fn cert_der_from_pem(pem: &str) -> Result<Vec<u8>> {
+    use base64::Engine as _;
+    let body: String = pem
+        .lines()
+        .skip_while(|l| !l.trim_start().starts_with("-----BEGIN"))
+        .skip(1)
+        .take_while(|l| !l.trim_start().starts_with("-----END"))
+        .map(|l| l.trim())
+        .collect();
+    if body.is_empty() {
+        return Err(anyhow::anyhow!("pem has no certificate body"));
+    }
+    let der = base64::engine::general_purpose::STANDARD
+        .decode(body.as_bytes())
+        .map_err(|e| anyhow::anyhow!("pem base64: {e}"))?;
+    Ok(der)
+}
+
+/// 生成一份自签证书，返回 `(cert_pem, key_pem, cert_der)`。
+///
+/// 为什么要落 PEM：TOFU 记住的是**这一份证书**的指纹，被控端每次启动都换证书
+/// 就等于每次重启都变成"一台新机器"，客户端的信任记录会全部作废（实测过：
+/// 重启前后 `host cert` 指纹不同，会话直接报"主机指纹已变化"）。
+pub fn self_signed_pem() -> Result<(String, String, Vec<u8>)> {
+    install_crypto();
+    let cert = rcgen::generate_simple_self_signed(vec!["opsdesk.local".into()])?;
+    let pem = cert.cert.pem();
+    let key = cert.key_pair.serialize_pem();
+    let der = cert.cert.der().to_vec();
+    Ok((pem, key, der))
+}
+
+/// 启动一个绑定 `listen` 的自签 QUIC server，并把证书 DER 一起返回。
+///
+/// 返回证书是为了算 `host_fp`：客户端按 TOFU 记住的必须是**这一份证书**
+/// 的指纹，所以服务端必须先拿到它，才能把它写进 `Welcome.host_fp` 与
+/// 安装页上那行"主机指纹"。
+pub fn server_endpoint_self_signed_on(
+    listen: std::net::SocketAddr,
+) -> Result<(Endpoint, Vec<u8>)> {
+    install_crypto();
+    let cert = rcgen::generate_simple_self_signed(vec!["opsdesk.local".into()])?;
+    let der = cert.cert.der().to_vec();
+    let cert_der = CertificateDer::from(der.clone());
+    let key = PrivateKeyDer::Pkcs8(PrivatePkcs8KeyDer::from(cert.key_pair.serialize_der()));
+    let mut crypto = rustls::ServerConfig::builder()
+        .with_no_client_auth()
+        .with_single_cert(vec![cert_der], key)?;
+    crypto.alpn_protocols = vec![ALPN.to_vec()];
+    let quic = QuicServerConfig::try_from(crypto)?;
+    let mut cfg = quinn::ServerConfig::with_crypto(Arc::new(quic));
+    cfg.transport_config(transport::optimized_transport());
+    Ok((Endpoint::server(cfg, listen)?, der))
+}
+
 pub fn client_endpoint(verifier: Arc<TestVerifier>) -> Result<Endpoint> {
     install_crypto();
     let mut crypto = rustls::ClientConfig::builder()
@@ -133,7 +192,9 @@ pub fn client_endpoint(verifier: Arc<TestVerifier>) -> Result<Endpoint> {
         .with_no_client_auth();
     crypto.alpn_protocols = vec![ALPN.to_vec()];
     let quic = QuicClientConfig::try_from(crypto)?;
-    let mut endpoint = Endpoint::client("127.0.0.1:0".parse()?)?;
+    // 绑 0.0.0.0:0，不能绑 127.0.0.1:0：后者只能连本机，跨机会在 sendmsg 时
+    // 拿 WSAENETUNREACH（10051）——VM 连宿主机就是这么失败的。
+    let mut endpoint = Endpoint::client("0.0.0.0:0".parse()?)?;
     let mut cfg = quinn::ClientConfig::new(Arc::new(quic));
     cfg.transport_config(transport::optimized_transport());
     endpoint.set_default_client_config(cfg);
@@ -156,6 +217,27 @@ pub fn server_endpoint_from_pem_on(
     install_crypto();
     let cert = CertificateDer::from_pem_file(cert_path)?;
     let key = PrivateKeyDer::from_pem_file(key_path)?;
+    build_server_endpoint(listen, cert, key)
+}
+
+/// 同 [`server_endpoint_from_pem_on`]，但证书/私钥直接给 PEM **文本**
+/// （被控端把证书存在 state 目录又不想为它多开一次文件句柄时用）。
+pub fn server_endpoint_from_pem_str_on(
+    listen: std::net::SocketAddr,
+    cert_pem: &[u8],
+    key_pem: &[u8],
+) -> Result<Endpoint> {
+    install_crypto();
+    let cert = CertificateDer::from_pem_slice(cert_pem)?;
+    let key = PrivateKeyDer::from_pem_slice(key_pem)?;
+    build_server_endpoint(listen, cert, key)
+}
+
+fn build_server_endpoint(
+    listen: std::net::SocketAddr,
+    cert: CertificateDer<'static>,
+    key: PrivateKeyDer<'static>,
+) -> Result<Endpoint> {
     let mut crypto = rustls::ServerConfig::builder()
         .with_no_client_auth()
         .with_single_cert(vec![cert], key)?;

@@ -59,6 +59,15 @@ pub struct PlaneIo<C: Transport> {
     unknown_control_streak: u32,
     unknown_frame_streak: u32,
     adaptive_priorities: AdaptivePriorities,
+    /// 本端发起、尚未收到终态的文件任务 id。
+    ///
+    /// 协议库的状态机只在**收到**请求时登记 `task_id`，发送方没有公开入口
+    /// 登记自己发起的那一半，所以回包（`FileListing` / `FileMeta` /
+    /// `FileAccept` …）会被判成 `UnknownTask`。这里替发送方补记，并在读到
+    /// 回包时把这一类判决降级为容忍（见 `handle_incoming`）。
+    outbound_tasks: std::collections::HashSet<u32>,
+    /// 因本端补记而被容忍的 `UnknownTask` 次数；用于观测补记是否真的对口。
+    tolerated_outbound_tasks: u64,
 }
 
 fn write_outbound<C: Transport>(conn: &mut C, item: Outbound) -> io::Result<()> {
@@ -80,6 +89,19 @@ fn write_outbound<C: Transport>(conn: &mut C, item: Outbound) -> io::Result<()> 
     }
 }
 
+/// 消息里携带的任务 id（本端发起时用于补记）。
+///
+/// 只有文件平面的消息带 `task_id`；目录操作那几条用的是 `req_id`，不进任务表。
+fn task_id_of(msg: &ControlMessage) -> Option<u32> {
+    match msg {
+        ControlMessage::FileList(m) => Some(m.task_id),
+        ControlMessage::FileGet(m) => Some(m.task_id),
+        ControlMessage::FileOffer(m) => Some(m.task_id),
+        ControlMessage::FileCancel(m) => Some(m.task_id),
+        _ => None,
+    }
+}
+
 impl<C: Transport> PlaneIo<C> {
     pub fn new(conn: C, side: Side, role: Role) -> Self {
         Self {
@@ -91,6 +113,8 @@ impl<C: Transport> PlaneIo<C> {
             unknown_control_streak: 0,
             unknown_frame_streak: 0,
             adaptive_priorities: AdaptivePriorities::new(DEFAULT_PLANE_PRIORITIES),
+            outbound_tasks: std::collections::HashSet::new(),
+            tolerated_outbound_tasks: 0,
         }
     }
 
@@ -239,9 +263,27 @@ impl<C: Transport> PlaneIo<C> {
         if let ControlMessage::PlanePriorities(p) = msg {
             self.apply_priorities(p)?;
         }
+        if let Some(task_id) = task_id_of(msg) {
+            self.outbound_tasks.insert(task_id);
+        }
         self.flush_queues()?;
         self.enqueue_control(msg)?;
         self.flush_queues()
+    }
+
+    /// 本端补记的任务 id 集合（只增不减，终态清理由 [`Self::release_task`] 负责）。
+    pub fn outbound_tasks(&self) -> &std::collections::HashSet<u32> {
+        &self.outbound_tasks
+    }
+
+    /// 因本端补记而被容忍的 `UnknownTask` 次数。
+    pub fn tolerated_outbound_tasks(&self) -> u64 {
+        self.tolerated_outbound_tasks
+    }
+
+    /// 任务进入终态（`FileDone` / `FileError` 之后）时释放补记。
+    pub fn release_task(&mut self, task_id: u32) -> bool {
+        self.outbound_tasks.remove(&task_id)
     }
 
     /// 排空传输层写队列；在关闭/返回前保证已入队消息已写出。
@@ -307,7 +349,17 @@ impl<C: Transport> PlaneIo<C> {
                     self.apply_priorities(p)?;
                 }
                 self.machine.set_now_ms(aerlyn_wire::timeouts::unix_ms());
-                let replies = self.machine.handle(&msg).map_err(machine_error)?;
+                let replies = match self.machine.handle(&msg) {
+                    Ok(replies) => replies,
+                    // 发送方补记：状态机只登记入站请求的任务，本端自己发起的
+                    // 那一半在这里被它判成 UnknownTask。对这类判决容忍一次，
+                    // 但方向/状态/协议错误照旧上报 —— 那三类才是真问题。
+                    Err(MachineError::UnknownTask(id)) if self.outbound_tasks.contains(&id) => {
+                        self.tolerated_outbound_tasks += 1;
+                        Vec::new()
+                    }
+                    Err(e) => return Err(machine_error(e)),
+                };
                 for reply in replies {
                     channel::write_control_msg(&mut self.conn, &reply)?;
                 }
