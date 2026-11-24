@@ -1,0 +1,41 @@
+[package]
+name = "opsdesk-host-app"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "opsDesk 被控端：常驻服务，接受控制端连接并执行抓屏、输入、文件与剪贴板"
+
+[[bin]]
+name = "opsdesk-host"
+path = "src/main.rs"
+
+[dependencies]
+aerlyn-wire.workspace = true
+anyhow.workspace = true
+env_logger.workspace = true
+log.workspace = true
+opsdesk-host-core = { package = "opsdesk-host", path = "../../crates/opsdesk-host" }
+opsdesk-identity = { path = "../../crates/opsdesk-identity" }
+opsdesk-net = { path = "../../crates/opsdesk-net" }
+# 诊断子命令 `--probe` 用的客户端入口（跨机验证时用它代替 GUI）
+opsdesk-client = { path = "../../crates/opsdesk-client" }
+opsdesk-service = { path = "../../crates/opsdesk-service" }
+quinn = "0.11.12"
+sha2 = "0.11.1"
+tokio = { version = "1.54.1", features = ["rt-multi-thread", "macros", "time"] }
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_System_Services",
+    "Win32_System_Threading",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_Environment",
+    "Win32_System_Memory",
+    "Win32_Security",
+] }
+
+[dev-dependencies]
+opsdesk-client-core = { path = "../../crates/opsdesk-client-core" }
+opsdesk-client = { path = "../../crates/opsdesk-client" }

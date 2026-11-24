@@ -76,6 +76,15 @@ fn run() -> Result<()> {
         Some("--put-probe") => put_probe_cli(&args),
         Some("--input-probe") => input_probe_cli(&args),
         Some("--keygen") => keygen_cli(&args),
+        // --autoconnect ADDR：启动后直接对这台主机开会话窗（跳过 GUI 点击）。
+        // 排障与自动化用，等价于在通讯录里双击那一行。
+        Some("--autoconnect") => {
+            let Some(addr) = args.get(1) else {
+                anyhow::bail!("--autoconnect 需要一个地址，例如 192.168.78.67:21118");
+            };
+            std::env::set_var("AERLYN_AUTOCONNECT_HOST", addr);
+            open_ui(ThemeArg::parse(&args))
+        }
         Some(other) => {
             print_help();
             anyhow::bail!("未知参数: {other}");
@@ -115,7 +124,6 @@ fn push_cli(args: &[String]) -> Result<()> {
 
     let mut state = opsdesk_ui::state::push::PushState::new(targets.clone(), bytes);
     let conc = state.set_concurrency(concurrency);
-    let mut transfer = opsdesk_ui::infra::local_copy::LocalCopyTransfer::new(&base, &src);
     let spec = opsdesk_ui::state::push_run::SendSpec {
         file_name: src
             .file_name()
@@ -125,7 +133,39 @@ fn push_cli(args: &[String]) -> Result<()> {
         sha256: digest.clone(),
         resume_from: 0,
     };
-    let report = opsdesk_ui::state::push_run::run_to_completion(&mut state, &mut transfer, &spec);
+    // 默认走真协议（`FileOffer → 块 → FileEnd → FileDone`）。
+    // `--local-copy` 保留旧的本地复制路径，只用于没有可用被控端时的回归/演示。
+    let local_copy = args.iter().any(|a| a == "--local-copy");
+    let trust_new = args.iter().any(|a| a == "--trust-new");
+    let block = get("--block").and_then(|s| s.parse::<u32>().ok());
+    let report = if local_copy {
+        let mut transfer = opsdesk_ui::infra::local_copy::LocalCopyTransfer::new(&base, &src);
+        opsdesk_ui::state::push_run::run_to_completion(&mut state, &mut transfer, &spec)
+    } else {
+        let key_path = match get("--key") {
+            Some(p) => std::path::PathBuf::from(p),
+            None => {
+                return Err(anyhow::anyhow!(
+                    "真协议推送需要 --key <私钥路径>；要用旧的本地复制加 --local-copy"
+                ))
+            }
+        };
+        let known_hosts =
+            opsdesk_ui::infra::book_io::book_json_path().with_file_name("known_hosts.json");
+        let mut transfer = opsdesk_ui::infra::net_transfer::NetTransfer::new(
+            key_path,
+            known_hosts,
+            src.clone(),
+            String::new(),
+        );
+        if trust_new {
+            transfer = transfer.with_trust_new();
+        }
+        if let Some(b) = block {
+            transfer = transfer.with_block(b, 8);
+        }
+        opsdesk_ui::state::push_run::run_to_completion(&mut state, &mut transfer, &spec)
+    };
 
     // 写 push 日志（按天一份）
     let log_dir = std::path::PathBuf::from(&base).join("logs");

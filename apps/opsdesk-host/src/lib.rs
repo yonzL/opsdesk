@@ -1,0 +1,255 @@
+//! opsDesk 被控端的可复用部分。
+//!
+//! `main.rs` 只负责命令行与 accept 循环；真正的"一条连接怎么服务"放在这里，
+//! 这样集成测试能拿 `FakeHost` 跑同一段代码，不必在 CI 里真抓屏。
+
+use std::net::SocketAddr;
+use std::path::{Path, PathBuf};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
+
+use aerlyn_wire::session::Role;
+use aerlyn_wire::{ServerConfig, Side, Verifier};
+use opsdesk_host_core::{HostBackend, Win32Host};
+use opsdesk_identity::{fingerprint_of, fingerprint_of_bytes, PUBLIC_LEN};
+use opsdesk_net::plane_conn::PlaneConnection;
+use opsdesk_net::PlaneIo;
+use opsdesk_service::runtime::{serve_loop, HostRuntime};
+
+/// 默认监听端口：与 `newdocs/usage.md`、安装页、「主机」CSV 的 21118 一致。
+pub const DEFAULT_PORT: u16 = 21118;
+/// 协议版本由 aerlyn-wire 1.1.0 固定（单版本号，无协商）。
+pub const PROTO_VERSION: u16 = 400;
+
+/// 控制/监视指纹绑定表。
+///
+/// 为什么要两张表而不是一张带角色的表：`K3` 要求"两把公钥必须不同"，
+/// 分成两组之后，同一个指纹同时出现在两边时 `role_of` 会先命中 control，
+/// 所以加载配置时还要单独查重（见 [`Roles::overlaps`]）。
+#[derive(Debug, Clone, Default)]
+pub struct Roles {
+    pub control: Vec<String>,
+    pub monitor: Vec<String>,
+}
+
+impl Roles {
+    /// 查这把公钥绑的是什么角色。
+    pub fn role_of(&self, public_key: &[u8]) -> Option<Role> {
+        if public_key.len() != PUBLIC_LEN {
+            return None;
+        }
+        let mut pk = [0u8; PUBLIC_LEN];
+        pk.copy_from_slice(public_key);
+        let fp = fingerprint_of(&pk);
+        if self.control.iter().any(|k| same_fp(k, &fp)) {
+            return Some(Role::Control);
+        }
+        if self.monitor.iter().any(|k| same_fp(k, &fp)) {
+            return Some(Role::Monitor);
+        }
+        None
+    }
+
+    /// 同一个指纹被同时绑成控制与监视时返回它（部署错误，必须拒绝启动）。
+    pub fn overlaps(&self) -> Option<String> {
+        for c in &self.control {
+            if self.monitor.iter().any(|m| same_fp(c, m)) {
+                return Some(c.trim().to_owned());
+            }
+        }
+        None
+    }
+
+    pub fn is_empty(&self) -> bool {
+        self.control.is_empty() && self.monitor.is_empty()
+    }
+}
+
+/// 指纹比较：容忍大小写差异与首尾空白（安装页是手抄的）。
+fn same_fp(a: &str, b: &str) -> bool {
+    a.trim().eq_ignore_ascii_case(b.trim())
+}
+
+/// 握手签名校验器。
+///
+/// `transcript` 的尾部 32 字节就是客户端公钥（见 `aerlyn_wire::transcript`），
+/// 这里只验"签名对不对"；"这把钥匙是谁"由 [`Roles`] 裁决，两件事分开做，
+/// 所以监视角色也能通过验签，只是在分派时拿不到写权限。
+pub struct KeyVerifier {
+    control: Vec<String>,
+    monitor: Vec<String>,
+}
+
+impl KeyVerifier {
+    pub fn new(roles: &Roles) -> Self {
+        Self {
+            control: roles.control.clone(),
+            monitor: roles.monitor.clone(),
+        }
+    }
+}
+
+impl Verifier for KeyVerifier {
+    fn verify(&self, transcript: &[u8], signature: &[u8]) -> bool {
+        if transcript.len() < PUBLIC_LEN || signature.len() != 64 {
+            return false;
+        }
+        let mut pk = [0u8; PUBLIC_LEN];
+        pk.copy_from_slice(&transcript[transcript.len() - PUBLIC_LEN..]);
+        let roles = Roles {
+            control: self.control.clone(),
+            monitor: self.monitor.clone(),
+        };
+        if roles.role_of(&pk).is_none() {
+            log::warn!("rejecting unbound key {}", fingerprint_of(&pk));
+            return false;
+        }
+        opsdesk_identity::verify(&pk, transcript, signature)
+    }
+}
+
+/// 起一个监听 `bind` 的自签 QUIC 端点，连同客户端 TOFU 要核对的指纹一起返回。
+pub struct BoundServer {
+    pub endpoint: quinn::Endpoint,
+    /// 证书指纹（`SHA256:base64`）：安装页上那行"主机指纹"。
+    pub host_fp: String,
+    /// 派生好的握手配置（`host_fp` 字段是证书的 sha256，不是上面那行字符串）。
+    pub config: ServerConfig,
+}
+
+pub fn bind(bind: SocketAddr) -> anyhow::Result<BoundServer> {
+    let (endpoint, cert_der) =
+        opsdesk_net::server_endpoint_self_signed_on(bind).map_err(anyhow::Error::msg)?;
+    let host_fp = fingerprint_of_bytes(&cert_der);
+    let config = server_config(&cert_der);
+    Ok(BoundServer {
+        endpoint,
+        host_fp,
+        config,
+    })
+}
+
+/// 用（或第一次生成并落盘）`state` 目录里的自签证书启动服务端。
+///
+/// 证书必须跨重启稳定：客户端 TOFU 记的是这份证书的指纹，每次启动换证书
+/// 等于每次都换一台机器，用户会看到"主机指纹已变化"而连不上。
+pub fn bind_with_state(bind: SocketAddr, state: &std::path::Path) -> anyhow::Result<BoundServer> {
+    let cert_path = state.join("host.crt.pem");
+    let key_path = state.join("host.key.pem");
+
+    let (cert_pem, key_pem) = match (std::fs::read_to_string(&cert_path), std::fs::read_to_string(&key_path)) {
+        (Ok(c), Ok(k)) if !c.trim().is_empty() && !k.trim().is_empty() => (c, k),
+        _ => {
+            let (c, k, _der) = opsdesk_net::self_signed_pem().map_err(anyhow::Error::msg)?;
+            std::fs::create_dir_all(state)?;
+            std::fs::write(&cert_path, &c)?;
+            std::fs::write(&key_path, &k)?;
+            log::info!("已生成主机证书：{}", cert_path.display());
+            (c, k)
+        }
+    };
+
+    let endpoint =
+        opsdesk_net::server_endpoint_from_pem_str_on(bind, cert_pem.as_bytes(), key_pem.as_bytes())
+            .map_err(anyhow::Error::msg)?;
+    let cert_der = opsdesk_net::cert_der_from_pem(&cert_pem).map_err(anyhow::Error::msg)?;
+    let host_fp = fingerprint_of_bytes(&cert_der);
+    let config = server_config(&cert_der);
+    Ok(BoundServer {
+        endpoint,
+        host_fp,
+        config,
+    })
+}
+
+/// 由证书派生的服务端握手配置。
+///
+/// `host_fp` 必须是证书的 sha256（32 字节）：客户端 TOFU 记住的是这份证书，
+/// 两者对不上就是"换了台机器"，要拦在连接阶段。
+pub fn server_config(cert_der: &[u8]) -> ServerConfig {
+    ServerConfig {
+        version: PROTO_VERSION,
+        host_fp: sha256(cert_der),
+        nonce: random_32().to_vec(),
+        caps: u64::MAX,
+        session_id: now_ms(),
+        token: random_32().to_vec(),
+        resume_ticket: None,
+    }
+}
+
+/// 一条连接的一生：开八条平面流 → 握手 → 按公钥定角色 → 常驻分派。
+pub fn serve_conn(
+    conn: quinn::Connection,
+    handle: tokio::runtime::Handle,
+    cfg: &ServerConfig,
+    roles: &Roles,
+    inbox: &Path,
+) -> anyhow::Result<()> {
+    let backend = Win32Host::new(inbox);
+    serve_conn_with(conn, handle, cfg, roles, backend, inbox)
+}
+
+/// 同上，但后端由调用方给（测试用 `FakeHost`）。
+pub fn serve_conn_with<B: HostBackend>(
+    conn: quinn::Connection,
+    handle: tokio::runtime::Handle,
+    cfg: &ServerConfig,
+    roles: &Roles,
+    backend: B,
+    root: &Path,
+) -> anyhow::Result<()> {
+    let mut plane = PlaneConnection::accept(conn, handle)?;
+    let verifier = KeyVerifier::new(roles);
+    let session = aerlyn_wire::server_handshake(&mut plane, cfg, &verifier)
+        .map_err(|e| anyhow::anyhow!("handshake: {e:?}"))?;
+    let role = roles.role_of(&session.public_key).ok_or_else(|| {
+        anyhow::anyhow!(
+            "public key {} is not bound to any role",
+            fingerprint_of_bytes(&session.public_key)
+        )
+    })?;
+    log::info!(
+        "session {} role {}",
+        session.session_id,
+        if role.can_write() { "control" } else { "monitor" }
+    );
+
+    let mut io = PlaneIo::new(plane, Side::Host, role);
+    io.machine_mut()
+        .set_channel_token_at(session.token.clone(), session.token_issued_ms);
+
+    let mut runtime = HostRuntime::new(io, backend, PathBuf::from(root)).with_role(role);
+    // 显示器列表只能由 host 主动推（客户端没有"请求刷新"这条消息）。
+    // 失败不致命：客户端后续可以用 `DisplayChanged` 拿到更新的列表，这里只是省一次往返。
+    if let Err(code) = runtime.push_display_list() {
+        log::warn!("push DisplayList failed: {code:?}");
+    }
+    serve_loop(&mut runtime).map_err(|e| anyhow::anyhow!("{e:?}"))
+}
+
+pub fn sha256(bytes: &[u8]) -> Vec<u8> {
+    use sha2::{Digest, Sha256};
+    Sha256::digest(bytes).to_vec()
+}
+
+/// 32 字节伪随机：握手 nonce 与会话 token 用。
+///
+/// 只要"每次连接不同"就够——它们不是密钥，真正的身份凭据是 ed25519 签名。
+pub fn random_32() -> [u8; 32] {
+    let t = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or(Duration::ZERO);
+    let mut h = sha256(&t.as_nanos().to_be_bytes());
+    h.extend_from_slice(&sha256(&std::process::id().to_be_bytes()));
+    let digest = sha256(&h);
+    let mut out = [0u8; 32];
+    out.copy_from_slice(&digest[..32]);
+    out
+}
+
+pub fn now_ms() -> u64 {
+    SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_millis() as u64
+}

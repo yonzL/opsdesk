@@ -1,5 +1,5 @@
 [package]
-name = "opsdesk-client"
+name = "opsdesk-client-app"
 version.workspace = true
 edition.workspace = true
 license.workspace = true
@@ -15,6 +15,7 @@ ui = ["opsdesk-ui/ui"]
 
 [dependencies]
 opsdesk-ui = { path = "../../crates/opsdesk-ui" }
+opsdesk-client = { path = "../../crates/opsdesk-client" }
 log.workspace = true
 anyhow.workspace = true
 tracing = "0.1.44"
