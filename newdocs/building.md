@@ -46,13 +46,16 @@ cargo run -p opsdesk-client --features ui
 
 # 分发现场用的 release（静态 CRT，目标机不需要 VC 运行库）
 RUSTFLAGS='-C target-feature=+crt-static' cargo build -p opsdesk-client --features ui --release
+
+# 被控端（独立 exe，同样必须静态 CRT）
+RUSTFLAGS='-C target-feature=+crt-static' cargo build -p opsdesk-host-app --release
 ```
 
 release profile 在 workspace 里定死：`lto = "thin"`、`codegen-units = 1`、`panic = "abort"`、`strip = "symbols"`。结果是单文件、体积小、崩溃直接终止（`panic = abort` 意味着**没有 unwind 兜底**，任何 `panic` 都结束进程，所以 UI 侧的“铁律”不是风格问题而是稳定性问题）。
 
 `dev` profile 用 `opt-level = 1`，依赖用 `opt-level = 3`：编译快，但 gpui 和编解码依赖仍然跑得动。
 
-产物在 `target\debug\` 或 `target\release\`。控制端 `opsdesk-client.exe` 可以单独拷走——静态链接，不依赖同目录的 DLL（`aerlyn-wire` 等库都链进去了）。被控端 `opsdesk-host.exe` 还没有独立 target：现在让同一个 exe 兼做被控端（`cargo run -p opsdesk-client --features ui -- --agent-serve ...`），安装包落地时再拆成两个产物。
+产物在 `target\debug\` 或 `target\release\`。控制端 `opsdesk-client.exe` 可以单独拷走——静态链接，不依赖同目录的 DLL（`aerlyn-wire` 等库都链进去了）。被控端是独立的 `opsdesk-host.exe`（包名 `opsdesk-host-app`），GUI 客户端不再兼做被控端。**debug 版拷到干净机器会报 `0xC0000135 STATUS_DLL_NOT_FOUND`（缺 VC++ 运行库），跨机一律用静态 CRT 的 release 版。**
 
 ## 测试与检查
 

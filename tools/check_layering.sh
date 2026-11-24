@@ -60,4 +60,14 @@ if grep -Rq 'aerlyn_wire' crates/opsdesk-ui/src 2>/dev/null; then
   fail "opsdesk-ui imports aerlyn_wire directly; go through opsdesk-client"
 fi
 
-echo "LAYERING_OK consumers=7 wire=external(git+tag)"
+# 6. 执行层（opsdesk-host）不认识协议：manifest 不得出现依赖，源码不得 use 它。
+#    注释里提到协议名是允许的（说明来源），真正算破坏的是依赖与代码引用。
+if grep -qi 'aerlyn' crates/opsdesk-host/Cargo.toml 2>/dev/null; then
+  fail "opsdesk-host manifest must not depend on the protocol library (docs/68 §2 / A-1)"
+fi
+if grep -RqE '(^|[^A-Za-z0-9_])use[[:space:]]+aerlyn|extern[[:space:]]+crate[[:space:]]+aerlyn' \
+  crates/opsdesk-host/src 2>/dev/null; then
+  fail "opsdesk-host source must not reference the protocol library (docs/68 §2 / A-1)"
+fi
+
+echo "LAYERING_OK consumers=7 wire=external(git+tag) host=protocol-free"

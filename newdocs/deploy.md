@@ -136,16 +136,30 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 3. 删程序目录；
 4. 询问是否保留配置与数据（默认保留，重装时还能接上原有角色与通讯录）。
 
+## 运行时依赖：控制端需要 ffmpeg
+
+H.264 解码走 ffmpeg 子进程（裸 Media Foundation 解码器在实时路径上不可用，五种复位方式全试过，见 `docs/68` §19.4）。安装包必须带上 `ffmpeg.exe`，探测顺序：
+
+1. 环境变量 `OPSDESK_FFMPEG`（指到 exe 的绝对路径）；
+2. 程序目录下的 `ffmpeg.exe`；
+3. 程序目录下的 `ffmpeg\bin\ffmpeg.exe`；
+4. 开发期：向上 1–3 层找 `tools\ffmpeg\...\bin\ffmpeg.exe`。
+
+找不到时的行为是**可以连上但没有画面**——会话窗显示「已连接，但抓屏不可用」，日志里有一条 `找不到 ffmpeg`。这一点在联调时最容易误判成网络问题。
+
+被控端不需要 ffmpeg：编码走系统自带的 Media Foundation。
+
 ## 现状：设计与仓库的差距
 
 上面的形态是产品目标，仓库今天离它还有几步（都记在[已知限制](limitations.md)）：
 
 - **安装包尚未发布**，仓库里没有安装包工程；
-- **两端还没拆成两个可执行文件**：现在由 `opsdesk-client.exe` 一个程序兼做两端，被控端走隐藏子命令 `--agent-serve`；
-- **`--agent-serve` 只绑 `127.0.0.1`**，局域网里连不上；
-- **没有服务封装**，被控端以当前用户身份运行，抓不到 UAC 与锁屏。
+- **两端已经拆成两个可执行文件**：控制端 `opsdesk-client.exe`（包名 `opsdesk-client-app`）、被控端 `opsdesk-host.exe`（包名 `opsdesk-host-app`），后者可以 `--bind 0.0.0.0 --port 21118` 在局域网里监听；
+- **发布必须用静态 CRT**：`RUSTFLAGS='-C target-feature=+crt-static' cargo build --release -p opsdesk-host-app`。用默认动态 CRT 的 debug 版在没装 VC++ 运行库的机器上会直接 `0xC0000135`，连 `--help` 都不输出；
+- **没有服务封装**，被控端以后台进程运行，抓不到 UAC 与锁屏，也不会开机自启；
+- **控制端要附带 `ffmpeg.exe`**（见上一节）。
 
-联调阶段可以用这套手工替代流程：本机或目标机上手工起被控端，控制端换一份程序目录后连 `127.0.0.1:21118`。
+联调阶段的手工流程：被控端执行 `opsdesk-host.exe --bind 0.0.0.0 --port 21118 --control SHA256:… --monitor SHA256:… --inbox <目录> --state <目录>`，控制端在网络里添加这台机器后双击连接。
 
 ```bat
 opsdesk-client.exe --agent-serve ^
@@ -164,3 +178,35 @@ schtasks /create /tn opsDeskAgent /sc onstart /ru SYSTEM /rl HIGHEST ^
 被控端拆成独立可执行文件、装成服务、打包发布之后，这一节整段删除，前面各节即为最终形态。
 
 下一篇：[构建](building.md)；缺口清单：[已知限制](limitations.md)。
+## 打包（2026-11-24 起可用）
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\package.ps1
+# 复用品已有产物（跳过 4 分钟构建）：
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild
+```
+
+产物：
+
+| 路径 | 内容 |
+|---|---|
+| `dist\opsDesk-<版本>\` | 免安装目录，双击里面的 exe 就能跑 |
+| `dist\opsDesk-<版本>-win64.zip` | 发布包（`dist/` 已在 `.gitignore` 里） |
+
+包内结构：
+
+```
+opsDesk-1.1.0\
+  opsdesk-client.exe   21,888,512  控制端
+  opsdesk-host.exe      4,994,560  被控端
+  README.txt                1,133  试跑命令与两份指纹的区别
+  ffmpeg\ffmpeg.exe   170,074,624  控制端解码 H.264 用（唯一的大件）
+```
+
+`package.ps1` 用 `RUSTFLAGS='-C target-feature=+crt-static'` 构建，所以目标机**不需要装 VC++ 运行库**——这一条是被 VM 上 `0xC0000135 STATUS_DLL_NOT_FOUND` 教出来的。
+
+体积说明：77.8 MB 的包里，ffmpeg 占了绝大部分（170 MB 未压缩）。裁剪办法是按需自编 ffmpeg（`--disable-everything --enable-decoder=h264`），能压到几 MB；当前先用官方 GPL 全量版，因为它在解码兼容性上最稳。
+
+## 还没做的
+
+`package.ps1` 只是把文件装进一个 zip。真正的安装器（图形安装页六个字段、静默参数、写服务、加防火墙规则、卸载）还没做——`opsdesk-host.exe --install-hint` 已经能生成 `sc.exe` 命令，安装器要做的是执行这些命令并收集那六个字段。
