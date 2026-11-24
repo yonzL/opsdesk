@@ -1,0 +1,13 @@
+[package]
+name = "opsdesk-identity"
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+license.workspace = true
+description = "opsDesk 身份层：ed25519 密钥对、OpenSSH 风格指纹与挑战应答签名"
+
+[dependencies]
+ed25519-dalek = { version = "3.0.0", features = ["rand_core"] }
+sha2 = "0.11.1"
+base64 = "0.23.1"
+hex = "0.4.3"
