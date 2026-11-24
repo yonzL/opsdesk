@@ -1,0 +1,32 @@
+[package]
+name = "opsdesk-host"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "opsDesk 被控端执行层：显示器、抓屏、注入、剪贴板、文件、桌面会话"
+
+[dependencies]
+log.workspace = true
+sha2 = "0.11.1"
+tempfile = "3.27"
+
+# 真机后端只用到这几组 API；列在 target 段里，非 Windows 构建不会拉进来。
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62.2", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_UI_HiDpi",
+    "Win32_UI_WindowsAndMessaging",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_System_DataExchange",
+    "Win32_System_Memory",
+    "Win32_System_Ole",
+    "Win32_System_RemoteDesktop",
+    "Win32_System_StationsAndDesktops",
+    "Win32_System_Threading",
+    # DXGI Desktop Duplication：抓屏主路径（GDI BitBlt 只作回退）
+    "Win32_Graphics_Direct3D",
+    "Win32_Graphics_Direct3D11",
+    "Win32_Graphics_Dxgi",
+    "Win32_Graphics_Dxgi_Common",
+] }

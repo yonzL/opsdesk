@@ -1,0 +1,320 @@
+//! 真机后端：`Win32Host`。
+//!
+//! 与 [`crate::FakeHost`] 实现同一个 [`HostBackend`]，所以契约测试能对两者各跑一遍
+//! （`tests/contract.rs` 里的 `backend_behaves_per_spec` 用泛型吃两种实现）。
+//!
+//! 文件平面直接复用 [`crate::fs`]：那是纯 `std::fs`，没有 Win32 专有语义，
+//! 复制一份只会让两边慢慢漂移。
+//!
+//! 两处明确的"本版不做"，都报确定的错误码而不是静默失败：
+//! - `send_sas`：`SendSAS` 要求进程以 LocalSystem 运行在 `winsta0\Winlogon`，
+//!   普通进程调必然失败 → 报 [`HostError::UipiBlocked`]。
+//! - `screenshot_to_file` 的 JPEG：要 DCT 编码器 → 报 `Io("jpeg ...")`。
+
+use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
+use crate::backend::HostBackend;
+use crate::fs;
+use crate::png;
+use crate::types::*;
+use crate::win::{capture, clipboard, displays, input, session};
+use crate::HostError;
+
+/// 真机执行层。
+pub struct Win32Host {
+    root: PathBuf,
+    /// DXGI 复制器缓存：`DuplicateOutput` 只允许一个进程持有一个输出，
+    /// 而且创建开销不小（要建 D3D11 device），所以按屏幕缓存、复用。
+    dup: std::sync::Mutex<Option<(u8, crate::win::dxgi::Duplicator)>>,
+    /// 强制走 DXGI（测试用；正常路径看 `OPSDESK_DXGI` 环境变量）。
+    force_dxgi: bool,
+}
+
+impl Win32Host {
+    /// `root` 是被控端的文件根：所有相对路径都相对它解析。
+    pub fn new(root: impl Into<PathBuf>) -> Self {
+        Self {
+            root: root.into(),
+            dup: std::sync::Mutex::new(None),
+            force_dxgi: false,
+        }
+    }
+
+    /// 强制走 DXGI（给基准测试用，绕开环境变量）。
+    pub fn with_dxgi(mut self) -> Self {
+        self.force_dxgi = true;
+        self
+    }
+
+    pub fn root(&self) -> &Path {
+        &self.root
+    }
+
+    fn default_root() -> PathBuf {
+        std::env::var_os("ProgramData")
+            .map(PathBuf::from)
+            .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
+            .join("opsDesk")
+            .join("inbox")
+    }
+
+    /// 用默认收件目录构造（`%ProgramData%\opsDesk\inbox`）。
+    pub fn with_default_root() -> Result<Self, HostError> {
+        let root = Self::default_root();
+        std::fs::create_dir_all(&root)?;
+        Ok(Self::new(root))
+    }
+
+    /// 把选择器解析成一块矩形；`Index(n)` 按 `Display.id`（1 基）查。
+    fn target(&self, sel: DisplaySelector) -> Result<Display, HostError> {
+        let all = displays::monitors();
+        if all.is_empty() {
+            return Err(HostError::NoDesktop);
+        }
+        match sel {
+            DisplaySelector::Primary => displays::primary(&all).ok_or(HostError::NoDesktop),
+            DisplaySelector::Index(n) => all
+                .into_iter()
+                .find(|d| d.id == n)
+                .ok_or_else(|| HostError::PathInvalid(format!("no display {n}"))),
+            DisplaySelector::All => {
+                let left = all.iter().map(|d| d.x).min().unwrap_or(0);
+                let top = all.iter().map(|d| d.y).min().unwrap_or(0);
+                let right = all.iter().map(|d| d.x + d.w as i32).max().unwrap_or(0);
+                let bottom = all.iter().map(|d| d.y + d.h as i32).max().unwrap_or(0);
+                Ok(Display {
+                    id: 0,
+                    x: left,
+                    y: top,
+                    w: (right - left).max(0) as u32,
+                    h: (bottom - top).max(0) as u32,
+                    scale: 100,
+                    primary: false,
+                    name: "all".into(),
+                })
+            }
+        }
+    }
+
+    /// DXGI 抓一帧；任何失败都返回 `None` 让调用方回退 GDI。
+    ///
+    /// 回退不是兜底洁癖：锁屏、UAC 安全桌面、远程会话切换这几处 `DuplicateOutput`
+    /// 或 `AcquireNextFrame` 会直接失败，而那些场景恰恰最需要画面。
+    fn capture_dxgi(&mut self, d: &Display) -> Option<Frame> {
+        let mut guard = match self.dup.lock() {
+            Ok(g) => g,
+            Err(_) => return None,
+        };
+        if guard.as_ref().map(|(id, _)| *id) != Some(d.id) {
+            // 换屏或首次：重建复制器
+            *guard = crate::win::dxgi::Duplicator::new_for(d.x, d.y, d.w, d.h, d.id)
+                .ok()
+                .map(|dup| (d.id, dup));
+        }
+        let (_, dup) = guard.as_mut()?;
+        match dup.capture() {
+            Ok(frame) if frame.w == d.w && frame.h == d.h => Some(frame),
+            Ok(_) => {
+                // 尺寸对不上（比如显示器分辨率刚变）：丢掉复制器，让下次重建
+                *guard = None;
+                None
+            }
+            Err(e) => {
+                log::debug!("DXGI 抓屏失败，回退 GDI：{e}");
+                // `VideoStalled` 只表示"这一帧没有新画面"（静止桌面下
+                // `AcquireNextFrame` 必然超时），复制器本身是好的。
+                // 早先这里无条件丢掉复制器，下一帧就要重建 D3D11 设备 +
+                // DuplicateOutput —— 实测 400+ ms，等于把帧率钉死在 2 fps。
+                if !matches!(e, crate::error::HostError::VideoStalled) {
+                    *guard = None;
+                }
+                None
+            }
+        }
+    }
+}
+
+impl HostBackend for Win32Host {
+    fn displays(&self) -> Result<Vec<Display>, HostError> {
+        let v = displays::monitors();
+        if v.is_empty() {
+            return Err(HostError::NoDesktop);
+        }
+        Ok(v)
+    }
+
+    fn watch_displays(&self, tx: std::sync::mpsc::Sender<Vec<Display>>) -> Result<WatchHandle, HostError> {
+        let stop = Arc::new(AtomicBool::new(false));
+        let worker_flag = stop.clone();
+        // 轮询而不是挂 WM_DISPLAYCHANGE：执行层没有消息循环，
+        // 而 2 s 一次的枚举代价可以忽略（EnumDisplayMonitors 是纯查询）。
+        std::thread::Builder::new()
+            .name("opsdesk-watch-displays".into())
+            .spawn(move || {
+                let mut last = displays::monitors();
+                while !worker_flag.load(Ordering::Relaxed) {
+                    std::thread::sleep(std::time::Duration::from_secs(2));
+                    if worker_flag.load(Ordering::Relaxed) {
+                        break;
+                    }
+                    let now = displays::monitors();
+                    if now != last {
+                        last = now.clone();
+                        if tx.send(now).is_err() {
+                            break;
+                        }
+                    }
+                }
+            })
+            .map_err(|e| HostError::Io(e.to_string()))?;
+        let flag = stop.clone();
+        Ok(WatchHandle::new(move || flag.store(true, Ordering::Relaxed)))
+    }
+
+    fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError> {
+        let t_target = std::time::Instant::now();
+        let d = self.target(sel)?;
+        let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
+        // DXGI 默认关闭：实测 2560×1600 全帧回读 49 ms，比 GDI BitBlt 的 35 ms 还慢
+        // （`CopyResource` + `Map` 是整张 16 MB 走 PCIe，而 GDI 的 `GetDIBits`
+        // 走的是 DWM 共享表面）。DXGI 要赢必须用 `GetFrameDirtyRects` 只回读脏区，
+        // 那一步还没做；在那之前默认走 GDI，DXGI 用 OPSDESK_DXGI=1 手动开启验证。
+        // 不再预先判断"是不是 All"：多屏时 `d` 是跨屏包围盒，DXGI 复制器按矩形
+        // 匹配不到输出会失败，自然回退 GDI。之前为了排除 All 还多调了一次
+        // `displays::monitors()`，那一次调用在 150% DPI 下要 400–500 ms，
+        // 全被算进 capture 的墙钟里（见 docs/68 §39）。
+        let want_dxgi = self.force_dxgi || std::env::var_os("OPSDESK_DXGI").is_some();
+        if want_dxgi {
+            let t_dxgi = std::time::Instant::now();
+            let got = self.capture_dxgi(&d);
+            let dxgi_ms = t_dxgi.elapsed().as_secs_f32() * 1000.0;
+            match got {
+                Some(frame) => {
+                    log::debug!("capture parts: target={target_ms:.1}ms dxgi={dxgi_ms:.1}ms");
+                    return Ok(frame);
+                }
+                None => log::debug!("capture parts: target={target_ms:.1}ms dxgi={dxgi_ms:.1}ms fallback"),
+            }
+        }
+        capture::capture_region(d.x, d.y, d.w as i32, d.h as i32, d.id)
+    }
+
+
+    fn inject(&mut self, events: &[InputEvent]) -> Result<Injected, HostError> {
+        let (applied, dropped) = input::inject(events);
+        if applied == 0 && dropped > 0 {
+            // 一条都没进去：几乎总是"当前桌面不可注入"
+            return Err(HostError::NoDesktop);
+        }
+        Ok(Injected { applied, dropped })
+    }
+
+    fn clipboard_get(&mut self) -> Result<Option<ClipPayload>, HostError> {
+        clipboard::get_text()
+    }
+
+    fn clipboard_set(&mut self, payload: &ClipPayload) -> Result<(), HostError> {
+        match payload.format {
+            ClipFormat::Text => {
+                let text = String::from_utf8(payload.bytes.clone())
+                    .map_err(|_| HostError::ClipboardBusy)?;
+                clipboard::set_text(&text)
+            }
+            // 其余格式没有承载：明确报错，不假装写成功
+            _ => Err(HostError::ClipboardBusy),
+        }
+    }
+
+    fn fs_list(
+        &self,
+        root: &Path,
+        dir: &str,
+        offset: u32,
+        limit: u16,
+        show_hidden: bool,
+    ) -> Result<(Vec<FileEntry>, u32), HostError> {
+        fs::list(root, dir, offset, limit, show_hidden)
+    }
+
+    fn fs_stat(&self, root: &Path, dir: &str, name: &str) -> Result<FileStat, HostError> {
+        fs::stat(root, dir, name)
+    }
+
+    fn fs_read_block(
+        &self,
+        root: &Path,
+        dir: &str,
+        name: &str,
+        offset: u64,
+        len: u32,
+    ) -> Result<Vec<u8>, HostError> {
+        fs::read_block(root, dir, name, offset, len)
+    }
+
+    fn fs_write_block(
+        &self,
+        root: &Path,
+        dir: &str,
+        name: &str,
+        offset: u64,
+        data: &[u8],
+    ) -> Result<(), HostError> {
+        fs::write_block(root, dir, name, offset, data)
+    }
+
+    fn fs_finish(
+        &self,
+        root: &Path,
+        dir: &str,
+        name: &str,
+        expect_sha256: Option<[u8; 32]>,
+    ) -> Result<u64, HostError> {
+        fs::finish(root, dir, name, expect_sha256)
+    }
+
+    fn fs_mkdir(&self, root: &Path, dir: &str) -> Result<(), HostError> {
+        fs::mkdir(root, dir)
+    }
+
+    fn fs_rename(&self, root: &Path, dir: &str, from: &str, to: &str) -> Result<(), HostError> {
+        fs::rename(root, dir, from, to)
+    }
+
+    fn fs_delete(&self, root: &Path, dir: &str, name: &str) -> Result<(), HostError> {
+        fs::delete(root, dir, name)
+    }
+
+    fn screenshot_to_file(
+        &self,
+        sel: DisplaySelector,
+        format: ShotFormat,
+        path: &Path,
+    ) -> Result<u64, HostError> {
+        let d = self.target(sel)?;
+        let frame = capture::capture_region(d.x, d.y, d.w as i32, d.h as i32, d.id)?;
+        let bytes = match format {
+            ShotFormat::Png => png::encode_png_bgra(frame.w, frame.h, &frame.pixels),
+            ShotFormat::Jpeg => {
+                return Err(HostError::Io("jpeg screenshot not implemented".into()))
+            }
+        };
+        if let Some(parent) = path.parent() {
+            if !parent.as_os_str().is_empty() {
+                std::fs::create_dir_all(parent)?;
+            }
+        }
+        std::fs::write(path, &bytes)?;
+        Ok(bytes.len() as u64)
+    }
+
+    fn send_sas(&self) -> Result<(), HostError> {
+        // 需要 LocalSystem + SeTcbPrivilege 在 winsta0\Winlogon 上调 SendSAS
+        Err(HostError::UipiBlocked)
+    }
+
+    fn session_info(&self) -> Result<SessionInfo, HostError> {
+        session::info(None)
+    }
+}
