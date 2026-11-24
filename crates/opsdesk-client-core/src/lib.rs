@@ -578,10 +578,11 @@ impl<C: Transport> ClientSession<C> {
             name: name.to_owned(),
             offset,
         }))?;
-        loop {
+        // 记下元信息：收完块后要用它校验整体摘要（A-6）
+        let (expect_size, expect_sha) = loop {
             match self.recv()? {
                 PlaneEvent::Control(ControlMessage::FileMeta(meta)) if meta.task_id == task_id => {
-                    break
+                    break (meta.size, meta.sha256.clone())
                 }
                 PlaneEvent::Control(ControlMessage::FileError(info)) => {
                     return Err(ClientError::Protocol(format!(
@@ -591,12 +592,12 @@ impl<C: Transport> ClientSession<C> {
                 }
                 _ => {}
             }
-        }
+        };
         let mut file = OpenOptions::new()
             .create(true)
             .write(true)
             .truncate(false)
-            .open(path)?;
+            .open(path.as_ref())?;
         file.set_len(offset)?;
         file.seek(SeekFrom::Start(offset))?;
         let mut next = offset;
@@ -610,6 +611,21 @@ impl<C: Transport> ClientSession<C> {
             })
         })?;
         file.sync_all()?;
+        // A-6：整体校验。`FileMeta.sha256` 为空表示对端是老实现（或协议未提供），
+        // 此时跳过比对但不假装成功——返回值里仍然是 host 报的 `FileEnd`。
+        if !expect_sha.is_empty() {
+            let actual = sha256_of_path(&path)?;
+            if actual != expect_sha {
+                return Err(ClientError::Protocol(format!(
+                    "file download digest mismatch: expected {} bytes={} got {} (size {} vs {})",
+                    hex32(&expect_sha),
+                    expect_sha.len(),
+                    hex32(&actual),
+                    expect_size,
+                    next
+                )));
+            }
+        }
         self.send_control(&ControlMessage::FileDone(FileDone {
             task_id,
             ok: true,
@@ -947,4 +963,30 @@ impl<C: Transport> ClientSession<C> {
                 .map_err(|e| ClientError::Protocol(e.to_string())),
         }
     }
+}
+
+/// 整文件 SHA-256。下载收尾校验用（A-6）。
+fn sha256_of_path(path: impl AsRef<Path>) -> Result<Vec<u8>, ClientError> {
+    use std::io::Read;
+    let mut f = std::fs::File::open(path.as_ref())?;
+    let mut hasher = Sha256::new();
+    let mut buf = vec![0u8; 1 << 20];
+    loop {
+        let n = f.read(&mut buf)?;
+        if n == 0 {
+            break;
+        }
+        hasher.update(&buf[..n]);
+    }
+    Ok(hasher.finalize().to_vec())
+}
+
+/// 摘要转小写十六进制，只用于错误信息。
+fn hex32(bytes: &[u8]) -> String {
+    use std::fmt::Write as _;
+    let mut s = String::with_capacity(bytes.len() * 2);
+    for b in bytes {
+        let _ = write!(s, "{b:02x}");
+    }
+    s
 }
