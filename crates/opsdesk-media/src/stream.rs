@@ -17,7 +17,7 @@ use windows::core::{Interface, GUID};
 use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaType, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
     MFMediaType_Video, MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
-    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
     MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_IYUV, MFVideoFormat_NV12,
     MFVideoFormat_YV12,
@@ -365,6 +365,32 @@ impl H264Encoder {
         }
     }
 
+    /// 让下一个 AU 成为 IDR。
+    ///
+    /// 用途：客户端丢帧后参考链断了，发 `RequestKeyframe` 过来，这里立刻重置编码器状态。
+    /// 实现走 `MFT_MESSAGE_COMMAND_FLUSH` + `NOTIFY_START_OF_STREAM` ——
+    /// 比 `ICodecAPI::SetValue(CODECAPI_AVEncVideoForceKeyFrame)` 可靠：
+    /// 那个接口在 `windows` crate 里的绑定不全（`ICodecAPI` 没有 `SetValue`），
+    /// 而 FLUSH 语义就是"丢弃内部状态、从头开始"，下一帧必然是 IDR。
+    ///
+    /// 代价：丢弃内部参考帧，码率瞬时会高一点；调用频率应该由"参考链断裂"驱动，
+    /// 不要每帧调。
+    pub fn force_keyframe(&mut self) -> Result<(), EncoderError> {
+        unsafe {
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_FLUSH, 0)
+                .map_err(|e| EncoderError::Mf(format!("FLUSH: {e}")))?;
+            self.transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0)
+                .map_err(|e| EncoderError::Mf(format!("START_OF_STREAM: {e}")))?;
+        }
+        // 缓冲里残留的输出属于旧参考链，一并丢掉。
+        unsafe {
+            let _ = self.pull();
+        }
+        Ok(())
+    }
+
     unsafe fn submit(&mut self, nv12: &[u8], pts_us: u64) -> Result<Vec<AccessUnit>, EncoderError> {
         let buffer = MFCreateMemoryBuffer(nv12.len() as u32).map_err(mf_err)?;
         let mut p: *mut u8 = ptr::null_mut();
@@ -579,6 +605,33 @@ mod tests {
             v.extend_from_slice(&bgra_px);
         }
         v
+    }
+
+    /// `force_keyframe()` 必须让紧接着的一帧变成 IDR。
+    ///
+    /// 这条测试守的是 `RequestKeyframe` 自愈的地基：客户端丢帧后发请求，
+    /// 被控端靠这个调用把参考链重建，恢复时间从"等 IDR_INTERVAL 帧"降到一帧。
+    #[test]
+    fn force_keyframe_makes_next_au_an_idr() {
+        let (w, h) = (320u32, 240u32);
+        let mut enc = match H264Encoder::new(w, h, 15, 2_000) {
+            Ok(e) => e,
+            Err(_) => return, // 没装编码器的机器上跳过
+        };
+        let src = solid(w as usize, h as usize, [40, 90, 200, 255]);
+
+        // 先喂两帧把参考链建立起来（第二帧应当是 P）。
+        let mut a = enc.encode(&src, w as usize * 4, 0).unwrap_or_default();
+        a.extend(enc.encode(&src, w as usize * 4, 66_000).unwrap_or_default());
+        assert!(!a.is_empty(), "编码器没有输出，测试前提不成立");
+
+        enc.force_keyframe().expect("force_keyframe 失败");
+
+        let after = enc.encode(&src, w as usize * 4, 132_000).unwrap_or_default();
+        assert!(
+            after.iter().any(|au| au.key),
+            "force_keyframe 之后没有 IDR：这一帧没能重建参考链"
+        );
     }
 
     #[test]

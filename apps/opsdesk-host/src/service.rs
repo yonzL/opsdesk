@@ -290,3 +290,80 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
     log::info!("会话代理已投递到 session {session}，pid={pid}");
     Ok(pid)
 }
+
+/// 服务进程本身不监听端口。
+///
+/// 原因：服务跑在 Session 0，没有交互桌面，`BitBlt` / `SendInput` 在那里必然失败
+/// （`crates/opsdesk-host/src/win/capture.rs` 会返回 `NoDesktop`）。所以服务只做两件事：
+///
+/// 1. 用 `spawn_session_agent` 把 host 拉进活动控制台会话（Session 1），让代理持有 QUIC 连接；
+/// 2. 盯着代理，退出了就重启；收到 `sc stop` 就把代理带走。
+pub fn run_agent_supervisor(exe: &std::path::Path, args: &[String]) -> anyhow::Result<()> {
+    let exe = exe.to_path_buf();
+    let args: Vec<String> = args.to_vec();
+    run(Box::new(move || {
+        let mut current: Option<u32> = None;
+        loop {
+            if stop_requested() {
+                break;
+            }
+            // 代理挂了（或第一次进来）就拉一个。
+            let alive = current.map(|pid| is_alive(pid)).unwrap_or(false);
+            if !alive {
+                if let Some(pid) = current.take() {
+                    log::warn!("会话代理 pid={pid} 已退出，重新拉起");
+                }
+                match spawn_session_agent(&exe, &args) {
+                    Ok(pid) => {
+                        log::info!("会话代理已启动 pid={pid}");
+                        current = Some(pid);
+                    }
+                    Err(e) => {
+                        log::warn!("拉起会话代理失败：{e}（5 秒后重试）");
+                    }
+                }
+            }
+            // 5 秒巡检一次，同时给 `sc stop` 留出 ~100 ms 的响应窗口。
+            for _ in 0..50 {
+                if stop_requested() {
+                    break;
+                }
+                std::thread::sleep(std::time::Duration::from_millis(100));
+            }
+        }
+        if let Some(pid) = current {
+            log::info!("服务停止，结束会话代理 pid={pid}");
+            terminate(pid);
+        }
+    }))
+}
+
+/// 代理进程是否还活着（`WaitForSingleObject(0)` 返回 `WAIT_TIMEOUT` 即为活）。
+pub fn is_alive(pid: u32) -> bool {
+    use windows::Win32::Foundation::{CloseHandle, WAIT_TIMEOUT};
+    use windows::Win32::System::Threading::{
+        OpenProcess, WaitForSingleObject, PROCESS_SYNCHRONIZE,
+    };
+    unsafe {
+        match OpenProcess(PROCESS_SYNCHRONIZE, false, pid) {
+            Ok(handle) => {
+                let r = WaitForSingleObject(handle, 0);
+                let _ = CloseHandle(handle);
+                r == WAIT_TIMEOUT
+            }
+            Err(_) => false,
+        }
+    }
+}
+
+/// 结束代理进程。
+pub fn terminate(pid: u32) {
+    use windows::Win32::Foundation::CloseHandle;
+    use windows::Win32::System::Threading::{OpenProcess, TerminateProcess, PROCESS_TERMINATE};
+    unsafe {
+        if let Ok(handle) = OpenProcess(PROCESS_TERMINATE, false, pid) {
+            let _ = TerminateProcess(handle, 1);
+            let _ = CloseHandle(handle);
+        }
+    }
+}
