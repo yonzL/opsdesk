@@ -2006,3 +2006,252 @@ IDR 是整帧重编 + 整帧解码，频率越高越贵。
 - `RequestKeyframe` 自愈：丢帧后 P 帧链断了要等下一个 IDR，150 帧 ≈ 5 秒，期间画面是错的。协议有这条消息，UI 未接。
 - IDR 150 是拍出来的，不是算出来的；画面剧烈变化时可考虑按 `au` 大小动态调。
 - 跨机（VM 当控制端）仍是 5 fps，那是 VM 解码能力问题，与本条无关。
+
+## 42. 丢帧自愈：`RequestKeyframe`（2026-11-25）
+
+### 42.1 问题
+
+`IDR_INTERVAL = 150`（30 fps 下 5 秒一个 IDR）是为了压低码率，代价是：**P 帧链一旦断，画面要等下一个 IDR 才恢复**。客户端丢一帧、ffmpeg 解不出来，接下来 5 秒都是错的或空的。
+
+### 42.2 设计（四层，各管一段）
+
+| 层 | 改了什么 |
+|---|---|
+| `crates/opsdesk-media/src/stream.rs` | 新增 `H264Encoder::force_keyframe()`：`MFT_MESSAGE_COMMAND_FLUSH` + `NOTIFY_START_OF_STREAM`，下一帧必是 IDR |
+| `crates/opsdesk-service/src/runtime.rs` | 加 `pub force_idr: bool`；`RequestKeyframe` 分支置位；`on_tick` 编码前若置位则调 `force_keyframe()` |
+| `crates/opsdesk-ui/src/window/session/mod.rs` | 编码线程计数 `fail_streak`（连续解不出图），到 3 就用 `kf_tx` 通知 UI 线程 |
+| 同上 `drain_link_events` | 收到通知 → `send_control(RequestKeyframe { display: self.monitor_selector(), reason: 1 })` |
+
+为什么用 FLUSH 而不是 `ICodecAPI::SetValue(CODECAPI_AVEncVideoForceKeyFrame)`：`windows` crate 里 `ICodecAPI` 没有 `SetValue` 绑定（0.62 实测），而 FLUSH 的语义就是"丢弃内部状态、从头开始"，效果等价。
+
+### 42.3 三个坑
+
+**① `display` 必须与会话一致**
+
+第一版客户端发 `display: 0`（"所有屏"），而被控端的会话是 `VideoConfig.display = 1`。结果：
+
+```
+host err: Io(Custom { kind: InvalidData, error: "Protocol(\"RequestKeyframe for inactive display\")" })
+client: connection closed
+```
+
+aerlyn-wire 的 `SessionMachine` 按 display 校验活动视频会话，不匹配就 `Protocol` 错——**而这个错误会让 `serve_loop` 直接退出，整条连接断掉**。所以客户端必须用会话自己的 display。
+
+**② 预热帧不能直接发**
+
+`start_encoder` 原来把预热产生的 AU 全留在 `pending_au` 里。但 MFT 第一个 AU 往往**只有 SPS/PPS、没有 IDR slice**（`au.key == false`），发出去客户端解不出图，还会让集成测试里"首帧必 IDR"这个前提破产。
+
+改成：预热只用来抠 extradata，`pending_au.clear()`，然后 `force_keyframe()` 让真正发出的第一帧是干净 IDR。
+
+**③ `force_keyframe` 失败不能致命**
+
+它返回 `Err` 时若用 `?` 往上抛，会变成 `ServiceError::Protocol` → `serve_loop` 退出 → 连接断。改成 `log::warn!` + 退回"发预热帧"，客户端自己会再请求一次。
+
+### 42.4 验证
+
+单元测试（`crates/opsdesk-media/src/stream.rs`）：
+
+```
+test stream::tests::force_keyframe_makes_next_au_an_idr ... ok
+```
+
+集成测试（`crates/opsdesk-service/tests/quic_keyframe.rs`，真 QUIC 八流 + FakeHost + H.264）：
+
+```
+request_keyframe: 收到 IDR 用了 1 帧
+test request_keyframe_forces_an_idr_on_the_next_frame ... ok
+```
+
+断言链：① 首帧是 IDR；② 8 帧里至少一帧是 P（证明参考链真建立起来了，不是全 IDR 蒙过去）；③ 发 `RequestKeyframe` 后 **4 帧内**出现 IDR，实测第 1 帧。
+
+### 42.5 效果
+
+| | 之前 | 现在 |
+|---|---|---|
+| 丢帧后恢复 | 等下一个 IDR，**≤5 秒** | 发请求后 **1 帧（33 ms @30fps）** |
+
+回归：`opsdesk-media` 10 passed、`opsdesk-service` 各 test result 全 ok（含新 1 条）、`opsdesk-ui` 179 passed、`check_layering.sh` → `LAYERING_OK consumers=7 wire=external(git+tag) host=protocol-free`。
+
+## 43. 被控端服务化：服务不监听，只拉代理（2026-11-25）
+
+### 43.1 为什么服务自己不监听
+
+服务跑在 **Session 0**，没有交互桌面。在那里：
+
+- `BitBlt` 抓不到任何东西（`crates/opsdesk-host/src/win/capture.rs` 返回 `NoDesktop`）
+- `SendInput` 注入不到用户会话
+- `OpenInputDesktop` 拿不到桌面状态
+
+所以第一版的"服务里直接跑 `accept_loop`"是错的：能连上、能传文件、能看到黑屏。上一轮真机就是这么暴露的（`docs/68` §30.5）。
+
+### 43.2 架构
+
+```
+Session 0                        Session 1（活动控制台）
+┌─────────────────────┐          ┌──────────────────────────────┐
+│ opsdesk-host.exe    │  Create  │ opsdesk-host.exe             │
+│   --service         │ ───────▶ │   --session-agent --bind …   │
+│                     │ Process  │                              │
+│ • 不监听端口        │  AsUser  │ • 持有 QUIC 连接             │
+│ • 5 秒巡检代理      │          │ • 抓屏 / 注入 / 文件 / 剪贴板 │
+│ • sc stop → 带走代理│          │ • 跑 HostRuntime + Win32Host │
+└─────────────────────┘          └──────────────────────────────┘
+```
+
+服务不做 IPC、不转发流量——它只负责**让 host 跑在对的会话里**。这样协议层完全不用知道服务的存在。
+
+### 43.3 代码
+
+`apps/opsdesk-host/src/service.rs` 新增三个函数：
+
+| 函数 | 作用 |
+|---|---|
+| `run_agent_supervisor(exe, args)` | 服务体的主循环：拉代理 → 每 5 秒查一次存活 → 死了重启 → `stop_requested()` 时 `terminate` |
+| `is_alive(pid)` | `OpenProcess(SYNCHRONIZE)` + `WaitForSingleObject(0)`，返回 `WAIT_TIMEOUT` 即为活 |
+| `terminate(pid)` | `OpenProcess(PROCESS_TERMINATE)` + `TerminateProcess(1)` |
+
+`apps/opsdesk-host/src/main.rs`：
+
+- `--service` 分支**挪到 `bind` 之后、`accept_loop` 之前**，并且先 `drop(bound)` 把端口释放给代理；
+- 子进程参数 = 当前命令行去掉 `--service`，再追加 `--session-agent`；
+- 新增 `Args.session_agent` 字段（只用于日志区分身份，不改变行为）。
+
+### 43.4 已完成的验证
+
+| 项 | 结果 |
+|---|---|
+| 编译 | `cargo build -p opsdesk-host-app` 通过（2 个 warning，都是既有 unused） |
+| `--session-agent` 被识别 | `opsdesk-host.exe --session-agent --print-fingerprint --state …` 正常出指纹 |
+| `--service` 非 SCM 启动被拒 | `StartServiceCtrlDispatcherW 失败：服务进程无法连接到服务控制器上。(0x80070427)` |
+| `spawn_session_agent` 普通用户被拒 | `WTSQueryUserToken` 报 `1314 ERROR_PRIVILEGE_NOT_HELD` |
+
+### 43.5 未完成：`sc create` 需要管理员
+
+实测本机与 VM 的 SSH 会话都是**普通 token**：
+
+```
+$ ssh Admin@192.168.78.134 'net session >nul 2>&1 && echo ADMIN_YES || echo ADMIN_NO'
+ADMIN_NO
+```
+
+`sc create` / `sc start` 都要求管理员，所以「装成服务 → 重启自启 → Session 1 抓屏 → sc stop」这一串还没跑。
+
+需要一次提权终端执行（`--install-hint` 已经能把命令原样生成出来）：
+
+```
+sc.exe create opsdesk-host binPath= "\"...\opsdesk-host.exe\" --service --bind 0.0.0.0 --port 21118 ..." start= auto obj= LocalSystem DisplayName= "opsDesk 被控端"
+sc.exe description opsdesk-host "opsDesk 被控端：接受控制端连接，抓屏/输入/文件"
+sc.exe failure opsdesk-host reset= 86400 actions= restart/5000/restart/10000/restart/30000
+sc.exe start opsdesk-host
+```
+
+跑完之后验证三件事：① `netstat -ano | findstr 21118` 有 UDP 监听（说明代理起来了）；② `query session` 里能看到代理在 `console` 会话；③ 控制端连上后画面不是黑的。
+
+### 43.6 一个设计上的提醒
+
+代理进程以**登录用户**身份运行，不是 LocalSystem。这是刻意的：
+
+- 优点：抓屏/注入天然在用户会话里，`SendInput` 有权限，剪贴板是同一个。
+- 代价：用户注销或切换用户时代理会死（服务会 5 秒后重启它，但新会话是另一个人的桌面）。
+
+产品上的取舍写进 `newdocs/windows.md`：**看到的是"当前登录用户"的桌面**，不是"这台机器的屏幕"。锁屏/登录界面需要另一条路径（`SendSAS` + `winsta0\winlogon`），不在本期范围。
+
+---
+
+## 44. 剪贴板下行（被控端 → 控制端）
+
+### 44.1 问题
+
+第三节的承诺是"在被控端复制的东西，控制端能直接粘贴"。M5 时只做了一半：
+
+- **上行**（控制端 → 被控端）走通了：`serve_clip_offer` 受理 `ClipOffer{owner:1}`，`on_clip_data` 累积、回 `ClipAck`、写完 `ClipDone`；
+- **下行**只有第一跳：`serve_clip_pull` 回一个 `ClipOffer{owner:2}` 就结束。`ControlMessage::ClipAccept(_) | ClipDone(_) => return Ok(())`——**从来没发过一字节 `ClipData`**；
+- UI 的 `set_clipboard_remote` 是空壳，只显示"剪贴板同步待接入"。
+
+所以协议的四跳里，下行只立了第一跳，后三跳没有任何一端实现。
+
+### 44.2 四跳与两端的分工
+
+```
+控制端                                被控端
+  ClipPull        ────────────────▶
+                  ◀────────────────   ClipOffer { seq, owner: 2, items }
+  ClipAccept      ────────────────▶   （建 ClipOutgoing）
+                  ◀────────────────   ClipData × n（ch7，64 KiB/块）
+  ClipAck         ────────────────▶   （按 received_upto 续发下一块）
+                  ◀────────────────   ClipDone { seq }
+```
+
+| 谁 | 做什么 | 落点 |
+|---|---|---|
+| 被控端 | 受理 accept、按块发送、按 ack 续发 | `runtime.rs` 的 `serve_clip_accept` / `send_clip_chunk` / `on_clip_ack` |
+| 控制端 | 接受 offer、累积块、回 ack、收齐后交出去 | `link.rs` reader 的 `clip_in` 状态机 |
+| UI | 只负责把字节写进本机剪贴板 | `session/mod.rs` 的 `LinkEvent::Clipboard` 分支 |
+
+关键取舍：**协议细节不进 UI**。`Link` 在后台线程里把四跳走完，UI 收到的是一个完整的 `LinkEvent::Clipboard { format, bytes }`。UI 若自己管 `seq`/`offset`/`credit`，三窗各写一遍，早晚写歪。
+
+### 44.3 三个坑
+
+1. **发送方也要在机器里记 seq**。`machine.rs` 把 `ClipAccept` / `ClipDone` 的序号校验放在接收侧：`if self.clip_seq != Some(a.seq) { ClipSequenceMismatch }`。被控端若只在 `HostRuntime.clip_seq` 字段里自增、不告诉 `SessionMachine`，机器认为"我从没发过 offer"，于是把对方**合法的** accept 判成越界，连接直接断（日志 `ClipSequenceMismatch { expected: None, got: 1 }`）。修法：`reply(offer)` 之前先 `self.io.machine_mut().handle(&offer)`。
+2. **按 ack 续发，不是一次性推完**。`send_clip_chunk` 发一块就等 `on_clip_ack` 再发下一块。写集成测试时忘了回 ack，测试挂 60 秒——这条"卡住"就是协议在正常等确认，不是死锁。
+3. **`PlaneIo` 上没有 `send_clip_ack`**。那是 `ClientSession`（`opsdesk-client-core`）的便利方法；直接用 `PlaneIo` 的调用方要自己 `send_frame(CH_CLIPBOARD, CLIP_ACK, 0, &ack.encode())`，而 `ClipAck::encode()` 返回的是 **`[u8; 10]` 数组**（不是 `Result`），别写成 `.map_err(...)?`。
+
+### 44.4 验证
+
+`crates/opsdesk-service/tests/quic_clipboard.rs`，真 QUIC + `FakeHost`：
+
+- 被控端剪贴板里放 200 KiB 中英混排（**故意跨过 64 KiB 块边界**，让 4 块拼接必被走到）；
+- 断言 `offer.owner == 2`、`item.size` 与实际长度一致；
+- 断言每块的 `header.offset == 已收字节数`（顺序错位会让拼接悄悄出错，不 assert 只会在内容比对时才暴露）；
+- 断言 `ClipDone.seq` 与 offer 一致；
+- 整段字节 `got == want`，不等时报出**第一个不同的字节位置**。
+
+结果：`clipboard: 被控端到控制端 204813 字节，逐块校验一致`。
+
+### 44.5 还没做的
+
+- **上行**（控制端 → 被控端）UI 侧还没接：要发 `ClipData` 得让 `LinkCommand` 有一条"发平面"的命令，本轮没做。半截的 `ClipOffer` 比不发更糟——被控端会建了 `clip_in` 永远等不到数据，所以按钮文案改成"上行还没接入；下行已可用"，宁可不发。
+- 非文本格式（RTF/HTML/PNG/DIB/文件列表）：`LinkEvent::Clipboard` 的 `format` 已透传，但 UI 只处理 0（UTF-8 文本）。
+
+---
+
+## 45. 便携式路径（所有可变文件在 exe 同目录）
+
+### 45.1 决策
+
+用户口径（2026-11-25）：**配置相关文件固定与 exe 同目录**；生产部署**人工放 `C:\opsDesk\` 或 `D:\opsDesk\`**。
+
+不写 `%ProgramData%`、不写 `%APPDATA%`、不读注册表。
+
+### 45.2 目录布局
+
+| 路径 | 谁 | 内容 |
+|---|---|---|
+| `<exe>\state\` | 被控端 | `host.key`（ed25519 身份）、`host.crt.pem` / `host.key.pem`（TLS 证书） |
+| `<exe>\inbox\` | 被控端 | 分发落点 |
+| `<exe>\logs\` | 两端 | 按天切分的日志 |
+| `<exe>\book.json` | 控制端 | 通讯录 |
+| `<exe>\known_hosts.json` | 控制端 | 已确认的主机证书指纹（TOFU） |
+
+### 45.3 代码落点
+
+| 位置 | 改动 |
+|---|---|
+| `crates/opsdesk-host/src/paths.rs`（新） | `exe_dir()` / `default_state_dir()` / `default_inbox_dir()` / `default_log_dir()`，两条单测（同根、不含 ProgramData/AppData） |
+| `crates/opsdesk-host/src/win/host.rs::default_root` | `%ProgramData%\opsDesk\inbox` → `paths::default_inbox_dir()` |
+| `apps/opsdesk-host/src/main.rs::state_dir` | `%ProgramData%\opsDesk\host` → `paths::default_state_dir()`；`--state` 仍可覆盖 |
+| `crates/opsdesk-ui/src/infra/book_io.rs` | 去掉 `ProgramData` 回退，`book.json` / `book.csv` 只认 exe 同目录 |
+
+注意 `apps/opsdesk-host` 的依赖被重命名成 `opsdesk-host-core = { package = "opsdesk-host" }`（因为 `crates/opsdesk-host` 已占包名），调用要写 `opsdesk_host_core::paths::…`。
+
+### 45.4 为什么放 `C:\opsDesk\` 而不是 `Program Files`
+
+1. 被控端服务以 `LocalSystem` 跑，身份/证书/日志/收件箱要写在它旁边；
+2. 现场要能进去看日志、改配置、换证书——Program Files 的虚拟化会让人找不到文件；
+3. 卸载 = 停服务 + 删目录，不留残渣；
+4. 拷目录即迁移：通讯录、已确认指纹跟着走。
+
+### 45.5 代价（必须知道）
+
+**该目录必须对运行身份可写**。人工放置的目录默认满足；若现场把 ACL 收紧到只给某个用户，服务会启动失败，原因写在 `<exe>\logs\opsdesk-host.YYYY-MM-DD.log`。安全文档里要把这条写成部署前置条件，而不是让运维去猜。
+

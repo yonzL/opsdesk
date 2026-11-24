@@ -53,14 +53,11 @@ impl Win32Host {
     }
 
     fn default_root() -> PathBuf {
-        std::env::var_os("ProgramData")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("C:\\ProgramData"))
-            .join("opsDesk")
-            .join("inbox")
+        // 便携口径：`<exe>/inbox`，与 host.key 的身份目录同级（见 src/paths.rs）。
+        crate::paths::default_inbox_dir()
     }
 
-    /// 用默认收件目录构造（`%ProgramData%\opsDesk\inbox`）。
+    /// 用默认收件目录构造（`<exe>\\inbox`）。
     pub fn with_default_root() -> Result<Self, HostError> {
         let root = Self::default_root();
         std::fs::create_dir_all(&root)?;

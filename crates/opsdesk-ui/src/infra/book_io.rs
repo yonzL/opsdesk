@@ -98,7 +98,11 @@ pub fn book_json_path() -> PathBuf {
     if let Some(dir) = exe_dir() {
         return dir.join("book.json");
     }
-    let base = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+    // 便携口径：exe 同目录，不再退到 ProgramData。
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     Path::new(&base).join("LDesk").join("book.json")
 }
 
@@ -110,7 +114,11 @@ pub fn exe_dir() -> Option<PathBuf> {
 
 /// 老式 CSV 通讯录的默认路径：`%ProgramData%\LDesk\book.csv`（只用于迁移读取）。
 pub fn default_book_path() -> PathBuf {
-    let base = std::env::var("ProgramData").unwrap_or_else(|_| "C:\\ProgramData".into());
+    // 便携口径：exe 同目录，不再退到 ProgramData。
+    let base = std::env::current_exe()
+        .ok()
+        .and_then(|p| p.parent().map(|d| d.to_path_buf()))
+        .unwrap_or_else(|| std::path::PathBuf::from("."));
     Path::new(&base).join("LDesk").join("book.csv")
 }
 

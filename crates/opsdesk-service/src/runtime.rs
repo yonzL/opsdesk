@@ -47,6 +47,19 @@ pub struct ClipIncoming {
     pub buf: Vec<u8>,
 }
 
+/// host 正在往外送的一份剪贴板内容。
+///
+/// 与 `ClipIncoming` 对称：offer 建单，`ClipData` 分块发，`ClipAck` 推着走，
+/// 发完最后一块再发 `ClipDone`。客户端能不能粘贴，取决于这条链有没有走完。
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct ClipOutgoing {
+    pub seq: u32,
+    pub format: u16,
+    pub bytes: Vec<u8>,
+    /// 已经发出去多少字节（`ClipAck::received_upto` 会把它往回拨）。
+    pub sent: usize,
+}
+
 /// 一个进行中的文件任务。
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FileTask {
@@ -85,6 +98,8 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub clip_seq: u32,
     /// 客户端正在推上来的剪贴板（`ClipOffer` 建立，`ClipData` 累积，写完清空）。
     pub clip_in: Option<ClipIncoming>,
+    /// host 正在推给控制端的剪贴板（`ClipPull` → `ClipOffer` → `ClipAccept` 建立）。
+    pub clip_out: Option<ClipOutgoing>,
     /// 客户端正在推上来的文件（`FileOffer` 建立，`FILE_END` 收尾清空）。
     pub file_in: Option<FileIncoming>,
     /// 进行中的推流会话（`VideoConfig.active == true` 建立，`VideoStop` 清除）。
@@ -99,6 +114,8 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// `VideoReady` / `CodecConfig` 之后，所以先存着，下一次 tick 发出去。
     #[cfg(windows)]
     pub pending_au: Vec<opsdesk_media::stream::AccessUnit>,
+    /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
+    pub force_idr: bool,
     /// 这条会话按公钥换来的角色。
     ///
     /// 协议只约束**方向**（`machine::direction_allowed`），不约束角色；
@@ -118,6 +135,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             unknown_controls: 0,
             clip_seq: 0,
             clip_in: None,
+            clip_out: None,
             file_in: None,
             video: None,
             #[cfg(windows)]
@@ -125,6 +143,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             extradata: Vec::new(),
             #[cfg(windows)]
             pending_au: Vec::new(),
+            force_idr: false,
             role: Role::Control,
         }
     }
@@ -168,6 +187,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             PlaneMessage::FileChunk(chunk) => return self.on_file_chunk(chunk),
             PlaneMessage::FileEnd(end) => return self.on_file_end(&end),
             PlaneMessage::ClipData(clip) => return self.on_clip_data(clip),
+            PlaneMessage::ClipAck(ack) => return self.on_clip_ack(&ack),
             _ => return Ok(()),
         }
     }
@@ -375,7 +395,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             // —— F 组：剪贴板（4 条）——
             ControlMessage::ClipPull(_) => return self.serve_clip_pull(),
             ControlMessage::ClipOffer(o) => return self.serve_clip_offer(&o),
-            ControlMessage::ClipAccept(_) | ControlMessage::ClipDone(_) => return Ok(()),
+            ControlMessage::ClipAccept(a) => return self.serve_clip_accept(a),
+            ControlMessage::ClipDone(_) => return Ok(()),
 
             // —— H 组：桌面/会话（7 条）——
             ControlMessage::Screenshot(s) => return self.serve_screenshot(&s),
@@ -407,10 +428,15 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 self.video = None;
                 return Ok(());
             }
-            ControlMessage::RequestKeyframe(_) => {
+            ControlMessage::RequestKeyframe(rk) => {
                 if let Some(v) = self.video.as_mut() {
                     v.make_due_now();
                 }
+                self.force_idr = true;
+                log::info!(
+                    "客户端请求关键帧 display={} reason={}",
+                    rk.display, rk.reason
+                );
                 return Ok(());
             }
             ControlMessage::VideoReady(_)
@@ -642,6 +668,93 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         }))
     }
 
+    /// 控制端接受了我们的 `ClipOffer`（`owner == 2`）：把剪贴板内容分块送过去。
+    ///
+    /// 协议 §9 的顺序是 `ClipOffer`（host 发）→ `ClipAccept`（client 回）→
+    /// `ClipData`（host 发）→ `ClipAck`（client 回）→ … → `ClipDone`（host 发）。
+    /// 这条链是"剪贴板下行"的全部——少了它，控制端按粘贴拿到的是自己的旧内容。
+    fn serve_clip_accept(&mut self, acc: aerlyn_wire::ClipAccept) -> Result<(), ErrorCode> {
+        if acc.seq != self.clip_seq {
+            // 不是我们最近发出去的那个 offer（过期或伪造），静默丢弃。
+            log::debug!("clip_accept: seq {} != {}", acc.seq, self.clip_seq);
+            return Ok(());
+        }
+        let payload = match self.backend.clipboard_get() {
+            Ok(Some(p)) => p,
+            Ok(None) => {
+                log::debug!("clip_accept: clipboard became empty, nothing to send");
+                return Ok(());
+            }
+            Err(e) => return self.reply_error(acc.seq, &e),
+        };
+        log::info!(
+            "剪贴板下行：开始推送 seq={} format={} bytes={}",
+            acc.seq,
+            payload.format.code(),
+            payload.bytes.len()
+        );
+        self.clip_out = Some(ClipOutgoing {
+            seq: acc.seq,
+            format: payload.format.code(),
+            bytes: payload.bytes,
+            sent: 0,
+        });
+        self.send_clip_chunk()
+    }
+
+    /// 发下一块。块大小取协议上限的四分之一（64 KiB）——够快，又给 `ClipAck` 留出反馈粒度。
+    fn send_clip_chunk(&mut self) -> Result<(), ErrorCode> {
+        const CHUNK: usize = 64 << 10;
+        let Some(out) = self.clip_out.as_ref() else {
+            return Ok(());
+        };
+        let (seq, format, total, sent) = (out.seq, out.format, out.bytes.len(), out.sent);
+        if sent >= total {
+            self.clip_out = None;
+            log::info!("剪贴板下行：完成 seq={seq} bytes={total}");
+            return self.reply(ControlMessage::ClipDone(aerlyn_wire::ClipDone { seq }));
+        }
+        let end = (sent + CHUNK).min(total);
+        let payload = aerlyn_wire::ClipData {
+            header: aerlyn_wire::ClipDataHeader {
+                seq,
+                format,
+                offset: sent as u32,
+            },
+            data: out.bytes[sent..end].to_vec(),
+        };
+        let bytes = payload.encode().map_err(|_| ErrorCode::ProtocolError)?;
+        self.io
+            .send_frame(
+                aerlyn_wire::channel::CH_CLIPBOARD,
+                aerlyn_wire::plane::type_id::clipboard::CLIP_DATA,
+                0,
+                &bytes,
+            )
+            .map_err(|_| ErrorCode::SessionGone)?;
+        if let Some(o) = self.clip_out.as_mut() {
+            if o.seq == seq {
+                o.sent = end;
+            }
+        }
+        Ok(())
+    }
+
+    /// 客户端确认收到了多少：按它的进度续发。
+    fn on_clip_ack(&mut self, ack: &aerlyn_wire::ClipAck) -> Result<(), ErrorCode> {
+        let Some(out) = self.clip_out.as_ref() else {
+            return Ok(());
+        };
+        if out.seq != ack.seq {
+            return Ok(());
+        }
+        let upto = (ack.received_upto as usize).min(out.bytes.len());
+        if let Some(o) = self.clip_out.as_mut() {
+            o.sent = upto;
+        }
+        self.send_clip_chunk()
+    }
+
     fn serve_clip_pull(&mut self) -> Result<(), ErrorCode> {
         let payload: Option<ClipPayload> = match self.backend.clipboard_get() {
             Ok(p) => p,
@@ -662,11 +775,17 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             }],
         };
         self.clip_seq = self.clip_seq.wrapping_add(1);
-        self.reply(ControlMessage::ClipOffer(ClipOffer {
+        let offer = ControlMessage::ClipOffer(ClipOffer {
             seq: self.clip_seq,
             owner: 2, // 2 = host（协议 §9）
             items,
-        }))
+        });
+        // 发送方也要在机器里记下这条 seq：协议把 `ClipAccept`/`ClipDone` 的
+        // 序号校验放在接收侧（`machine.rs` 的 `ClipSequenceMismatch`），
+        // 我们若只在自己的 `clip_seq` 字段里记，机器会认为"我从没发过 offer"，
+        // 于是把对方合法的 `ClipAccept` 判成越界。
+        let _ = self.io.machine_mut().handle(&offer);
+        self.reply(offer)
     }
 
     fn serve_screenshot(&mut self, s: &Screenshot) -> Result<(), ErrorCode> {
@@ -896,7 +1015,15 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 break;
             }
         }
-        self.pending_au = aus;
+        self.pending_au.clear();
+        // 预热的几帧只用来抠 SPS/PPS，不发给客户端：第一帧往往只有参数集、没有 IDR slice，
+        // 发出去客户端解不出图，还会让"首帧必 IDR"这个前提破产。
+        // 这里重置编码器，让下一次 encode 产出一个干净的 IDR 作为客户端的首帧。
+        // 重置失败不算致命——退回"发预热帧"，客户端会自己请求关键帧补上。
+        if let Err(e) = enc.force_keyframe() {
+            log::warn!("新建编码器时重置失败：{e}（退回发送预热帧）");
+            self.pending_au = aus;
+        }
         self.encoder = Some(enc);
         Ok(extradata)
     }
@@ -990,6 +1117,20 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         if v.codec == Codec::H264 {
             #[cfg(windows)]
             {
+                // 客户端说参考链断了：先把编码器重置，这一帧必然出 IDR。
+                if self.force_idr {
+                    self.force_idr = false;
+                    match self.encoder.as_mut() {
+                        Some(enc) => {
+                            if let Err(e) = enc.force_keyframe() {
+                                log::warn!("强制关键帧失败：{e}");
+                            } else {
+                                log::info!("已按客户端请求重置编码器，本帧为 IDR");
+                            }
+                        }
+                        None => {}
+                    }
+                }
                 let mut aus = std::mem::take(&mut self.pending_au);
                 let mut enc_aus = match self.encoder.as_mut() {
                     Some(enc) => enc

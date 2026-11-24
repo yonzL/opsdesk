@@ -14,6 +14,7 @@
 //! M0 交付契约、路径安全与 [`FakeHost`]；M2 起 [`Win32Host`] 用同一份文件模拟层
 //! （[`fs`]）与同一套契约测试，`FakeHost` 只保留"不需要真桌面"的测试用途。
 
+pub mod paths;
 pub mod backend;
 pub mod error;
 pub mod fake;

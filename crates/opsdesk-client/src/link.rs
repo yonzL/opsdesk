@@ -255,6 +255,15 @@ pub enum LinkEvent {
         header: MediaHeader,
         payload: Vec<u8>,
     },
+    /// 被控端剪贴板的新内容（下行完整收齐之后才发）。
+    ///
+    /// 这条链在后台线程里走完：host `ClipOffer` → 我们 `ClipAccept` →
+    /// host 分块 `ClipData` ＋ 我们 `ClipAck` → 收齐。UI 只需要把 `bytes`
+    /// 按 `format` 写进本机剪贴板，不必懂协议。
+    Clipboard {
+        format: u16,
+        bytes: Vec<u8>,
+    },
     /// 其它控制消息（显示器列表、文件列表、错误……）。
     Control(ControlMessage),
     /// 会话结束。之后不会再有事件。
@@ -555,6 +564,8 @@ fn run_session(
 
     // 事件循环：先收命令（不阻塞），再用剩余时间收网络。16 ms 大致是 60 Hz。
     let slice = Duration::from_millis(16);
+    // 剪贴板下行的接收状态：(seq, format, 期望字节数, 已收字节)。
+    let mut clip_in: Option<(u32, u16, usize, Vec<u8>)> = None;
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -586,11 +597,69 @@ fn run_session(
 
         match session.recv_timeout(slice) {
             Ok(PlaneEvent::Control(msg)) => {
+                // 剪贴板下行第一跳：host 送来 offer（owner == 2），我们接受并开始收块。
+                if let ControlMessage::ClipOffer(offer) = &msg {
+                    if offer.owner == 2 {
+                        if let Some(item) = offer.items.iter().find(|i| i.size > 0) {
+                            let bits = (offer.seq, item.format, item.size as usize, Vec::new());
+                            clip_in = Some(bits);
+                            let accept = aerlyn_wire::ClipAccept {
+                                seq: offer.seq,
+                                formats: vec![item.format],
+                                credit: 4,
+                            };
+                            let _ = session.send_control(&ControlMessage::ClipAccept(accept));
+                            log::info!(
+                                "剪贴板下行：接受 offer seq={} format={} bytes={}",
+                                offer.seq,
+                                item.format,
+                                item.size
+                            );
+                        }
+                    }
+                }
                 if evt_tx.send(LinkEvent::Control(msg)).is_err() {
                     return; // 接收端没了
                 }
             }
             Ok(PlaneEvent::Frame(frame)) => {
+                // ch7 的剪贴板块：不落进视频解码，先在这里消化掉。
+                if frame.channel == aerlyn_wire::channel::CH_CLIPBOARD {
+                    if let Ok(aerlyn_wire::plane_message::PlaneMessage::ClipData(clip)) =
+                        aerlyn_wire::plane_message::PlaneMessage::decode(&frame)
+                    {
+                        if let Some((seq, format, expect, buf)) = clip_in.as_mut() {
+                            let contiguous =
+                                clip.header.offset as usize == buf.len();
+                            if *seq == clip.header.seq && *format == clip.header.format && contiguous
+                            {
+                                buf.extend_from_slice(&clip.data);
+                                if buf.len() >= *expect {
+                                    let bytes = std::mem::take(buf);
+                                    let fmt = *format;
+                                    clip_in = None;
+                                    if evt_tx
+                                        .send(LinkEvent::Clipboard {
+                                            format: fmt,
+                                            bytes,
+                                        })
+                                        .is_err()
+                                    {
+                                        return;
+                                    }
+                                } else {
+                                    let ack = aerlyn_wire::ClipAck {
+                                        seq: *seq,
+                                        received_upto: buf.len() as u32,
+                                        credit: 4,
+                                    };
+                                    let _ = session.send_clip_ack(&ack);
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                }
                 if let Ok(header) = MediaHeader::decode(&frame.payload) {
                     // 协议义务：客户端必须持续回 ack，否则 host 的在途窗口会耗尽。
                     let ack = FrameAck {

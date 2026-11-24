@@ -20,7 +20,13 @@
 - **控制端**：只装界面程序，装到运维电脑；
 - **被控端**：装常驻服务 + 被控端可执行文件，装到工控机，**不出现界面**。
 
-默认安装目录 `C:\Program Files\opsDesk\`。同一台机器可以两端都装（联调时就这么用），但现场铺开时一台只装一个角色。
+生产部署是**人工把整个目录放好**，位置固定二选一：`C:\opsDesk\` 或 `D:\opsDesk\`（系统盘紧张就放 D 盘，两者行为完全相同）。同一台机器可以两端都装（联调时就这么用），但现场铺开时一台只装一个角色。
+
+**不装到 `C:\Program Files\`**，原因有三条：
+
+1. 被控端服务以 `LocalSystem` 跑，要把身份、证书、日志、收件箱写在自己旁边；
+2. 运维现场要能进去看日志、改配置、换证书，Program Files 的虚拟化会让人找不到文件；
+3. 卸载 = 停服务 + 删目录，不留残渣。
 
 ## 被控端：安装时配置
 
@@ -30,7 +36,7 @@
 |---|---|---|
 | **控制公钥指纹** | 绑成 `control` 角色：允许画面 + 键鼠 + 文件收发 | 空（必填才允许控制接入） |
 | **监视公钥指纹** | 绑成 `monitor` 角色：只允许画面 | 空（允许只做监视时必填） |
-| **收件目录** | 分发落点（inbox），不存在会创建 | `C:\opsDesk\inbox` |
+| **收件目录** | 分发落点（inbox），不存在会创建 | `<exe>\inbox`（即 `C:\opsDesk\inbox`） |
 | **监听端口** | QUIC 入站端口（UDP） | `21118` |
 | **安装为 Windows 服务** | 以 `LocalSystem` 常驻，开机自启（决策 K5） | 勾选 |
 | **添加防火墙规则** | 安装程序加程序级入站规则 | 勾选 |
@@ -74,7 +80,7 @@ QUIC 走 **UDP**。安装程序按**程序**加入站规则，而不是按端口
 
 ```bat
 netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow ^
-  program="C:\Program Files\opsDesk\opsdesk-host.exe" ^
+  program="C:\opsDesk\opsdesk-host.exe" ^
   protocol=UDP localport=21118 profile=domain,private
 ```
 
@@ -98,12 +104,20 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 
 | 位置 | 属于 | 内容 |
 |---|---|---|
-| `C:\Program Files\opsDesk\` | 两端 | 程序文件（`opsdesk-client.exe`、`opsdesk-host.exe`） |
+| `C:\opsDesk\`（或 `D:\opsDesk\`） | 两端 | 程序文件（`opsdesk-client.exe`、`opsdesk-host.exe`、`ffmpeg.exe`） |
 | `%APPDATA%\opsDesk\` | 控制端 | `book.json`、`keys.json`、`aerlyn.json`、`logs\`、`push-targets\`、私钥文件 |
-| `%ProgramData%\opsDesk\` | 被控端 | 被控端配置、日志、审计 |
+| `<exe>\state\` | 被控端 | 身份（`host.key`）与 TLS 证书（`host.crt.pem` / `host.key.pem`） |
+| `<exe>\inbox\` | 被控端 | 分发落点 |
+| `<exe>\logs\` | 两端 | 按天切分的日志 |
+| `<exe>\book.json` | 控制端 | 通讯录 |
+| `<exe>\known_hosts.json` | 控制端 | 已确认的主机证书指纹（TOFU） |
 | 安装时指定的 inbox | 被控端 | 收到的文件 |
 
-> 免安装直接双击 exe 运行时，数据仍落在 exe 所在目录（便携模式）。装到 `Program Files` 后普通用户写不了那里，所以安装版按上表把数据移到用户/程序数据目录——**两种模式的数据目录不同，交接时别拷错**。
+> **所有可变文件都在 exe 同目录**，没有例外：不写 `%ProgramData%`、不写 `%APPDATA%`、不读注册表。
+> 这条口径的收益是"拷目录即迁移"：把 `C:\opsDesk\` 整个拷到另一台机器、重装服务指向新路径即可，
+> 通讯录和已确认指纹跟着走。代价是**该目录必须对运行身份可写**——被控端服务以 `LocalSystem` 跑，
+> 人工放置的目录默认就满足；如果现场把 ACL 收紧到只给某个用户，服务会启动失败并把原因写进
+> `<exe>\logs\opsdesk-host.YYYY-MM-DD.log`。
 
 备份就是拷这几个文件；交接就是连同私钥一起交。私钥等于钥匙，别放在共享盘上。
 
@@ -172,7 +186,7 @@ opsdesk-client.exe --agent-serve ^
 
 ```bat
 schtasks /create /tn opsDeskAgent /sc onstart /ru SYSTEM /rl HIGHEST ^
-  /tr "C:\Program Files\opsDesk\opsdesk-client.exe --agent-serve --control ... --monitor ... --inbox C:\opsDesk\inbox"
+  /tr "C:\opsDesk\opsdesk-client.exe --agent-serve --control ... --monitor ... --inbox C:\opsDesk\inbox"
 ```
 
 被控端拆成独立可执行文件、装成服务、打包发布之后，这一节整段删除，前面各节即为最终形态。

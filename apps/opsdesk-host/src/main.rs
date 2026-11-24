@@ -105,6 +105,29 @@ fn main() -> anyhow::Result<()> {
         println!("{}", service_uninstall_hint());
         return Ok(());
     }
+    if args.service {
+        // 服务跑在 Session 0，没有交互桌面：BitBlt / SendInput 在那里必然失败
+        // （crates/opsdesk-host/src/win/capture.rs 会返回 NoDesktop）。
+        // 所以服务自己不监听端口，只负责把 host 拉进活动控制台会话，
+        // 由代理进程持有 QUIC 连接并做抓屏/注入。
+        #[cfg(windows)]
+        {
+            drop(bound);
+            let exe = std::env::current_exe()?;
+            let child_args: Vec<String> = std::env::args()
+                .skip(1)
+                .filter(|a| a != "--service")
+                .collect();
+            return service::run_agent_supervisor(&exe, &child_args);
+        }
+        #[cfg(not(windows))]
+        anyhow::bail!("--service 只在 Windows 上支持");
+    }
+    #[cfg(windows)]
+    if args.session_agent {
+        log::info!("以会话代理身份运行（由服务拉起），pid={}", std::process::id());
+    }
+
     if args.print_only {
         return Ok(());
     }
@@ -116,40 +139,6 @@ fn main() -> anyhow::Result<()> {
     let cfg = Arc::new(bound.config);
     let roles = Arc::new(roles);
     let inbox = args.inbox.clone();
-
-    if args.service {
-        // 服务模式：主线程交给 SCM，真正的 accept 循环在服务的工作线程里跑。
-        // 注意这里是 Session 0 —— 抓屏/注入会失败，日志会显示 NoDesktop。
-        #[cfg(windows)]
-        {
-            let endpoint = endpoint;
-            let cfg = cfg;
-            let roles = roles;
-            let inbox = inbox;
-            return service::run(Box::new(move || {
-                let rt = match tokio::runtime::Builder::new_multi_thread()
-                    .worker_threads(2)
-                    .enable_all()
-                    .build()
-                {
-                    Ok(rt) => rt,
-                    Err(e) => {
-                        log::error!("服务模式建 runtime 失败：{e}");
-                        return;
-                    }
-                };
-                rt.block_on(accept_loop(
-                    endpoint,
-                    cfg,
-                    roles,
-                    inbox,
-                    || service::stop_requested(),
-                ));
-            }));
-        }
-        #[cfg(not(windows))]
-        anyhow::bail!("--service 只在 Windows 上支持");
-    }
 
     let rt = tokio::runtime::Builder::new_multi_thread()
         .worker_threads(2)
@@ -245,6 +234,8 @@ struct Args {
     key: Option<PathBuf>,
     /// 由 SCM 启动（`sc create ... binPath= "... --service"`）。
     service: bool,
+    /// 由服务用 CreateProcessAsUserW 拉进会话时带的标记（只用于日志区分）。
+    session_agent: bool,
     /// 打印安装/卸载要执行的 `sc.exe` 命令后退出。
     install_hint: bool,
 }
@@ -263,6 +254,7 @@ impl Args {
             probe_seconds: 5,
             key: None,
             service: false,
+            session_agent: false,
             install_hint: false,
         };
         while let Some(flag) = it.next() {
@@ -279,6 +271,7 @@ impl Args {
                 "--state" => args.state = Some(PathBuf::from(value()?)),
                 "--print-fingerprint" | "--print" => args.print_only = true,
                 "--service" => args.service = true,
+                "--session-agent" => args.session_agent = true,
                 "--install-hint" => args.install_hint = true,
                 "--probe" => args.probe = Some(value()?),
                 "--probe-seconds" => args.probe_seconds = value()?.parse()?,
@@ -293,16 +286,14 @@ impl Args {
         Ok(args)
     }
 
-    /// 状态目录：默认 `%ProgramData%\opsDesk\host`，可用 `--state` 覆盖。
+    /// 状态目录：默认 `<exe>\state`，可用 `--state` 覆盖。
+    ///
+    /// 便携口径：身份（host.key）与证书跟 exe 走，目录整体拷走就能换机。
     fn state_dir(&self) -> PathBuf {
         if let Some(dir) = &self.state {
             return dir.clone();
         }
-        std::env::var_os("ProgramData")
-            .map(PathBuf::from)
-            .unwrap_or_else(|| PathBuf::from("."))
-            .join("opsDesk")
-            .join("host")
+        opsdesk_host_core::paths::default_state_dir()
     }
 }
 
@@ -317,7 +308,7 @@ fn print_help() {
          \x20 --control FP           控制角色公钥指纹（可重复）\n\
          \x20 --monitor FP           监视角色公钥指纹（可重复，只读画面）\n\
          \x20 --inbox DIR            收件目录，默认 {DEFAULT_INBOX}\n\
-         \x20 --state DIR            状态目录（host.key），默认 %ProgramData%\\opsDesk\\host\n\
+         \x20 --state DIR            状态目录（host.key/证书），默认 <exe>\\state\n\
          \x20 --print-fingerprint    打印指纹后退出"
     );
 }
@@ -378,6 +369,9 @@ fn probe_cli(
                     displayed += 1;
                     println!("control: {msg:?}");
                 }
+            }
+            Some(opsdesk_client::LinkEvent::Clipboard { format, bytes }) => {
+                println!("clipboard: format={format} bytes={}", bytes.len());
             }
             Some(opsdesk_client::LinkEvent::Closed { reason }) => {
                 println!("closed : {reason}");

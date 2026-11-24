@@ -156,8 +156,11 @@ pub struct SessionWindow {
     stats_bytes: usize,
     /// 后台编码线程入口（有界 1：只保留最新帧，落后的直接丢）
     frame_tx: Option<std::sync::mpsc::SyncSender<FrameWork>>,
+    /// 编码线程发现 H.264 参考链断了就往这里塞一个 ()，UI 线程据此发 `RequestKeyframe`。
+    kf_tx: Option<std::sync::mpsc::SyncSender<()>>,
     /// 编码完成回传（路径 + 尺寸 + 网络字节数）
     frame_rx: Option<std::sync::mpsc::Receiver<EncodedFrame>>,
+    kf_rx: Option<std::sync::mpsc::Receiver<()>>,
     /// 连续推流任务（每 250ms 取一帧）
     stream_tick: Option<gpui_kit::Task<()>>,
     /// 已发送的输入事件数（只用于前几次记日志，验证界面接线是否生效）
@@ -291,7 +294,9 @@ impl SessionWindow {
             stats_frames: 0,
             stats_bytes: 0,
             frame_tx: None,
+            kf_tx: None,
             frame_rx: None,
+            kf_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
@@ -488,7 +493,10 @@ impl SessionWindow {
             self.status = "本机剪贴板没有文本".into();
             return;
         }
-        self.status = format!("剪贴板同步待接入（本地已读到 {} 字符）", text.chars().count());
+        self.status = format!(
+            "上行（本机→被控端）还没接入；下行已可用（被控端复制后会自动同步过来，本地 {} 字符已读到）",
+            text.chars().count()
+        );
     }
 
     /// 向被控端发 Ctrl+Alt+Del。
@@ -646,10 +654,15 @@ impl SessionWindow {
         }
         let (raw_tx, raw_rx) = std::sync::mpsc::sync_channel::<FrameWork>(1);
         let (done_tx, done_rx) = std::sync::mpsc::channel::<EncodedFrame>();
+        // 参考链断裂信号：编码线程 -> UI 线程 -> `RequestKeyframe`
+        let (kf_tx, kf_rx) = std::sync::mpsc::sync_channel::<()>(1);
+        let kf_tx_thread = kf_tx.clone();
         std::thread::Builder::new()
             .name("opsdesk-encoder".into())
             .spawn(move || {
                 let mut decoder: Option<opsdesk_media::ffmpeg_decode::FfmpegDecoder> = None;
+                // 连续解不出图的帧数：到 3 就请被控端补 IDR。
+                let mut fail_streak: u32 = 0;
                 while let Ok(work) = raw_rx.recv() {
                     let (w, h, rgba, net_bytes) = match work {
                         FrameWork::Init {
@@ -698,8 +711,18 @@ impl SessionWindow {
                                 if n % 30 == 0 {
                                     tracing::debug!("H.264 解码无输出 n={}", n);
                                 }
+                                // 参考链可能断了：连续 3 帧解不出图就请被控端补一个 IDR。
+                                // 只在跨过阈值的那一帧发一次，避免每帧刷请求。
+                                fail_streak += 1;
+                                if fail_streak == 3 {
+                                    let _ = kf_tx_thread.try_send(());
+                                }
                                 continue;
                             };
+                            if fail_streak >= 3 {
+                                tracing::info!("H.264 参考链恢复（之前连续 {} 帧无输出）", fail_streak);
+                            }
+                            fail_streak = 0;
                             if n % 30 == 0 {
                                 tracing::info!("H.264 解码 ok n={} au={} out={}x{}", n, au.len(), w, h);
                             }
@@ -739,6 +762,8 @@ impl SessionWindow {
             .ok();
         self.frame_tx = Some(raw_tx);
         self.frame_rx = Some(done_rx);
+        self.kf_tx = Some(kf_tx);
+        self.kf_rx = Some(kf_rx);
         let this = cx.entity().downgrade();
         self.stream_tick = Some(cx.spawn(async move |_weak, cx| loop {
             // 16 ms 一拍：帧是链路主动推来的，这里只是把队列取干。
@@ -757,6 +782,25 @@ impl SessionWindow {
 
     /// 把链路事件取干（单次最多 8 条，避免长帧把 UI 线程占住）。返回画面是否更新。
     fn drain_link_events(&mut self) -> bool {
+
+        // 编码线程发现 H.264 参考链断了：请被控端立刻补一个 IDR。
+        // 恢复时间从"等下一个 IDR（IDR_INTERVAL=150 ≈ 5 秒）"降到一帧。
+        let mut want_keyframe = false;
+        if let Some(rx) = &self.kf_rx {
+            while rx.try_recv().is_ok() {
+                want_keyframe = true;
+            }
+        }
+        if want_keyframe {
+            // display 必须与建立会话时的 VideoConfig 一致，
+            // 否则被控端回 `RequestKeyframe for inactive display` 并直接断链。
+            let msg = opsdesk_client::ControlMessage::RequestKeyframe(
+                opsdesk_client::RequestKeyframe { display: self.monitor_selector(), reason: 1 },
+            );
+            if self.send_control(msg) {
+                tracing::info!("参考链断裂，已向被控端请求关键帧");
+            }
+        }
         let mut changed = false;
         // HUD 要真值：每 2 秒一条 Ping。RTT 以本端 elapsed 为准——`Pong.rtt_ms`
         // 是被控端填的，它只知道"收到 Ping 的时刻"，算不出往返。
@@ -842,6 +886,32 @@ impl SessionWindow {
                 }
                 opsdesk_client::LinkEvent::Frame { header, payload } => {
                     if self.submit_frame(header.codec_id, &payload) {
+                        changed = true;
+                    }
+                }
+                opsdesk_client::LinkEvent::Clipboard { format, bytes } => {
+                    // 下行收齐了：把被控端的文本写进本机剪贴板，用户直接 Ctrl+V。
+                    // format 0 = UTF-8 文本（协议 §9）；其它格式本期不处理。
+                    if format == 0 {
+                        match String::from_utf8(bytes) {
+                            Ok(text) => {
+                                let n = text.chars().count();
+                                match crate::infra::clipboard::set_text(&text) {
+                                    Ok(()) => {
+                                        tracing::info!(chars = n, "剪贴板下行：已写入本机剪贴板");
+                                        self.status = format!("已同步被控端剪贴板（{n} 字符）");
+                                    }
+                                    Err(e) => {
+                                        tracing::warn!(%e, "剪贴板下行：写本机失败");
+                                        self.status = format!("写本机剪贴板失败：{e}");
+                                    }
+                                }
+                            }
+                            Err(e) => {
+                                tracing::warn!(%e, "剪贴板下行：内容不是 UTF-8 文本");
+                                self.status = "被控端剪贴板不是文本，已忽略".to_string();
+                            }
+                        }
                         changed = true;
                     }
                 }
@@ -1368,7 +1438,7 @@ impl Render for SessionWindow {
                                 )
                                 .child(
                                     div().text_color(faint).text_sm().child(
-                                        "确认是重装或换机后，删掉 known_hosts.json 里这条记录再连",
+                                        "确认是重装或换机，点「更新记录」；只想连这一次，点「连接一次」",
                                     ),
                                 )
                                 .into_any_element()
@@ -1406,7 +1476,7 @@ impl Render for SessionWindow {
                                     div()
                                         .text_color(faint)
                                         .text_sm()
-                                        .child("确认是重装或换机后，删掉 known_hosts.json 里这条记录再连"),
+                                        .child("确认是重装或换机，点「更新记录」；只想连这一次，点「连接一次」"),
                                 )
                                 .into_any_element()
                         }
@@ -1605,7 +1675,9 @@ mod tests {
             stats_frames: 0,
             stats_bytes: 0,
             frame_tx: None,
+            kf_tx: None,
             frame_rx: None,
+            kf_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
@@ -1650,7 +1722,9 @@ mod tests {
             stats_frames: 0,
             stats_bytes: 0,
             frame_tx: None,
+            kf_tx: None,
             frame_rx: None,
+            kf_rx: None,
             mbps: None,
             stream_tick: None,
             sent_events: 0,
