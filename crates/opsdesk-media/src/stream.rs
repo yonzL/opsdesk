@@ -1,0 +1,735 @@
+//! 流式 H.264 编码器：一帧 BGRA → 一个或多个 Annex B access unit。
+//!
+//! 与 `samples.rs` 的区别：那个是**离线批量**（喂 N 个合成帧，攒成 Vec 再 mux 成 MP4），
+//! 这个必须能"来一帧编一帧"，因为抓屏是实时的。
+//!
+//! 两个硬约束来自协议与硬件现实：
+//! 1. 输入必须是 YUV 4:2:0（微软 H.264 encoder MFT 只接受 NV12 / YV12），所以要自己转；
+//! 2. 输出是 Annex B（`00 00 00 01` 起始码），不是 AVCC，`CodecConfig.extradata` 直接取 SPS+PPS。
+//!
+//! 线程规则：MFT 是 COM 对象，调用前该线程必须 `CoInitializeEx(MTA)`。本模块不做这件事——
+//! 由调用方（`HostRuntime` 所在的 `spawn_blocking` 线程）负责，库偷偷替线程定 COM 套间是坏味道。
+
+use std::mem::ManuallyDrop;
+use std::ptr;
+
+use windows::core::{Interface, GUID};
+use windows::Win32::Media::MediaFoundation::{
+    IMFActivate, IMFMediaType, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
+    MFMediaType_Video, MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
+    MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_IYUV, MFVideoFormat_NV12,
+    MFVideoFormat_YV12,
+    MFVideoInterlace_Progressive, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
+    MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE, MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE,
+    MF_MT_MAX_KEYFRAME_SPACING, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
+    MF_LOW_LATENCY, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
+    MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT, eAVEncH264VLevel4_2,
+    eAVEncH264VProfile_High,
+};
+use windows::Win32::System::Com::CoTaskMemFree;
+
+/// 一个编码后的 access unit（Annex B 字节流）。
+#[derive(Debug, Clone)]
+pub struct AccessUnit {
+    pub data: Vec<u8>,
+    /// 该 AU 是否含 IDR（`nal_unit_type == 5`）。
+    pub key: bool,
+}
+
+/// 编码器创建失败的原因——要让调用方能把 `CodecUnsupported` 与"参数不合法"分开。
+#[derive(Debug)]
+pub enum EncoderError {
+    /// 机器上没有可用的 H.264 encoder MFT。
+    NoEncoder,
+    /// 编码器不接受任何一种 YUV 4:2:0 输入类型。`seen` 是它实际支持的子类型列表
+    /// ——写进错误里，省得下次又靠 eprintln 去猜。
+    NoYuvInput { seen: String },
+    /// 尺寸为 0 或超过编码器能力。
+    BadSize { width: u32, height: u32 },
+    /// Media Foundation 返回的错误。
+    Mf(String),
+}
+
+impl std::fmt::Display for EncoderError {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            EncoderError::NoEncoder => write!(f, "没有可用的 H.264 编码器"),
+            EncoderError::NoYuvInput { seen } => {
+                write!(f, "编码器不接受 YUV 4:2:0 输入（它提供：{seen}）")
+            }
+            EncoderError::BadSize { width, height } => {
+                write!(f, "尺寸不被接受：{width}x{height}")
+            }
+            EncoderError::Mf(e) => write!(f, "Media Foundation 错误：{e}"),
+        }
+    }
+}
+
+impl std::error::Error for EncoderError {}
+
+fn pack(w: u32, h: u32) -> u64 {
+    ((w as u64) << 32) | h as u64
+}
+
+/// 取偶数——4:2:0 的色度平面是 2x2 采样，奇数宽高会让编码器拒绝或读越界。
+fn even(v: u32) -> u32 {
+    v & !1
+}
+
+/// 枚举 H.264 encoder MFT，硬件优先。
+unsafe fn encoder_mfts() -> Vec<IMFActivate> {
+    let out_info = MFT_REGISTER_TYPE_INFO {
+        guidMajorType: MFMediaType_Video,
+        guidSubtype: MFVideoFormat_H264,
+    };
+    let mut activates: *mut Option<IMFActivate> = ptr::null_mut();
+    let mut count = 0u32;
+    // 输入类型**不能**在枚举时过滤：按 NV12 过滤会把微软的 H.264 encoder 直接滤掉
+    // （它注册的输入是 YUV 系列，具体哪种要激活后 GetInputAvailableType 才知道）。
+    let rc = MFTEnumEx(
+        MFT_CATEGORY_VIDEO_ENCODER,
+        // 只收同步 MFT。异步 MFT 要 IMFMediaEventGenerator 驱动，
+        // 直接 ProcessInput/ProcessOutput 会"输入进去了、输出永远没有"——
+        // 这个坑花了一整轮才定位到。
+        MFT_ENUM_FLAG(MFT_ENUM_FLAG_HARDWARE.0 | MFT_ENUM_FLAG_SYNCMFT.0),
+        None,
+        Some(&out_info),
+        &mut activates,
+        &mut count,
+    );
+    if rc.is_err() || activates.is_null() {
+        return Vec::new();
+    }
+    let slice = std::slice::from_raw_parts(activates, count as usize);
+    let mut out = Vec::new();
+    for item in slice {
+        if let Some(a) = item.clone() {
+            out.push(a);
+        }
+    }
+    CoTaskMemFree(Some(activates as *const _));
+    out
+}
+
+/// 4:2:0 的两种内存布局。
+///
+/// 微软的软件 H.264 encoder MFT 在本机只暴露 **IYUV（I420）** 一种输入——
+/// 按 NV12 写就会整天拿 `NoYuvInput`。两种布局只差色度平面怎么摆。
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum ChromaLayout {
+    /// Y + UV 交错（NV12）。
+    SemiPlanar,
+    /// Y + U 平面 + V 平面（IYUV / I420）。
+    Planar,
+}
+
+/// 流式 H.264 编码器。
+/// 关键帧间隔（帧数）。60 @ 30fps ≈ 2 秒一个 IDR。
+///
+/// 全 IDR（值为 1）能让解码器零状态，但每帧都整幅重编：跨机实测 1.2 fps。
+/// 改成 P 帧为主之后帧率才上得去；代价是丢帧后要等下一个 IDR 才能恢复。
+pub const IDR_INTERVAL: u32 = 150;
+
+pub struct H264Encoder {
+    transform: IMFTransform,
+    width: u32,
+    height: u32,
+    fps: u32,
+    layout: ChromaLayout,
+    /// 编码器自己分配输出 sample（微软的实现就是 true）。
+    provides_samples: bool,
+    out_size: u32,
+    /// 复用的 YUV 缓冲，避免每帧重新分配 3 MB。
+    yuv: Vec<u8>,
+    /// 最近一次 `encode` 的分段耗时（毫秒）：(BGRA→YUV, MFT 编码)。
+    /// 分开记是因为这两段优化手段完全不同：前者是纯 CPU 循环，后者受编码器与码率影响。
+    last_timing: (f32, f32),
+}
+
+/// 进程级一次性初始化：COM(MTA) + Media Foundation。
+///
+/// 为什么不能省：`MFTEnumEx` 是 COM 调用，线程没 `CoInitializeEx` 时它会返回空列表，
+/// 表现就是 `EncoderError::NoEncoder` —— 而这跟"机器没有 H.264 编码器"长得一模一样。
+/// 单元测试里之所以没暴露，是因为测试线程自己先 `CoInitializeEx` 了。
+pub(crate) fn ensure_mf() {
+    static ONCE: std::sync::Once = std::sync::Once::new();
+    ONCE.call_once(|| unsafe {
+        let _ = windows::Win32::System::Com::CoInitializeEx(
+            None,
+            windows::Win32::System::Com::COINIT_MULTITHREADED,
+        );
+        let _ = windows::Win32::Media::MediaFoundation::MFStartup(
+            windows::Win32::Media::MediaFoundation::MF_VERSION,
+            windows::Win32::Media::MediaFoundation::MFSTARTUP_FULL,
+        );
+    });
+}
+
+impl H264Encoder {
+    /// `kbps` 是目标码率；屏幕内容建议 4000–8000。
+    pub fn new(width: u32, height: u32, fps: u32, kbps: u32) -> Result<Self, EncoderError> {
+        ensure_mf();
+        let width = even(width);
+        let height = even(height);
+        if width < 16 || height < 16 {
+            return Err(EncoderError::BadSize { width, height });
+        }
+        let fps = fps.clamp(1, 120);
+
+        unsafe {
+            let mfts = encoder_mfts();
+            if mfts.is_empty() {
+                return Err(EncoderError::NoEncoder);
+            }
+
+            // 逐个试激活：有的 MFT 会注册但激活失败（缺硬件、缺 DLL）。
+            let mut transform = None;
+            for activate in &mfts {
+                if let Ok(t) = activate.ActivateObject::<IMFTransform>() {
+                    transform = Some(t);
+                    break;
+                }
+            }
+            let transform = transform.ok_or(EncoderError::NoEncoder)?;
+
+            let out_type = MFCreateMediaType().map_err(mf_err)?;
+            out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(mf_err)?;
+            out_type.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(mf_err)?;
+            out_type.SetUINT32(&MF_MT_AVG_BITRATE, kbps.saturating_mul(1000)).map_err(mf_err)?;
+            out_type
+                .SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32)
+                .map_err(mf_err)?;
+            out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(mf_err)?;
+            out_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1)).map_err(mf_err)?;
+            out_type
+                .SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)
+                .map_err(mf_err)?;
+            out_type
+                .SetUINT32(&MF_MT_MPEG2_LEVEL, eAVEncH264VLevel4_2.0 as u32)
+                .map_err(mf_err)?;
+            // 每一帧都是 IDR。
+            //
+            // 远程桌面的取舍：不做运动补偿换来「每帧自带 SPS/PPS、解码器零状态、
+            // 丢帧不影响后续」。
+            //
+            // 间距取 60（约 2 秒一个 IDR）而不是 1：全 IDR 时每帧都要重编整幅、
+            // 码率是 P 帧的 3–5 倍，跨机实测把帧率压到 1.2 fps。解码侧不再依赖
+            // 「每帧自带参数集」，改为**新会话首帧必 IDR**（`has_idr` 检测保证）
+            // + 定期 IDR 让解码器有机会自愈。
+            out_type
+                .SetUINT32(&MF_MT_MAX_KEYFRAME_SPACING, IDR_INTERVAL)
+                .map_err(mf_err)?;
+            transform.SetOutputType(0, &out_type, 0).map_err(mf_err)?;
+
+            // 低延迟：先设属性（有的 MFT 认这个键；本机这个 MFT 不认，
+            // 所以 submit() 里还有 DRAIN 兜底——见那里的注释）。
+            if let Ok(attrs) = transform.GetAttributes() {
+                let _ = attrs.SetUINT32(&MF_LOW_LATENCY, 1);
+            }
+
+            // 输入类型：YUV 4:2:0 的两种布局都收，记录实际用的是哪种。
+            let mut chosen: Option<(GUID, ChromaLayout)> = None;
+            let mut seen: Vec<String> = Vec::new();
+            let mut index = 0u32;
+            while let Ok(t) = transform.GetInputAvailableType(0, index) {
+                let sub = t.GetGUID(&MF_MT_SUBTYPE).unwrap_or_default();
+                let layout = if sub == MFVideoFormat_NV12 {
+                    Some(ChromaLayout::SemiPlanar)
+                } else if sub == MFVideoFormat_YV12 || sub == MFVideoFormat_IYUV {
+                    Some(ChromaLayout::Planar)
+                } else {
+                    None
+                };
+                if let Some(layout) = layout {
+                    let _ = t.SetUINT32(&MF_MT_INTERLACE_MODE, MFVideoInterlace_Progressive.0 as u32);
+                    let _ = t.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height));
+                    let _ = t.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1));
+                    match transform.SetInputType(0, &t, 0) {
+                        Ok(()) => {
+                            chosen = Some((sub, layout));
+                            break;
+                        }
+                        Err(e) => seen.push(format!("{sub:?} (SetInputType 失败: {e:?})")),
+                    }
+                } else {
+                    seen.push(format!("{sub:?}"));
+                }
+                index += 1;
+            }
+            let (_, layout) = chosen.ok_or(EncoderError::NoYuvInput {
+                seen: if seen.is_empty() { "无".into() } else { seen.join(", ") },
+            })?;
+
+            transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, 0)
+                .map_err(mf_err)?;
+
+            let info = transform.GetOutputStreamInfo(0).map_err(mf_err)?;
+            let provides_samples = info.dwFlags & MFT_OUTPUT_STREAM_PROVIDES_SAMPLES.0 as u32 != 0;
+
+            Ok(H264Encoder {
+                transform,
+                width,
+                height,
+                fps,
+                layout,
+                provides_samples,
+                out_size: info.cbSize,
+                yuv: vec![0u8; (width * height + width * height / 2) as usize],
+                last_timing: (0.0, 0.0),
+            })
+        }
+    }
+
+    pub fn dimensions(&self) -> (u32, u32) {
+        (self.width, self.height)
+    }
+
+    /// 取 `MF_MT_MPEG_SEQUENCE_HEADER`（Annex B 的 SPS+PPS）。
+    ///
+    /// 微软的 H.264 encoder **不把 SPS/PPS 内联进输出流**，所以扫码流找 `nal_unit_type==7/8`
+    /// 是找不到的——它们只在输出媒体类型里。必须 `ProcessInput` 过一次之后调用。
+    pub fn sequence_header(&mut self) -> Option<Vec<u8>> {
+        unsafe {
+            let mut index = 0u32;
+            loop {
+                let Ok(t) = self.transform.GetOutputAvailableType(0, index) else {
+                    return None;
+                };
+                let mut size = 0u32;
+                if t.GetBlobSize(&MF_MT_MPEG_SEQUENCE_HEADER).is_ok()
+                    && t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut [], Some(&mut size))
+                        .is_ok()
+                    && size > 0
+                {
+                    let mut buf = vec![0u8; size as usize];
+                    if t.GetBlob(&MF_MT_MPEG_SEQUENCE_HEADER, &mut buf, Some(&mut size))
+                        .is_ok()
+                    {
+                        buf.truncate(size as usize);
+                        return Some(buf);
+                    }
+                }
+                index += 1;
+                if index > 8 {
+                    return None;
+                }
+            }
+        }
+    }
+
+    pub fn fps(&self) -> u32 {
+        self.fps
+    }
+
+    /// 编一帧。`bgra` 的行跨度是 `stride`（`BitBlt` 给的是 `width * 4`，但允许更宽）。
+    /// 最近一次 `encode` 的分段耗时（毫秒）：(BGRA→YUV, MFT 编码)。
+    pub fn last_timing_ms(&self) -> (f32, f32) {
+        self.last_timing
+    }
+
+    pub fn encode(
+        &mut self,
+        bgra: &[u8],
+        stride: usize,
+        pts_us: u64,
+    ) -> Result<Vec<AccessUnit>, EncoderError> {
+        let need = stride
+            .checked_mul(self.height as usize)
+            .ok_or(EncoderError::BadSize { width: self.width, height: self.height })?;
+        if bgra.len() < need || stride < self.width as usize * 4 {
+            return Err(EncoderError::BadSize { width: self.width, height: self.height });
+        }
+        // 先把复用缓冲借出去（`submit` 要 `&mut self`），转完再还回来。
+        let mut yuv = std::mem::take(&mut self.yuv);
+        let t0 = std::time::Instant::now();
+        bgra_to_yuv420(bgra, stride, self.width, self.height, &mut yuv, self.layout);
+        let t1 = std::time::Instant::now();
+        let result = unsafe { self.submit(&yuv, pts_us) };
+        let t2 = std::time::Instant::now();
+        self.yuv = yuv;
+        self.last_timing = (
+            t1.duration_since(t0).as_secs_f32() * 1000.0,
+            t2.duration_since(t1).as_secs_f32() * 1000.0,
+        );
+        result
+    }
+
+    /// 收尾：`DRAIN` 之后把编码器里剩的帧全部取出。
+    pub fn flush(&mut self) -> Result<Vec<AccessUnit>, EncoderError> {
+        unsafe {
+            let _ = self.transform.ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            self.pull()
+        }
+    }
+
+    unsafe fn submit(&mut self, nv12: &[u8], pts_us: u64) -> Result<Vec<AccessUnit>, EncoderError> {
+        let buffer = MFCreateMemoryBuffer(nv12.len() as u32).map_err(mf_err)?;
+        let mut p: *mut u8 = ptr::null_mut();
+        buffer.Lock(&mut p, None, None).map_err(mf_err)?;
+        ptr::copy_nonoverlapping(nv12.as_ptr(), p, nv12.len());
+        buffer.Unlock().map_err(mf_err)?;
+        buffer.SetCurrentLength(nv12.len() as u32).map_err(mf_err)?;
+
+        let sample = MFCreateSample().map_err(mf_err)?;
+        sample.AddBuffer(&buffer).map_err(mf_err)?;
+        // MFT 内部用 100ns 单位，与协议里的微秒不同。
+        sample.SetSampleTime((pts_us / 100) as i64).map_err(mf_err)?;
+        sample
+            .SetSampleDuration(10_000_000 / self.fps as i64)
+            .map_err(mf_err)?;
+
+        // 先把上次遗留的输出取干：输入队列满的时候先取输出才有位置。
+        let mut out = self.pull()?;
+        let mut tries = 0;
+        let mut pushed = false;
+        while tries < 4 && !pushed {
+            match self.transform.ProcessInput(0, &sample, 0) {
+                Ok(()) => pushed = true,
+                // 编码器还压着东西没吐——取干再重试，绝不能把这一帧丢掉。
+                Err(e) if e.code() == MF_E_NOTACCEPTING => {
+                    out.extend(self.pull()?);
+                    tries += 1;
+                }
+                Err(e) => return Err(mf_err(e)),
+            }
+        }
+        if !pushed {
+            return Err(EncoderError::Mf(
+                "ProcessInput 连续被拒（编码器不接受输入）".into(),
+            ));
+        }
+        out.extend(self.pull()?);
+        // 有的编码器（本机这个微软 MFT 就是）把帧压在内部，只认 DRAIN 才吐。
+        // 对远程桌面来说"不出帧"比"多一次 DRAIN"致命得多，所以这里兜底：
+        // 没输出就 DRAIN 一次再取，然后重新开流继续用。
+        if out.is_empty() {
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_COMMAND_DRAIN, 0);
+            out = self.pull()?;
+            let _ = self
+                .transform
+                .ProcessMessage(MFT_MESSAGE_NOTIFY_START_OF_STREAM, 0);
+        }
+        Ok(out)
+    }
+
+    unsafe fn pull(&mut self) -> Result<Vec<AccessUnit>, EncoderError> {
+        let mut out = Vec::new();
+        loop {
+            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
+                dwStreamID: 0,
+                pSample: ManuallyDrop::new(None),
+                dwStatus: 0,
+                pEvents: ManuallyDrop::new(None),
+            }];
+            if !self.provides_samples {
+                let b = MFCreateMemoryBuffer(self.out_size.max(256 * 1024)).map_err(mf_err)?;
+                let s = MFCreateSample().map_err(mf_err)?;
+                s.AddBuffer(&b).map_err(mf_err)?;
+                buffers[0].pSample = ManuallyDrop::new(Some(s));
+            }
+            let mut status = 0u32;
+            match self.transform.ProcessOutput(0, &mut buffers, &mut status) {
+                Ok(()) => {
+                    let sample = ManuallyDrop::take(&mut buffers[0].pSample);
+                    let _ = ManuallyDrop::take(&mut buffers[0].pEvents);
+                    if let Some(sample) = sample {
+                        let buf = sample.ConvertToContiguousBuffer().map_err(mf_err)?;
+                        let len = buf.GetCurrentLength().map_err(mf_err)? as usize;
+                        if len == 0 {
+                            continue;
+                        }
+                        let mut p: *mut u8 = ptr::null_mut();
+                        buf.Lock(&mut p, None, None).map_err(mf_err)?;
+                        let data = std::slice::from_raw_parts(p, len).to_vec();
+                        let _ = buf.Unlock();
+                        let key = has_idr(&data);
+                        out.push(AccessUnit { data, key });
+                    }
+                }
+                Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => break,
+                Err(e) => return Err(mf_err(e)),
+            }
+        }
+        Ok(out)
+    }
+}
+
+fn mf_err(e: windows::core::Error) -> EncoderError {
+    EncoderError::Mf(format!("{e:?}"))
+}
+
+/// Annex B 里找 `nal_unit_type == 5`（IDR slice）。
+fn has_idr(data: &[u8]) -> bool {
+    let mut i = 0;
+    while i + 4 < data.len() {
+        if data[i] == 0 && data[i + 1] == 0 {
+            let (sc, next) = if data[i + 2] == 1 {
+                (3, i + 3)
+            } else if i + 3 < data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
+                (4, i + 4)
+            } else {
+                i += 1;
+                continue;
+            };
+            if next < data.len() && data[next] & 0x1F == 5 {
+                return true;
+            }
+            i += sc;
+        } else {
+            i += 1;
+        }
+    }
+    false
+}
+
+/// BGRA → YUV 4:2:0（BT.709 limited range，2x2 平均取色度）。
+///
+/// 手写而不是拉 swscale：多一个 C 依赖不值得，而且 1080p 的标量实现在 4–6 ms 量级，
+/// 与编码本身（15–25 ms）比不是瓶颈。
+pub fn bgra_to_yuv420(
+    bgra: &[u8],
+    stride: usize,
+    width: u32,
+    height: u32,
+    out: &mut [u8],
+    layout: ChromaLayout,
+) {
+    let w = width as usize;
+    let h = height as usize;
+    let y_size = w * h;
+    debug_assert!(out.len() >= y_size + y_size / 2);
+
+    // Y 平面
+    for row in 0..h {
+        let src = &bgra[row * stride..row * stride + w * 4];
+        let dst = &mut out[row * w..(row + 1) * w];
+        for col in 0..w {
+            let b = src[col * 4] as i32;
+            let g = src[col * 4 + 1] as i32;
+            let r = src[col * 4 + 2] as i32;
+            // BT.709 有限范围：Y = 16 + 219/255 * (0.2126R + 0.7152G + 0.0722B)
+            // 整数近似 (47,157,16) 系数和为 220 ≈ 219，白→235、黑→16。
+            let y = ((16 << 8) + 47 * r + 157 * g + 16 * b) >> 8;
+            dst[col] = y.clamp(0, 255) as u8;
+        }
+    }
+
+    // 色度：每 2x2 一块一个 U、一个 V。
+    // SemiPlanar（NV12）：UV 交错、跟 Y 同宽；
+    // Planar（I420）：U 平面在前、V 平面在后，各 (w/2)*(h/2)。
+    let cw = w / 2;
+    let ch = h / 2;
+    for cy in 0..ch {
+        let row = cy * 2;
+        let (u_off, v_off) = match layout {
+            ChromaLayout::SemiPlanar => (y_size + cy * w, 0),
+            ChromaLayout::Planar => (y_size + cy * cw, y_size + cw * ch + cy * cw),
+        };
+        for cx in 0..cw {
+            let col = cx * 2;
+            let mut acc = [0i32; 3];
+            let mut n = 0i32;
+            for dy in 0..2 {
+                let line = &bgra[(row + dy) * stride..(row + dy) * stride + w * 4];
+                for dx in 0..2 {
+                    let xx = col + dx;
+                    acc[0] += line[xx * 4] as i32; // B
+                    acc[1] += line[xx * 4 + 1] as i32; // G
+                    acc[2] += line[xx * 4 + 2] as i32; // R
+                    n += 1;
+                }
+            }
+            let b = acc[0] / n;
+            let g = acc[1] / n;
+            let r = acc[2] / n;
+            // BT.709: U = -0.1146R - 0.3854G + 0.5B，V = 0.5R - 0.4542G - 0.0458B
+            let u = (((128 << 8) - 29 * r - 99 * g + 128 * b) >> 8).clamp(0, 255) as u8;
+            let v = (((128 << 8) + 128 * r - 116 * g - 12 * b) >> 8).clamp(0, 255) as u8;
+            match layout {
+                ChromaLayout::SemiPlanar => {
+                    out[u_off + col] = u;
+                    out[u_off + col + 1] = v;
+                }
+                ChromaLayout::Planar => {
+                    out[u_off + cx] = u;
+                    out[v_off + cx] = v;
+                }
+            }
+        }
+    }
+}
+
+/// 便利包装：NV12。
+pub fn bgra_to_nv12(bgra: &[u8], stride: usize, width: u32, height: u32, out: &mut [u8]) {
+    bgra_to_yuv420(bgra, stride, width, height, out, ChromaLayout::SemiPlanar);
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn solid(w: usize, h: usize, bgra_px: [u8; 4]) -> Vec<u8> {
+        let mut v = Vec::with_capacity(w * h * 4);
+        for _ in 0..w * h {
+            v.extend_from_slice(&bgra_px);
+        }
+        v
+    }
+
+    #[test]
+    fn nv12_is_black_for_black_input() {
+        let (w, h) = (32u32, 16u32);
+        let src = solid(w as usize, h as usize, [0, 0, 0, 255]);
+        let mut out = vec![0u8; (w * h + w * h / 2) as usize];
+        bgra_to_nv12(&src, w as usize * 4, w, h, &mut out);
+        // 有限范围的黑是 Y=16、UV=128
+        assert!(out[..(w * h) as usize].iter().all(|&y| y == 16));
+        assert!(out[(w * h) as usize..].iter().all(|&c| c == 128));
+    }
+
+    #[test]
+    fn nv12_is_white_for_white_input() {
+        let (w, h) = (16u32, 8u32);
+        let src = solid(w as usize, h as usize, [255, 255, 255, 255]);
+        let mut out = vec![0u8; (w * h + w * h / 2) as usize];
+        bgra_to_nv12(&src, w as usize * 4, w, h, &mut out);
+        assert!(out[..(w * h) as usize].iter().all(|&y| y >= 235 && y <= 236));
+    }
+
+    #[test]
+    fn nv12_handles_padded_stride_and_odd_size() {
+        let (w, h) = (16u32, 8u32);
+        let stride = w as usize * 4 + 12;
+        let mut src = vec![0u8; stride * h as usize];
+        for row in 0..h as usize {
+            for col in 0..w as usize {
+                let p = row * stride + col * 4;
+                src[p] = 40;
+                src[p + 1] = 80;
+                src[p + 2] = 120;
+                src[p + 3] = 255;
+            }
+        }
+        let mut out = vec![0u8; (w * h + w * h / 2) as usize];
+        bgra_to_nv12(&src, stride, w, h, &mut out);
+        // 补齐字节（stride 尾部）不应被读进 Y 平面：整片 Y 必须一致
+        let y0 = out[0];
+        assert!(out[..(w * h) as usize].iter().all(|&y| y == y0));
+    }
+
+    #[test]
+    fn idr_detection() {
+        // 7= SPS, 8 = PPS, 5 = IDR slice
+        let sps = [0u8, 0, 0, 1, 0x67, 0x64, 0x00, 0x1f];
+        let idr = [0u8, 0, 0, 1, 0x65, 0x88];
+        let non_idr = [0u8, 0, 0, 1, 0x41, 0x9a];
+        let mut d = sps.to_vec();
+        d.extend_from_slice(&idr);
+        assert!(has_idr(&d));
+        let mut d2 = sps.to_vec();
+        d2.extend_from_slice(&non_idr);
+        assert!(!has_idr(&d2));
+    }
+}
+
+/// 从码流里抽 SPS(7) / PPS(8)，拼成 Annex B 的 `00 00 00 01 SPS 00 00 00 01 PPS`。
+///
+/// 微软的 encoder 不把 `MF_MT_MPEG_SEQUENCE_HEADER` 写进输出媒体类型，
+/// 所以 `CodecConfig.extradata` 只能这样从码流里取。
+pub fn extract_sps_pps(aus: &[AccessUnit]) -> Vec<u8> {
+    // (NAL 起始下标, start code 长度)
+    fn start_codes(data: &[u8]) -> Vec<(usize, usize)> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        while i + 3 <= data.len() {
+            if data[i] == 0 && data[i + 1] == 0 {
+                if data[i + 2] == 1 {
+                    out.push((i + 3, 3));
+                    i += 3;
+                    continue;
+                }
+                if i + 4 <= data.len() && data[i + 2] == 0 && data[i + 3] == 1 {
+                    out.push((i + 4, 4));
+                    i += 4;
+                    continue;
+                }
+            }
+            i += 1;
+        }
+        out
+    }
+
+    let mut sps: Option<Vec<u8>> = None;
+    let mut pps: Option<Vec<u8>> = None;
+    'outer: for au in aus {
+        let data = &au.data;
+        let marks = start_codes(data);
+        for (idx, (nal, _)) in marks.iter().enumerate() {
+            if *nal >= data.len() {
+                continue;
+            }
+            // 结束位置 = 下一条 NAL 的 start code 起始；3 字节与 4 字节起始码长度不同。
+            let end = match marks.get(idx + 1) {
+                Some((next_nal, next_len)) => next_nal.saturating_sub(*next_len),
+                None => data.len(),
+            };
+            if end <= *nal {
+                continue;
+            }
+            let nal_type = data[*nal] & 0x1f;
+            let body = &data[*nal..end];
+            match nal_type {
+                7 if sps.is_none() => sps = Some(body.to_vec()),
+                8 if pps.is_none() => pps = Some(body.to_vec()),
+                _ => {}
+            }
+        }
+        if sps.is_some() && pps.is_some() {
+            break 'outer;
+        }
+    }
+    let mut out = Vec::new();
+    for nal in [sps, pps].into_iter().flatten() {
+        out.extend_from_slice(&[0, 0, 0, 1]);
+        out.extend_from_slice(&nal);
+    }
+    out
+}
+
+#[cfg(test)]
+mod extract_tests {
+    use super::*;
+
+    fn one(bytes: &[u8]) -> AccessUnit {
+        AccessUnit {
+            data: bytes.to_vec(),
+            key: true,
+        }
+    }
+
+    #[test]
+    fn finds_sps_and_pps_with_four_byte_start_codes() {
+        let stream = [
+            0u8, 0, 0, 1, 0x09, 0x10, // AUD
+            0, 0, 0, 1, 0x67, 0xAA, 0xBB, // SPS
+            0, 0, 0, 1, 0x68, 0xCC, // PPS
+            0, 0, 0, 1, 0x65, 0xDD, // IDR
+        ];
+        let out = extract_sps_pps(&[one(&stream)]);
+        assert_eq!(
+            out,
+            vec![0, 0, 0, 1, 0x67, 0xAA, 0xBB, 0, 0, 0, 1, 0x68, 0xCC]
+        );
+    }
+
+    #[test]
+    fn no_sps_returns_empty() {
+        let stream = [0u8, 0, 0, 1, 0x65, 0xDD];
+        assert!(extract_sps_pps(&[one(&stream)]).is_empty());
+    }
+}

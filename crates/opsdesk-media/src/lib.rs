@@ -12,6 +12,13 @@ pub mod samples;
 pub mod mp4;
 
 #[cfg(windows)]
+pub mod stream;
+
+#[cfg(windows)]
+pub mod decode;
+pub mod ffmpeg_decode;
+
+#[cfg(windows)]
 pub use mf::{decode_h264_mp4, encode_h264_mp4, DecodeStats, EncodeStats};
 
 #[cfg(windows)]
