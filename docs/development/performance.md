@@ -1,6 +1,10 @@
 # 性能
 
-目标是一帧 16.6 ms（60 fps 的预算）。这一页记录当前链路各段的实测耗时、已知瓶颈与优化顺序。数字都是本机回环、`--release` 构建、2560×1600 缩放到 1728×1080、H.264、画面持续变化；标"静止"的是桌面不动时测的。
+目标是一帧 16.6 ms（60 fps 的预算）。这一页记录当前链路各段的实测耗时、已知瓶颈与优化顺序。数字都是本机回环、2560×1600 缩放到 1728×1080、H.264、画面持续变化；标"静止"的是桌面不动时测的。
+
+## 当前状态
+
+`fps = 33.5`（`--probe` 端到端），分段 `capwall 4.5 ms + fit 4.1–4.9 ms + yuv 2.2 ms + encode 8.7–14 ms`，串行 20–26 ms。**编码是唯一还压在关键路径上的单段**，其余三段加起来不到一帧预算的三分之二。
 
 ## 分段预算
 
@@ -8,29 +12,29 @@
 
 | 段 | 做什么 | 实测 | 占 16.6 ms 的比例 |
 |---|---|---|---|
-| `capture` | DXGI 抓一帧 | 3–4 ms（`capwall` 5.6–6.3 ms 含等待） | 约 20% |
-| `fit` | 缩放到目标分辨率 | 2.7–2.9 ms | 17% |
-| `yuv` | BGRA → I420（多线程） | 1.7–2.1 ms | 11% |
-| `encode` | MFT H.264 编码 | 9.1–14.8 ms | **55–89%** |
+| `capture` / `capwall` | DXGI 抓一帧（含 4 ms 等待） | 4 / 4.5–4.9 ms | 约 28% |
+| `fit` | 缩放到目标分辨率 | 4.1–4.9 ms | 26% |
+| `yuv` | BGRA → I420（多线程） | 2.0–2.6 ms | 13% |
+| `encode` | MFT H.264 编码 | 8.7–14.0 ms | **52–85%** |
 | `send` | 分片与发送 | 0.0–0.1 ms（异步） | — |
-
-四段串行约 22–30 ms，对应实测 `fps=32.6`。**编码仍是最大单项**，但已经落进整帧预算之内。
-
-静止桌面的数字不同：画面没有变化时跳过编码，只每 2 秒补一帧保持链路有流量。本机造不出完全静止的桌面，实测 10 秒 `frames=27`（时钟与光标在动），上限是 5 次编码。
 
 ## 已做的优化
 
-**YUV 转换按行带并行。** 原来整帧单线程，1080p 约 6.5–8.7 ms。改成按偶数行带切给 `available_parallelism()` 个线程（色度的 2×2 块不能被切开），`yuv` 降到 1.7–2.1 ms，配合下面几项把整条链路从 `fps=13.3` 推到 `32.6`。NV12 保持单线程：UV 交错在同一块缓冲里，切不出互不重叠的可变切片。
+**YUV 转换按行带并行。** 原来整帧单线程，1080p 约 6.5–8.7 ms。改成按偶数行带切给 `available_parallelism()` 个线程（色度的 2×2 块不能被切开），`yuv` 降到 2.0–2.6 ms。NV12 保持单线程：UV 交错在同一块缓冲里，切不出互不重叠的可变切片。
 
-**缩放按 u32 复制。** 原来是每像素 `pixels[dst..dst+4].copy_from_slice(...)`，186 万像素每个都做两次边界检查加一次 4 字节 memcpy。改成先取行指针、内层按 `u32` 赋值后，`fit` 从 9.5–19.4 ms 降到 4.1–6.6 ms。
+**缩放按 u32 复制。** 原来是每像素 `pixels[dst..dst+4].copy_from_slice(...)`，186 万像素每个都做两次边界检查加一次 4 字节 memcpy。改成先取行指针、内层按 `u32` 赋值后，`fit` 从 9.5–19.4 ms 降到 4 ms。
 
-**DXGI 现在是默认抓屏路径。** `IDXGIOutputDuplication` 不继承 `IDXGIOutput`，用它去 `cast::<IDXGIOutput>()` 永远是 `None`，于是"输出是否还在"的判断永久为假、每帧重建 duplication（426 ms）。改成在 `DuplicateOutput` 之前用 `GetDesc()` 取一次 `rect` 存在 `Duplicator` 里，重建消失，`dxgi=6.1–8.0 ms`，静止帧还直接复用上一帧。
+**DXGI 是默认抓屏路径。** `IDXGIOutputDuplication` 不继承 `IDXGIOutput`，用它去 `cast::<IDXGIOutput>()` 永远是 `None`，于是"输出是否还在"的判断永久为假、每帧重建 duplication（426 ms）。改成在 `DuplicateOutput` 之前用 `GetDesc()` 取一次 `rect` 存在 `Duplicator` 里，重建消失，`dxgi=6.1–8.0 ms`。
 
-早先它有个"首帧全 0"的毛病：`AcquireNextFrame` 第一次不一定拿到可用纹理，显示合成器可能还没往这个输出提交过内容。上游 Chromium 的 `DxgiDuplicatorController` 因此固定跳过前几帧；`Duplicator::new` 现在跳到出现一次 `LastPresentTime != 0` 为止（最多 5 次）。之后抓屏测试不再出黑图，DXGI 成了默认，`OPSDESK_GDI=1` 退回 GDI 做对照。
+早先它有个"首帧全 0"的毛病：`AcquireNextFrame` 第一次不一定拿到可用纹理，显示合成器可能还没往这个输出提交过内容。上游 Chromium 的 `DxgiDuplicatorController` 因此固定跳过前几帧；`Duplicator::new` 现在跳到出现一次 `LastPresentTime != 0` 为止（最多 5 次）。`OPSDESK_GDI=1` 退回 GDI 做对照。
 
-顺带修掉一个真 bug：`Duplicator` 现在记 `first`，首帧强制全量拷贝。像素缓冲是刚分配的全 0，只按脏矩形填的话，桌面没变过的区域会一直是黑的。
+`Duplicator` 还记 `first`，首帧强制全量拷贝。像素缓冲是刚分配的全 0，只按脏矩形填的话，桌面没变过的区域会一直是黑的。
 
-**静止帧不重复编码。** `runtime.rs` 的 `on_tick` 拿到缩放后的像素后与上一格整块比较，相同则跳过编码与发送、只推进调度；每 `STILL_RESEND`（2 秒）仍补发一帧，免得链路上长时间没有帧。本机造不出真正静止的桌面（任务栏时钟与光标一直在变），所以实测只能给上限：像素不变时编码调用不超过 5 次 / 10 秒。同一台机器上画面持续变化时是 32.6 fps。
+**抓屏超时不再复制整帧。** 桌面没变时 `AcquireNextFrame` 超时，以前把上一帧复制一份交回去（每格静止白拷 16 MB），现在直接报 `VideoStalled`，`on_tick` 把它和静止帧走同一条路径跳过、不记丢帧，`last: Option<Frame>` 字段随之下线。
+
+抓取等待上限从 16 ms 降到 4 ms。这个值决定"静止时每格白等多久"：取 16 ms 正好吃掉一整个 60 fps 时隙，静止画面会把预算全花在等待上。
+
+**静止帧不重复编码。** `on_tick` 拿到缩放后的像素后与上一格整块比较（memcmp 186 万字节约 0.2 ms，比编码便宜两个数量级），相同则跳过编码与发送、只推进调度。
 
 **关键帧间隔。** `IDR_INTERVAL` 从 1 提到 150，P 帧链不再每帧重来；队列从 2 提到 8，渲染间隔从 80 ms 降到 40 ms。
 
@@ -38,15 +42,40 @@
 
 ## 试过但不划算
 
-**`yuv` 按行切片 + `chunks_exact(4)` 批量。** 把 Y 平面和色度的逐像素索引改成行切片后按 4 字节走，想法与 `fit` 相同。实测 `yuv` 从 6.5–8.7 ms 升到 10.1–17.1 ms，慢了 50% 以上——编译器对原来的标量写法已经向量化，手工切片反而挡住了它。改动已回滚，`crates/opsdesk-media/src/stream.rs` 与 `crates/opsdesk-codec/src/frame.rs` 保持原样。
+**编码搬到独立线程。** 编码器独占一个 `h264-encode` 线程、作业信道容量 1、槽满丢帧，主线程只剩 `capwall + fit` 约 9 ms，被控端发送计数到 **59.0–61.9 帧/秒**（`--probe` 只报 44 fps，是它自己 ffmpeg 软件解码的上限）。但**首帧不再是 IDR**：编码器在编码线程里建，COM/MF 的线程初始化与原线程不一致，`force_keyframe()` 的重置有时不生效，`quic_keyframe` 测试因此半数失败。改成"主线程建好编码器再交给编码线程"也不行——`H264Encoder` 内部有裸指针，不是 `Send`。改动已整体回退（`target/m8-threading.patch` 留着这段实现），回到 33.5 fps 的串行版本。要重启这条路，得先给编码器一个可跨线程的封装（或者 `unsafe impl Send` 加明确的安全论证）。
+
+**`yuv` 按行切片 + `chunks_exact(4)` 批量。** 把 Y 平面和色度的逐像素索引改成行切片后按 4 字节走，想法与 `fit` 相同。实测 `yuv` 从 6.5–8.7 ms 升到 10.1–17.1 ms——编译器对原来的标量写法已经向量化，手工切片反而挡住了它。改动已回滚。
+
+**Baseline profile。** 想用 `eAVEncH264VProfile_Base` 降低编码开销（CAVLC、没有 B 帧）。实测 `fps=22.8 mbps=0.9`，而 High 同口径 `fps=30.3–34.7 mbps=0.3–0.5`：CAVLC 让码率翻三倍，瓶颈从编码搬到发送与封装。保持 High。
+
+**把客户端 `max_fps` 默认值当上限。** `crates/opsdesk-client/src/link.rs` 原来在 `video.max_fps == 0` 时填 30，端到端被这个默认值钉在 30–34 fps。改成 60（H.264 一帧 30–50 KB，60 fps 也只 2–3 Mbps）。
+
+**调度用"做完的时刻"算下一格。** `video.rs` 的 `advance_due` 曾经在入口就 `next_due + step`，本格还有余量时也先吃掉一格：请求 60 fps、每帧实活 25 ms 时 `next_due` 永远落在未来，`is_due` 一直为假，实际帧率掉到 1–2 fps，而分段表每一段都"正常"。现在改成"未到期原样返回、过期才从计划时刻往前推"。**静止桌面和一个真在动的窗口给出同样的低 fps 时，该先怀疑节拍，而不是节流。**
+
+## 硬件编码
+
+`H264Encoder` 如实探测编码器身份：读 `MFT_FRIENDLY_NAME_Attribute`，按名字里的 `NVIDIA`/`AMD`/`Intel`/`Quick Sync`/`NVENC`/`AMF` 判硬件，`VideoReady.hw` 上报真实值。本机选中 `H264 Encoder MFT`（软件），`hw = false`，与事实一致。
+
+**枚举不是障碍，激活才是。** `cargo test -p opsdesk-media dump_encoder_mfts -- --ignored --nocapture` 打印四种标志组合：
+
+| 标志 | 数量 | 名字 |
+|---|---|---|
+| `HARDWARE\|SYNCMFT` | 4 | NVIDIA H.264 Encoder MFT / H264 Encoder MFT / AMDh264Encoder ×2 |
+| `HARDWARE\|ASYNCMFT` | 4 | NVIDIA H.264 Encoder MFT / AMDh264Encoder ×2 / Microsoft AVC DX12 |
+| 任意 + SYNCMFT | 1 | H264 Encoder MFT |
+
+但 `NVIDIA H.264 Encoder MFT` 的 `ActivateObject` 返回 `0x8000FFFF`（`E_UNEXPECTED`），加 `MF_TRANSFORM_ASYNC_UNLOCK` 也无效——这是驱动激活阶段的内部检查，不是我们的 MF 参数问题。走硬件 MFT 还要求输入是 D3D11 纹理而非 CPU 的 BGRA（`MFCreateDXGIDeviceManager` + `MFT_MESSAGE_SET_D3D_MANAGER` + 抓到的纹理一路不落 CPU），属于整条管线改造。
+
+现状是**内置降级**：硬件 MFT 激活失败就打日志回退软件 MFT，任何环境都不黑屏、不崩溃。
 
 ## 待办顺序
 
 按"能省多少 / 改起来多难"排：
 
-1. **硬编与 `hw` 上报**：`runtime.rs` 里 `hw: false` 是写死的，`encode` 9–15 ms 仍是最大单项。换成硬件 MFT 才能把它压到几毫秒，并把 HUD 的 `hw` 标成真实值。
-2. **去掉三处整帧 clone**：`dxgi.rs` 里静止复播、`last` 保存、返回时各一次。静止跳过之后前两处只在画面变化时触发，收益变小。
-3. **脏区编码**：`dxgi.rs` 已经算出 `dirty_rects`，但上层仍按整帧编码。要用起来得让编码器按矩形编码，MFT 这条路要重做。
+1. **让编码器可跨线程**：`H264Encoder` 里有裸指针，先收进一个 `Send` 封装，再把编码搬回独立线程——这是唯一能把 `encode` 移出关键路径的办法（独立线程实测已到 60 帧/秒）。
+2. **脏区编码**：`dxgi.rs` 已经算出 `dirty_rects`，但上层仍按整帧编码。要用起来得让编码器按矩形编码，MFT 这条路要重做。
+3. **让 `--probe` 能只计数不解码**：现在它用 ffmpeg 子进程软件解码，44 fps 是它自己的上限，不能自证链路。
+4. **硬件编码管线**：见上一节，需要 D3D11 纹理直通。
 
 ## 测量方法
 

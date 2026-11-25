@@ -35,7 +35,10 @@ use crate::types::{Frame, PixelFormat};
 use crate::HostError;
 
 /// 单次抓取的等待上限。桌面静止时它会超时，这是正常路径而不是错误。
-const ACQUIRE_TIMEOUT_MS: u32 = 16;
+///
+/// 这个值决定"静止时每格白等多久"。取 16 ms（正好一整个 60 fps 时隙）时，静止画面
+/// 把预算全花在等待上，实测掉到 44–48 帧/秒；取 4 ms 之后静止帧只用掉 1/4 格。
+const ACQUIRE_TIMEOUT_MS: u32 = 4;
 
 /// 一个输出（屏幕）的复制器。创建一次、反复用——每帧新建 device 会把收益全吃掉。
 pub struct Duplicator {
@@ -45,7 +48,6 @@ pub struct Duplicator {
     staging: Option<ID3D11Texture2D>,
     staging_size: (u32, u32),
     /// 桌面静止时重复返回的上一帧。
-    last: Option<Frame>,
     /// 持久像素缓冲：脏矩形更新只覆盖变动部分，其余保留上一帧内容。
     pixels: Vec<u8>,
     /// 还没拷过一整个帧。首帧必须全量拷贝：`pixels` 刚分配成全 0，
@@ -173,7 +175,6 @@ impl Duplicator {
                 dup,
                 staging: None,
                 staging_size: (0, 0),
-                last: None,
                 first: true,
                 pixels: Vec::new(),
                 display_id,
@@ -191,15 +192,10 @@ impl Duplicator {
             match self.dup.AcquireNextFrame(ACQUIRE_TIMEOUT_MS, &mut info, &mut resource) {
                 Ok(()) => {}
                 Err(e) if e.code() == DXGI_ERROR_WAIT_TIMEOUT => {
-                    // 画面没变：把上一帧原样交回去，只是把 capture_ms 记成这次的真实开销。
-                    return match self.last.take() {
-                        Some(mut f) => {
-                            f.capture_ms = started.elapsed().as_millis() as u32;
-                            self.last = Some(f.clone());
-                            Ok(f)
-                        }
-                        None => Err(HostError::VideoStalled),
-                    };
+                    // 画面没变。以前这里把上一帧复制一份交回去，等于每一格静止都白拷
+                    // 16 MB；现在直接报 Stalled，由调用方按"这格跳过"处理。
+                    let _ = started;
+                    return Err(HostError::VideoStalled);
                 }
                 Err(e) => return Err(HostError::Io(format!("AcquireNextFrame: {e}"))),
             }
@@ -215,7 +211,6 @@ impl Duplicator {
 
             let mut frame = copied?;
             frame.capture_ms = started.elapsed().as_millis() as u32;
-            self.last = Some(frame.clone());
             Ok(frame)
         }
     }
