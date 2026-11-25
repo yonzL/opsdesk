@@ -2283,12 +2283,14 @@ sc.exe start opsdesk-host
 
 `--print-fingerprint` 的输出多了一行机器可读的 `hostcert=<指纹>`：原来那行 `host cert : SHA256:…   (客户端首次连接时核对这一行)` 带空格、括号和中文，bat 里 `for /f tokens=3 delims=:` 会连尾注一起吃进去。
 
-### 46.3 四个坑
+### 46.3 五个坑
 
 1. **bat 必须 GBK + CRLF**。按 UTF-8（哪怕带 `chcp 65001`）写的中文 bat，cmd 按 OEM 代码页逐字节解析，中文字节会把命令行截断——实测报 `'EST' is not recognized`、`'误]' is not recognized` 这种把词从中间劈开的错。只有 LF 没有 CRLF 时同样会把 `(` 块拆碎。最终做法：`s.encode('gbk')`，换行统一 `\r\n`，并把 `chcp 65001` 改成 `chcp 936`。
 2. **`mkdir` 的 errorlevel 不能用在外层**。`if not exist "%DEST%" mkdir …` 之后紧跟 `if errorlevel 1` 会继承**上一条命令**（`sc query`）的退出码，于是明明目录存在却报"无法创建"。判定必须放进 `if not exist` 的括号里面。
 3. **`xcopy` 的 cyclic copy**。从 `C:\opsDesk` 里运行 `install.bat` 且默认目录也是 `C:\opsDesk` 时，源与目标同一目录 → `Cannot perform a cyclic copy`。要先把两边 `for %%i in ("…") do set "X=%%~fi"` 规范化再比。
 4. **`for /f` 抓命令输出时不要把带引号的路径放进去**。`for /f "usebackq delims=" %%a in (`"%DEST%\opsdesk-host.exe" --gen-role …`)` 会被 cmd 拆坏，报"文件名、目录名或卷标语法不正确"。改成先重定向到临时文件、再 `set /p CTRL_FP=<file` 读首行。
+5. **括号块里的 `if not errorlevel 1` 与 `goto` 都不可靠**。`sc.exe query %SERVICE% >nul 2>&1` 之后紧跟 `if not errorlevel 1 ( … )`，服务明明在跑却走了 `else`——卸载脚本因此报"服务未安装，跳过"，服务留在系统里。而且 `for /l … && goto :label` 这种块内 goto 会把整块跳过。最终写法：先 `set "HAS=1"` 存下判定、再用线性 `goto`，把等待循环写在标签之间，不用括号块包住 `goto`。
+
 
 ### 46.4 干净 VM 实测（192.168.78.134，Windows 11）
 
@@ -2324,6 +2326,16 @@ result: 1024x768 codec=0 frames=162 bytes=504480 fps=20.2 mbps=0.5
 ```
 
 两个指纹与安装脚本打印的完全一致；`1024x768` 是 VM 桌面分辨率，`frames=162 / 20.2 fps / 0.5 Mbps` 说明 **Session 1 的代理真的在抓屏并在编码 H.264**，不是黑屏。这一条同时把第 (2) 项服务化和第 (4) 项"安装时生成证书 + 配角色证书"都验掉了。
+
+第二轮（换成扁平化后的 zip，重新装一遍）的指纹与数字：
+
+```
+[3/7] 主机证书: SHA256:iOd5lAcEyaHjSe/l0UCNL57ZMoUCDiPI1pXCitcb+rs
+[4/7] 控制角色: SHA256:Uf/wKLBNLiEhZvvNBsVLHYi7zOnWxxGdfjhqKR9d56g
+probe -> ready : 1024x768 codec=0 / result: frames=127 fps=21.2 mbps=0.6
+```
+
+两轮都是「装 → 用 → 卸」全过，指纹每次都是新造的（因为上一轮把目录删了），说明身份确实来自安装那一刻、不是打包时预置的。
 
 卸载（`uninstall.bat`）之后：服务查询无输出、无进程、无 21118 端口、`opsDesk*` 程序规则已删、卸载项 `MISSING`、`C:\opsDesk` 目录已删。
 

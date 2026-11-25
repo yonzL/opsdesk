@@ -87,7 +87,9 @@ opsDesk $Version（win64）
 
 Write-Host "[5/5] 压缩"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-Compress-Archive -Path $stage -DestinationPath $zip -CompressionLevel Optimal
+# 压 `$stage\*` 而不是 `$stage`：否则解压出来多一层同名目录，
+# 用户还得手工把文件挪进 C:\opsDesk。
+Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
 
 $item = Get-Item $zip
 $hash = (Get-FileHash $zip -Algorithm SHA256).Hash.ToLower()
