@@ -332,8 +332,16 @@ fn agent_serve_cli(args: &[String]) -> Result<()> {
 /// 直接通过协议发一条鼠标事件，用于验收"输入链路"（agent 侧会打印 inject pointer）。
 ///
 /// `--input-probe --addr ip:port --key priv.key --x 100 --y 200 [--click]`
+/// 真协议输入探针：移动、点击、按键、打字。
+///
+/// `--input-probe --addr ip:port --key control.key [--x 400 --y 300] [--click] [--text "abc"]`
+///
+/// 旧实现走的是 v1 的 JSON 协议（`infra::client::WireClient`），和现在的
+/// Aerlyn Wire host 对不上话；这里换成 `Probe` + `Link`，与会话窗同一条路。
 fn input_probe_cli(args: &[String]) -> Result<()> {
-    use opsdesk_ui::infra::wire::InputEvent;
+    use opsdesk_client::{InputBatch, InputEvent, LinkCommand, LinkEvent, LinkOptions, Probe};
+    use opsdesk_identity::KeyPair;
+    use std::time::Duration;
 
     let get = |name: &str| {
         args.iter()
@@ -342,38 +350,97 @@ fn input_probe_cli(args: &[String]) -> Result<()> {
             .cloned()
     };
     let addr = get("--addr").unwrap_or_else(|| "127.0.0.1:21118".into());
-    let key = get("--key").ok_or_else(|| anyhow::anyhow!("缺少 --key"))?;
-    let x: i32 = get("--x").and_then(|v| v.parse().ok()).unwrap_or(100);
-    let y: i32 = get("--y").and_then(|v| v.parse().ok()).unwrap_or(100);
+    let key_path = get("--key").ok_or_else(|| anyhow::anyhow!("缺少 --key"))?;
+    let x: i32 = get("--x").and_then(|v| v.parse().ok()).unwrap_or(400);
+    let y: i32 = get("--y").and_then(|v| v.parse().ok()).unwrap_or(300);
+    let text = get("--text");
     let click = args.iter().any(|a| a == "--click");
 
-    let mut c = opsdesk_ui::infra::client::WireClient::connect(&addr, std::path::Path::new(&key))
-        .map_err(|e| anyhow::anyhow!("连接失败: {e}"))?;
-    let mut sent = 0;
-    c.send_input(&InputEvent::MouseMove { x, y })
-        .map_err(|e| anyhow::anyhow!("移动失败: {e}"))?;
-    sent += 1;
-    if click {
-        c.send_input(&InputEvent::MouseButton {
-            button: 0,
-            down: true,
-            x,
-            y,
-        })
-        .map_err(|e| anyhow::anyhow!("按下失败: {e}"))?;
-        c.send_input(&InputEvent::MouseButton {
-            button: 0,
-            down: false,
-            x,
-            y,
-        })
-        .map_err(|e| anyhow::anyhow!("抬起失败: {e}"))?;
-        sent += 2;
+    let sock: std::net::SocketAddr = addr
+        .parse()
+        .map_err(|_| anyhow::anyhow!("--addr 要写成 ip:port"))?;
+    let (key, _created) = KeyPair::load_or_create(std::path::Path::new(&key_path))
+        .map_err(|e| anyhow::anyhow!("读密钥失败: {e}"))?;
+
+    let mut opts = LinkOptions::new(sock);
+    opts.video.display = 1;
+    opts.video.active = true;
+
+    let probe =
+        Probe::open(&opts, Duration::from_secs(5)).map_err(|e| anyhow::anyhow!("连接失败: {e}"))?;
+    say(format!("peer cert: {}", probe.cert_fp));
+    let link = probe
+        .start(&opts, key)
+        .map_err(|e| anyhow::anyhow!("开始会话失败: {e}"))?;
+
+    // 等一个 Ready，确认对端认下了这一侧的身份；输入不依赖画面，所以超时也继续。
+    let mut ready = false;
+    for _ in 0..20 {
+        match link.recv_timeout(Duration::from_millis(300)) {
+            Some(LinkEvent::Ready {
+                width, height, codec, ..
+            }) => {
+                say(format!("ready: {width}x{height} codec={codec}"));
+                ready = true;
+                break;
+            }
+            Some(LinkEvent::Closed { reason }) => anyhow::bail!("会话被关闭: {reason}"),
+            Some(_) | None => {}
+        }
     }
-    c.close();
-    say(format!("{{\"sent\":{sent},\"x\":{x},\"y\":{y}}}"));
+    if !ready {
+        say("ready: 没等到（继续发输入）".to_string());
+    }
+
+    let mut seq = 0u32;
+    let mut sent = 0usize;
+    let mut send = |events: Vec<InputEvent>| -> Result<()> {
+        seq += 1;
+        let batch = InputBatch {
+            seq,
+            ts_us: u64::from(seq) * 1000,
+            monitor: 1,
+            events,
+        };
+        if !link.send(LinkCommand::Input(batch)) {
+            anyhow::bail!("发送输入失败（连接已断）");
+        }
+        sent += 1;
+        std::thread::sleep(Duration::from_millis(120));
+        Ok(())
+    };
+
+    send(vec![InputEvent::Move { x, y }])?;
+    if click {
+        send(vec![
+            InputEvent::Button {
+                button: 0,
+                down: true,
+                x,
+                y,
+            },
+            InputEvent::Button {
+                button: 0,
+                down: false,
+                x,
+                y,
+            },
+        ])?;
+    }
+    if let Some(t) = text {
+        say(format!("typed: {t}"));
+        send(vec![InputEvent::Text { text: t }])?;
+    }
+
+    // 给 host 一点时间把最后一批注入完再断开。
+    std::thread::sleep(Duration::from_millis(400));
+    link.close();
+    say(format!(
+        "{{\"sent\":{sent},\"x\":{x},\"y\":{y}}}"
+    ));
     Ok(())
 }
+
 /// 走真协议上传一个文件，打印续传起点与结果（验证断点续传）。
 ///
 /// `--put-probe --addr ip:port --key priv.key --file X`

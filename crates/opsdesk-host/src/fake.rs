@@ -7,7 +7,7 @@
 use std::collections::HashMap;
 use std::path::Path;
 use std::sync::mpsc::Sender;
-use std::sync::Mutex;
+use std::sync::{Arc, Mutex};
 
 use crate::backend::HostBackend;
 use crate::error::HostError;
@@ -29,7 +29,27 @@ struct State {
 /// 假后端。
 pub struct FakeHost {
     root: tempfile::TempDir,
-    state: Mutex<State>,
+    state: Arc<Mutex<State>>,
+}
+
+/// 注入事件的旁路句柄。
+///
+/// [`HostRuntime`] 拿走后端的所有权之后，测试仍然要能问"到底注入了什么"，
+/// 所以把内部状态放到 `Arc` 上，句柄只是同一个锁的另一个入口。
+pub struct InputSink {
+    state: Arc<Mutex<State>>,
+}
+
+impl InputSink {
+    /// 到目前为止注入过的事件，按先后顺序。
+    pub fn events(&self) -> Vec<InputEvent> {
+        self.state.lock().expect("fake host lock").injected.clone()
+    }
+
+    /// 清空记录，方便分段断言。
+    pub fn clear(&self) {
+        self.state.lock().expect("fake host lock").injected.clear();
+    }
 }
 
 impl Default for FakeHost {
@@ -48,7 +68,7 @@ impl FakeHost {
         std::fs::create_dir_all(p.join("sub")).expect("sub");
         Self {
             root,
-            state: Mutex::new(State {
+            state: Arc::new(Mutex::new(State {
                 displays: vec![
                     Display {
                         id: 1,
@@ -76,13 +96,20 @@ impl FakeHost {
                 injected: Vec::new(),
                 sas_count: 0,
                 drop_every: 0,
-            }),
+            })),
         }
     }
 
     /// 文件系统的根（`TempDir` 路径）。
     pub fn root(&self) -> &Path {
         self.root.path()
+    }
+
+    /// 注入事件的旁路句柄（backend 被 `serve_session` 拿走之后仍可用）。
+    pub fn input_sink(&self) -> InputSink {
+        InputSink {
+            state: Arc::clone(&self.state),
+        }
     }
 
     /// 已经注入的事件（测试断言用）。

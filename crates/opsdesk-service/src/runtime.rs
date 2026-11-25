@@ -188,7 +188,39 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             PlaneMessage::FileEnd(end) => return self.on_file_end(&end),
             PlaneMessage::ClipData(clip) => return self.on_clip_data(clip),
             PlaneMessage::ClipAck(ack) => return self.on_clip_ack(&ack),
+            PlaneMessage::Input(batch) => return self.on_input(&batch),
             _ => return Ok(()),
+        }
+    }
+
+    /// ch1 `INPUT_BATCH`：把协议事件翻成 OS 层事件并注入。
+    ///
+    /// 注入失败**不踢连接**：UIPI 会挡住发往提权窗口的输入，那是正常的
+    /// 单条失败；用户还要继续看画面，断线只会更糟。
+    fn on_input(&mut self, batch: &aerlyn_wire::data::InputBatch) -> Result<(), ErrorCode> {
+        if batch.events.is_empty() {
+            return Ok(());
+        }
+        let events: Vec<opsdesk_host::InputEvent> =
+            batch.events.iter().filter_map(translate_input).collect();
+        if events.is_empty() {
+            return Ok(());
+        }
+        match self.backend.inject(&events) {
+            Ok(injected) => {
+                if injected.dropped > 0 {
+                    log::debug!(
+                        "input: applied={} dropped={}",
+                        injected.applied,
+                        injected.dropped
+                    );
+                }
+                Ok(())
+            }
+            Err(e) => {
+                log::warn!("input 注入失败：{e}");
+                Ok(())
+            }
         }
     }
 
@@ -1450,4 +1482,61 @@ pub fn serve_session<C: Transport, B: HostBackend>(
     rt.push_display_list()
         .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
     serve_loop(&mut rt)
+}
+
+/// 协议事件 → OS 层事件。
+///
+/// 两边不是一一对应：wire 的 `Key` 多带 `scan`/`chr`/`mods`，`Wheel` 多带
+/// `pan`——那些字段是给需要原始扫描码的场景留的位置，本实现按虚拟键码注入。
+/// `Button` 与 `Touch` 的编号在 wire 里是裸 `u8`，这里做一次显式映射，
+/// 越界的编号直接丢弃而不是猜一个默认值。
+fn translate_input(ev: &aerlyn_wire::data::InputEvent) -> Option<opsdesk_host::InputEvent> {
+    use aerlyn_wire::data::InputEvent as Wire;
+    use opsdesk_host::{Button, InputEvent as Host, TouchPhase};
+
+    Some(match ev {
+        Wire::Move { x, y } => Host::Move { x: *x, y: *y },
+        Wire::MoveRel { dx, dy } => Host::MoveRel { dx: *dx, dy: *dy },
+        Wire::Button {
+            button,
+            down,
+            x,
+            y,
+        } => Host::Button {
+            button: match button {
+                0 => Button::Left,
+                1 => Button::Right,
+                2 => Button::Middle,
+                3 => Button::X1,
+                4 => Button::X2,
+                _ => return None,
+            },
+            down: *down,
+            x: *x,
+            y: *y,
+        },
+        Wire::Wheel { delta, x, y, .. } => Host::Wheel {
+            delta: *delta,
+            x: *x,
+            y: *y,
+        },
+        Wire::Key { vk, down, .. } => Host::Key {
+            vk: *vk,
+            down: *down,
+        },
+        Wire::Text { text } => Host::Text {
+            utf16: text.encode_utf16().collect(),
+        },
+        Wire::Touch { id, phase, x, y } => Host::Touch {
+            id: *id,
+            phase: match phase {
+                0 => TouchPhase::Down,
+                1 => TouchPhase::Move,
+                2 => TouchPhase::Up,
+                _ => TouchPhase::Cancel,
+            },
+            x: *x as i32,
+            y: *y as i32,
+        },
+    })
 }

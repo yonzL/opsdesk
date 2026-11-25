@@ -2370,3 +2370,73 @@ netstat -ano | 21118    ->  空
 - 早期手工测试留下的**按端口**规则（`opsdesk-lan-9443/9444/9450/9451`、`opsdesk-realtime-9472`）不会被卸载脚本清掉——它们不归这次安装管，名字也不带 `被控端`。真机交付前要人工删一次。
 - `install.bat` 目前不校验 zip 完整性（没有签名）。装机可信环境里够用；要防篡改得另做签名。
 
+## 47. 输入平面（控制端键鼠 → 被控端桌面）
+
+M3 的判据是「点开始菜单能开、记事本打 `opsdesk 测试` 逐字正确」。核对时发现**代码里根本没有这条链路**——不是证据缺失，是功能缺失。
+
+### 47.1 问题：`InputBatch` 被静默丢弃
+
+`crates/opsdesk-service/src/runtime.rs` 的 `HostRuntime::on_plane` 只处理 `FileChunk` / `FileEnd` / `ClipData` / `ClipAck` 四类平面消息，其余走 `_ => return Ok(())`。而 `PlaneMessage::Input(InputBatch)` 正好落在 `_` 里。
+
+现场表现：会话连上、画面在动、鼠标键盘**一次都不落地**，日志里没有任何错误。同一位置还留着上一版规划的注释（「D 组：输入（3 条）。M2 接入注入循环后在此转 backend.inject」），说明这一条从 M2 起就挂着没接，而 v1 那套 `crates/opsdesk-service/src/lib.rs` 里的 `InputBatch::decode` 在新 `HostRuntime` 里没有对应物。
+
+**教训**：`_ => Ok(())` 在消息分发里是最容易藏 bug 的写法。已知但未实现的类型，应当显式列出并 `log::warn!`，而不是并进通配臂。
+
+### 47.2 四跳链路
+
+| 跳 | 位置 | 做什么 |
+|---|---|---|
+| 1 | `crates/opsdesk-client-core` / `opsdesk-client` | `LinkCommand::Input(batch)` → `PlaneIo::send_frame(CH_INPUT, INPUT_BATCH, …)` |
+| 2 | `crates/opsdesk-service/src/runtime.rs::on_plane` | `PlaneMessage::Input(batch) => self.on_input(&batch)` |
+| 3 | 同上 `on_input` | `filter_map(translate_input)` → `backend.inject(&events)` |
+| 4 | `crates/opsdesk-host/src/win/input.rs` | 按 `InputEvent` 组 `INPUT` 结构、`SendInput` |
+
+### 47.3 协议与 OS 层的字段对齐
+
+`aerlyn_wire::data::InputEvent`（`data.rs:9`）与 `opsdesk_host::InputEvent`（`crates/opsdesk-host/src/types.rs:217`）不是一一对应，`translate_input` 负责这一段：
+
+| wire | OS | 转换 |
+|---|---|---|
+| `Move { x, y }` | `Move { x, y }` | 直传（坐标已由客户端映射到被控端像素） |
+| `MoveRel { dx, dy }` | `MoveRel { dx, dy }` | 直传 |
+| `Button { button: u8, down, x, y }` | `Button { button: Button, down, x, y }` | `0..=4` → `Left/Right/Middle/X1/X2`，越界 `return None`（不猜默认值） |
+| `Wheel { delta, pan, x, y }` | `Wheel { delta, x, y }` | **`pan` 丢弃**（水平滚轮 Windows 上要走 `MOUSEHWHEEL`，1.1.0 没做） |
+| `Key { vk, scan, chr, mods, down }` | `Key { vk, down }` | **`scan`/`chr`/`mods` 丢弃**，只用 `vk` |
+| `Text { text }` | `Text { utf16: Vec<u16> }` | `text.encode_utf16().collect()` |
+| `Touch { id, phase: u8, x: u16, y: u16 }` | `Touch { id, phase: TouchPhase, x: i32, y: i32 }` | phase 显式映射 `0..=3` → `Down/Move/Up/Cancel`；坐标扩宽 |
+
+丢弃三个字段的后果：**IME 组合输入、AltGr、需要扫描码的 DirectInput 游戏**这三类场景不完整。工控机运维不涉及，先记在这里。
+
+### 47.4 两个设计决定
+
+**注入失败不断线。** `on_input` 里 `backend.inject()` 失败只 `log::warn!` 然后返回 `Ok(())`。原因：`SendInput` 打到 UIPI 保护的提权窗口上必然失败（UAC 提示、任务管理器管理员态），那是**单条事件**的正常失败；为此断掉整条会话更糟。`Injected { applied, dropped }` 已经把丢弃数报给调用方。
+
+**`InputSink` 让测试能看见注入了什么。** `serve_session` 会把 `Box<dyn HostBackend>` 吃进任务里，测试拿不回来。所以 `FakeHost` 的 `state` 从 `Mutex<State>` 改成 `Arc<Mutex<State>>`，并暴露 `input_sink() -> InputSink`（`events()` / `clear()`），测试在服务跑着的时候读那份共享状态。
+
+### 47.5 验证
+
+**协议层**：`crates/opsdesk-service/tests/quic_input.rs`（真 QUIC + `FakeHost`），三批事件——移动 + 左键按下抬起、`A` 按下抬起、文本 `opsdesk 测试`：
+
+```
+injected: 6 条
+input: 6 条事件全部落地，文本「opsdesk 测试」逐字一致
+```
+
+**真机**：`opsdesk-host.exe --bind 127.0.0.1 --port 21120` 前台跑，开记事本，`--input-probe --text "opsdesk 测试"`：
+
+```
+peer cert: SHA256:In6rgDaT/uOjvXD2pvlQSxZ77Sih61PFMucMeG6CJc0
+ready: 1728x1080 codec=0
+typed: opsdesk 测试
+{"sent":2,"x":400,"y":300}
+```
+
+截图 `target/m3-notepad.png` 里记事本第 1 行是 `opsdesk 测试`，状态栏 `14 字节`（7 ASCII + 1 空格 + 2 个中文 × 3 字节 = 14），与服务端收到的 UTF-16 长度对得上。
+
+两条测试教训写在 `quic_input.rs` 注释里：① 握手后 host 会主动推 `DisplayList`，裸 `PlaneIo` 停在 `Ready` 态会判 `WrongState`，必须先 `begin_local_video(&cfg)`；② 发完事件后**不要**用 `recv_decoded()` 计数——没开视频流时 host 不推任何东西，第一次读会挂到 60 秒超时，改成固定 sleep。
+
+### 47.6 还没做的
+
+- `pan` / `scan` / `chr` / `mods` 四个字段没进 OS 层（见 47.3）。
+- `InputBatch.monitor` 字段没参与坐标映射。当前客户端在**发之前**就把坐标换算到目标屏的像素了，多屏时依赖客户端选对 `DisplayInfo`；host 侧没有二次校验。
+- 没有回环抑制：控制端和被控端若是同一台机器（本机回环测试），注入的鼠标事件会再被抓屏抓进去。

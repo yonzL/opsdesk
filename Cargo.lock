@@ -4748,6 +4748,7 @@ dependencies = [
  "base64 0.23.1",
  "log",
  "opsdesk-client",
+ "opsdesk-identity",
  "opsdesk-ui",
  "tracing",
  "tracing-appender",

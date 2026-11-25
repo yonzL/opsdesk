@@ -278,6 +278,25 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | **M7** 产品化 | 三个 exe 拆开、Session 1 部署、安装包、VM 全流程 | 10–14 | VM 冷启动后 host 服务自启、client 免配连接、卸载干净 |
 | | **合计** | **49–64** | |
 
+### 6.1 进度快照（2026-11-25 实测）
+
+按上面八条判据逐条核对，不是按"代码写了多少"估的。
+
+| # | 判据 | 状态 | 证据 |
+|---|---|---|---|
+| M0 | `FakeHost` 返回 2 屏 + 3 文件 | ✅ | `opsdesk-host` 27 + 7 + 2 + 2 + 1 tests 全绿，A-1…A-8 全绿 |
+| M1 | VM 下拉出现 `\\.\DISPLAY1 1024×768` | ✅ | 真 QUIC A-3；`LinkEvent::Displays` 已接进会话窗 |
+| M2 | ≥25 fps；HUD 与 host 日志误差 <5% | ✅ | 本机回环 **30.3 fps**（capture 2–4 ms / fit 1.8–2.5 / yuv 2.2–3.7 / encode 6.2–14.1 / send 0.0）；VM 21.2 fps / 0.6 Mbps |
+| M3 | 记事本打「opsdesk 测试」逐字正确 | ✅ | `tests/quic_input.rs` 6 条事件全落地；真机截图 `target/m3-notepad.png`，记事本 `14 字节`。详见 `docs/68 §47` |
+| M4 | 双向 100 MB SHA-256 一致；× 能停；断线续传 | ✅ | `quic_upload_lands_on_disk` 三层断言；`--push` 真协议两侧 SHA-256 相同；两栏窗六方法 |
+| M5 | 文本双向粘贴、截图、SAS、双屏 | ⚠️ 3.5/4 | 下行 ✅（`tests/quic_clipboard.rs` 204813 字节逐块一致）、截图 ✅（`runtime.rs::serve_screenshot`）、SAS ✅（`runtime.rs` 的 `send_sas`）；**双屏切换没验过**，**上行未实现**（UI 按钮叫「拉取剪贴板」，只拉不推） |
+| M6 | 监视角色无工具条；两 client ≥20 fps；审计 6 类事件 | ⚠️ 2.5/3 | 监视态 ✅（工具条置灰 + 服务端 `PolicyDenied` 让客户端自降）、多 viewer ✅（`broadcast.rs::ViewerSet` + `tests/multi_session.rs` 四并发共享带宽预算）；**审计只在客户端**（`opsdesk-ui/src/infra/audit_log.rs` 一行一 JSON），`HostRuntime` 里设计上的 `audit: AuditSink` 没实现 |
+| M7 | 冷启动服务自启、client 免配、卸载干净 | ✅（一处偏差） | `install.bat` / `uninstall.bat` 在干净 VM 上装-用-卸跑了三轮；服务 PID Session 0 + 代理 Session 1；`--probe` 得 `1024x768 / 21.2 fps / 0.6 Mbps`。偏差：**重启后要有人登录**才有代理（§68.46.7），"client 免配连接"未做（现在要点主机行） |
+
+**离目标最近的两个缺口**：M5 的双屏切换（一轮操作能验）与 M5 的剪贴板上行（host 侧 `serve_clip_pull` 只处理下行，上行要新增 client→host 的 `ClipOffer{owner:1}` 通道，服务端 `serve_clip_offer` 已经收，缺的是 client 侧的发起入口）。
+
+`git log --oneline | wc -l` = **104**（截至本轮改动前），远端仍停在 `c5b13a7`，**全部未 push**。
+
 加联调返工 12–16 → **61–80 人日**（UI 渲染层保留）。
 若要连 UI 像素也重做：**+30 人日**。
 
