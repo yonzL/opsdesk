@@ -48,6 +48,9 @@ pub struct Duplicator {
     last: Option<Frame>,
     /// 持久像素缓冲：脏矩形更新只覆盖变动部分，其余保留上一帧内容。
     pixels: Vec<u8>,
+    /// 还没拷过一整个帧。首帧必须全量拷贝：`pixels` 刚分配成全 0，
+    /// 只按脏矩形填的话，桌面没变过的区域会一直是黑的。
+    first: bool,
     display_id: u8,
     rect: (i32, i32, u32, u32),
 }
@@ -152,6 +155,7 @@ impl Duplicator {
                 staging: None,
                 staging_size: (0, 0),
                 last: None,
+                first: true,
                 pixels: Vec::new(),
                 display_id,
                 rect,
@@ -287,7 +291,8 @@ impl Duplicator {
             let h = (r.bottom - r.top).max(0) as u64;
             dirty_area += w * h * 4;
         }
-        let full_copy = size_changed || dirty.is_empty() || dirty_area * 3 >= full_len as u64;
+        let full_copy =
+            self.first || size_changed || dirty.is_empty() || dirty_area * 3 >= full_len as u64;
 
         if full_copy {
             self.context.CopyResource(&dst, &src);
@@ -354,6 +359,7 @@ impl Duplicator {
             }
         }
         self.context.Unmap(staging, 0);
+        self.first = false;
 
         Ok(Frame {
             w: width,

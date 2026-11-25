@@ -29,6 +29,10 @@ use crate::ServiceError;
 /// 没有推流会话时，`serve_loop` 一轮最多等这么久再检查一次时钟。
 const IDLE_TICK: Duration = Duration::from_millis(200);
 
+/// 静止画面最长多久补发一帧。太长客户端会判参考链断并请求 IDR，
+/// 太短就失去跳过编码的意义；1 秒是"肉眼看着还在、CPU 基本不烧"的折中。
+const STILL_RESEND: Duration = Duration::from_millis(1000);
+
 /// 协议允许的单条 `FileList.limit` 上限。
 const FILE_LIST_LIMIT_MAX: u32 = 2000;
 
@@ -114,6 +118,12 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// `VideoReady` / `CodecConfig` 之后，所以先存着，下一次 tick 发出去。
     #[cfg(windows)]
     pub pending_au: Vec<opsdesk_media::stream::AccessUnit>,
+    /// 上一格缩放后的像素，用来判"画面没变"。静止时跳过编码器，
+    /// 单是被控端的 CPU 就从每帧 14–28 ms 降到 0。
+    pub still_prev: Option<Vec<u8>>,
+    /// 上一帧真正发出去的时刻。静止帧不是永远不发——每秒至少补一帧，
+    /// 否则客户端会把"没收到帧"当成参考链断了。
+    pub still_last_sent: Option<Instant>,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 这条会话按公钥换来的角色。
@@ -143,6 +153,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             extradata: Vec::new(),
             #[cfg(windows)]
             pending_au: Vec::new(),
+            still_prev: None,
+            still_last_sent: None,
             force_idr: false,
             role: Role::Control,
         }
@@ -1145,6 +1157,24 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         let fit_t0 = Instant::now();
         let fitted = video::fit(&frame, max_w, max_h);
         let fit_ms = fit_t0.elapsed().as_secs_f32() * 1000.0;
+
+        // 画面没变就不编码。判据是缩放后的像素整块相等（memcmp 186 万字节
+        // 约 0.2 ms），比编码的 14–28 ms 便宜两个数量级。
+        // 静止也不能一直不发：客户端等不到帧会判参考链断，
+        // 所以每隔 `STILL_RESEND` 至少补一帧。
+        let still = self.still_prev.as_deref() == Some(fitted.pixels.as_slice());
+        if still {
+            let resend_due = self
+                .still_last_sent
+                .map_or(false, |t| now.duration_since(t) < STILL_RESEND);
+            if resend_due {
+                v.note_skipped(now);
+                self.video = Some(v);
+                return Ok(TickOutcome::NotDue);
+            }
+        }
+        self.still_prev = Some(fitted.pixels.clone());
+        self.still_last_sent = Some(now);
 
         if v.codec == Codec::H264 {
             #[cfg(windows)]

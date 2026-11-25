@@ -136,6 +136,14 @@ impl VideoSession {
         self.next_due = now + self.interval();
     }
 
+    /// 画面没变，本格不编码也不发送：只把到点时间推进一格。
+    ///
+    /// 不记进 `dropped`——那不是丢帧，是被控端主动省掉的一次编码
+    /// （1080p 一次编码 14–28 ms，静止桌面省下来就是整机的可调度余量）。
+    pub fn note_skipped(&mut self, now: Instant) {
+        self.next_due = now + self.interval();
+    }
+
     /// 立刻发下一帧（`RequestKeyframe` 用；RAW 无关键帧概念，等效于提前一格）。
     pub fn make_due_now(&mut self) {
         self.next_due = Instant::now();

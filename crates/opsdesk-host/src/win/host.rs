@@ -174,10 +174,13 @@ impl HostBackend for Win32Host {
         let t_target = std::time::Instant::now();
         let d = self.target(sel)?;
         let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
-        // DXGI 默认关闭：实测 2560×1600 全帧回读 49 ms，比 GDI BitBlt 的 35 ms 还慢
-        // （`CopyResource` + `Map` 是整张 16 MB 走 PCIe，而 GDI 的 `GetDIBits`
-        // 走的是 DWM 共享表面）。DXGI 要赢必须用 `GetFrameDirtyRects` 只回读脏区，
-        // 那一步还没做；在那之前默认走 GDI，DXGI 用 OPSDESK_DXGI=1 手动开启验证。
+        // DXGI 默认关闭，`OPSDESK_DXGI=1` 显式开启。
+        //
+        // 它现在比 GDI 快：把 `GetDesc()` 的矩形存进 `Duplicator` 之后不再每帧重建
+        // duplication，实测 `dxgi=6.1–8.0ms`，静止帧还直接复用上一帧。
+        // 但在 `cargo test` 里 `AcquireNextFrame` 会成功返回一帧全 0，而 `Win32Host`
+        // 先跑起来的路径能拿到真实像素——同样声明了 per-monitor v2，差异没查出来。
+        // 默认开它等于"刚启动首帧是黑的"，所以仍是 GDI 为默认。
         // 不再预先判断"是不是 All"：多屏时 `d` 是跨屏包围盒，DXGI 复制器按矩形
         // 匹配不到输出会失败，自然回退 GDI。之前为了排除 All 还多调了一次
         // `displays::monitors()`，那一次调用在 150% DPI 下要 400–500 ms，
