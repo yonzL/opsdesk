@@ -833,7 +833,19 @@ impl BookWindow {
                     .collect(),
             })
             .collect();
-        self.tree.sync(&visible, cx);
+        // 版本号来自控制端自己的账本（协议里没有版本字段，见 decisions G6）。
+        let versions: std::collections::HashMap<String, String> = match
+            crate::infra::book_io::exe_dir()
+        {
+            Some(dir) => crate::infra::upgrade_ledger::UpgradeLedger::load(
+                crate::infra::upgrade_ledger::default_ledger_path(&dir),
+            )
+            .iter()
+            .map(|(addr, rec)| (addr.to_string(), rec.label().to_string()))
+            .collect(),
+            None => Default::default(),
+        };
+        self.tree.sync(&visible, &versions, cx);
     }
 
     /// 设置某台主机的密钥名称（None = 用默认密钥）。

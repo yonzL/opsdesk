@@ -165,6 +165,8 @@ enum Row {
         /// 备注（鼠标悬浮时浮出）
         note: SharedString,
         reachable: bool,
+        /// 上次推给这台机器的版本号（账本里有才显示）
+        version: Option<SharedString>,
     },
 }
 
@@ -281,7 +283,12 @@ impl BookTree {
     ///
     /// 返回「树条目是否被重建」。**调用时机是数据变化后**（加载/增删/改名/导入），
     /// 不要放在 `render` 里每帧调（虽然不会重建条目，但会重建 `rows` 表）。
-    pub fn sync<C: AppContext>(&mut self, groups: &[Group], cx: &mut C) -> bool {
+    pub fn sync<C: AppContext>(
+        &mut self,
+        groups: &[Group],
+        versions: &HashMap<String, String>,
+        cx: &mut C,
+    ) -> bool {
         let mut next_cache: Vec<GroupCache> = Vec::with_capacity(groups.len());
         let mut rows: RowTable = HashMap::with_capacity(groups.len());
         let mut structure: Vec<(SharedString, Vec<SharedString>)> = Vec::with_capacity(groups.len());
@@ -343,6 +350,7 @@ impl BookTree {
                         note: host.note.clone().into(),
                         identity: host.identity.clone().map(Into::into),
                         reachable,
+                        version: versions.get(&host.addr).map(|v| v.clone().into()),
                     },
                 );
 
@@ -628,6 +636,7 @@ impl BookTree {
                         addr,
                         note,
                         reachable,
+                        version,
                         ..
                     }) => {
                         let dot = if *reachable { success } else { muted };
@@ -718,7 +727,14 @@ impl BookTree {
                                                     .truncate()
                                                     .text_sm()
                                                     .child(name.clone()),
-                                            ),
+                                            )
+                                            .children(version.clone().map(|v| {
+                                                div()
+                                                    .flex_shrink_0()
+                                                    .text_xs()
+                                                    .text_color(muted)
+                                                    .child(v)
+                                            })),
                                     )
                             });
                     }
@@ -788,6 +804,7 @@ mod tests {
             identity: Some("C:\\keys\\a.pem".into()),
             note: "车间东侧".into(),
             reachable: true,
+            version: None,
         };
         let node = row.to_node();
         assert_eq!(node.host_addr(), Some("127.0.0.1:31361"));
