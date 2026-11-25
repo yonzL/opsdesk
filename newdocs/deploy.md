@@ -150,6 +150,74 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 3. 删程序目录；
 4. 询问是否保留配置与数据（默认保留，重装时还能接上原有角色与通讯录）。
 
+## 一键安装：`install.bat`
+
+发行的 zip 里带两个脚本，装和卸都不需要手工敲 `sc.exe`：
+
+```
+install.bat    安装（默认装到 C:\opsDesk，可传参装到 D:\opsDesk）
+uninstall.bat  卸载（传 /keep 则保留程序与身份证书）
+```
+
+`install.bat` 做完这些事，全程一次走完：
+
+1. 停掉并删除同名旧服务（等它真停，否则下一步覆盖 exe 会失败）
+2. 拷文件到安装目录
+3. **生成主机身份与证书**（已存在则沿用，重复安装不换身份）
+4. **生成控制角色密钥**，指纹打到屏幕上，直接配进服务的 `--control`
+5. 写服务（LocalSystem、自动启动、失败自动重启）
+6. 注册卸载项（控制面板「应用」里能看到并卸载）
+7. **按程序**加防火墙规则（入站 + 出站），不是按端口——换端口不用重配
+
+装完屏幕会打印两行指纹，抄进控制端：
+
+```
+主机证书指纹（控制端首次连接时核对）: SHA256:…
+控制角色指纹（控制端 --control 用）  : SHA256:…
+```
+
+静默安装（批量铺开时用）：
+
+```bat
+set OPSDESK_SILENT=1
+C:\opsDesk\install.bat
+```
+
+## 一键卸载：`uninstall.bat`
+
+以管理员运行 `C:\opsDesk\uninstall.bat`：
+
+1. 停服务（最多等 40 秒）→ 删服务
+2. 删防火墙规则（入站 + 出站）
+3. 删卸载注册项
+4. 删安装目录
+
+保留身份（重装后控制端的 TOFU 记录仍然有效）：
+
+```bat
+C:\opsDesk\uninstall.bat /keep
+```
+
+### 实测（2026-11-25，Windows 11，干净 VM）
+
+| 检查项 | 装完之后 |
+|---|---|
+| 服务 | `STATE: 4 RUNNING` |
+| 服务进程 | SessionId **0** |
+| 代理进程 | SessionId **1**（抓屏在代理里做） |
+| 端口 | `UDP 0.0.0.0:21118` 由**代理**持有 |
+| 防火墙 | 两条程序规则，`program=C:\opsDesk\opsdesk-host.exe` |
+| 卸载项 | 已注册，`UninstallString="C:\opsDesk\uninstall.bat"` |
+| 回连 | `--probe` 拿到 `1024x768 codec=0 frames=162 fps=20.2 mbps=0.5` |
+
+卸载后：服务查询无输出、无进程、无端口、`opsDesk*` 程序规则已删、卸载项消失、目录已删。
+
+### 装机时容易踩的两个坑
+
+- **脚本必须按 GBK + CRLF 存**。用 UTF-8（即使加了 `chcp 65001`）写含中文的 `.bat`，cmd 会把中文字节当成命令片段，报 `'EST' is not recognized` 这类错。
+- 早期手工测试留下的**按端口**规则（`opsdesk-lan-9443` 等）不归安装脚本管，真机交付前手工删一次。
+
+
 ## 运行时依赖：控制端需要 ffmpeg
 
 H.264 解码走 ffmpeg 子进程（裸 Media Foundation 解码器在实时路径上不可用，五种复位方式全试过，见 `docs/68` §19.4）。安装包必须带上 `ffmpeg.exe`，探测顺序：

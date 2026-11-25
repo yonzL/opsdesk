@@ -39,6 +39,10 @@ Write-Host "[3/5] 收集文件"
 Copy-Item "target\release\opsdesk-client.exe" $stage
 Copy-Item "target\release\opsdesk-host.exe"   $stage
 
+# 安装/卸载脚本随包分发；被控端装机就用它们。
+Copy-Item "tools\install.bat"   $stage
+Copy-Item "tools\uninstall.bat" $stage
+
 $ffmpeg = Get-ChildItem -Recurse -Filter ffmpeg.exe -Path "tools\ffmpeg" -ErrorAction SilentlyContinue |
           Select-Object -First 1
 if ($ffmpeg) {

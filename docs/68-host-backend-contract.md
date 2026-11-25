@@ -253,10 +253,10 @@ impl<B: HostBackend> HostRuntime<B> {
 `FileOffer.dir` / `FileGet.dir` / `FileList.dir` 都是**客户端给的字符串**，必须按以下顺序处理，任何一步失败 → `PathInvalid`(33)，且**不写审计以外的任何东西**：
 
 1. 拒绝空串、拒绝含 NUL、拒绝长度 > 4096。
-2. 统一分隔符：`\` → `/`；折叠重复 `/`。
-3. 拒绝任何段等于 `..`；拒绝盘符（`C:`）与 UNC（`\\`）——**root 是唯一根**。
+2. 统一分隔符：`` → `/`；折叠重复 `/`。
+3. 拒绝任何段等于 `..`；拒绝盘符（`C:`）与 UNC（`\`）——**root 是唯一根**。
 4. 规范化后与 `root` 拼接，再取 `canonicalize()`，断言结果仍以 `root.canonicalize()` 为前缀。
-5. `name` 单独校验：不得含 `/` 或 `\`，不得是 `.`/`..`，不得是保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）。
+5. `name` 单独校验：不得含 `/` 或 ``，不得是 `.`/`..`，不得是保留设备名（`CON`/`PRN`/`AUX`/`NUL`/`COM1-9`/`LPT1-9`）。
 6. 符号链接（junction/reparse point）：M0 直接拒绝（`attrs & FILE_ATTRIBUTE_REPARSE_POINT != 0` → `PathInvalid`）。放行要等有明确的"允许跟随"策略。
 
 这条规则的验收是**恶意输入测试**（§7 A-4），不是代码评审。
@@ -270,7 +270,7 @@ impl<B: HostBackend> HostRuntime<B> {
 | A-1 | 分层不被破坏 | `grep -c aerlyn crates/opsdesk-host/Cargo.toml` → **0**；`cargo tree -p opsdesk-host \| grep -c aerlyn` → **0** |
 | A-2 | 53 条消息穷尽 | `on_control` 里 `ControlMessage::Unknown` 之外无 `_ =>` 兜底；改 `aerlyn-wire` 加一条消息 → `cargo check -p opsdesk-service` **报错**（non_exhaustive 关闭的前提下） |
 | A-3 | FakeHost 可跑完整会话 | `cargo test -p opsdesk-service --test full_plane_with_fake` → 一条 QUIC loopback 会话里跑通 `DisplayList`→`DisplayListing`、`FileList`→`FileListing`、`FileOffer`→`FileDone`、`FileGet`→`FileEnd`、`ClipPull`→`ClipOffer`、`Screenshot`→落盘 |
-| A-4 | 路径穿越被拒 | 对 `dir` 取 `..\..\Windows\System32`、`C:\`、`\\?\C:\`、`foo/../../bar`、`con`、含 NUL 六种输入 → 全部返回 `PathInvalid`(33)，且 `root` 外无新文件 |
+| A-4 | 路径穿越被拒 | 对 `dir` 取 `..\..\Windows\System32`、`C:`、`\\?\C:`、`foo/../../bar`、`con`、含 NUL 六种输入 → 全部返回 `PathInvalid`(33)，且 `root` 外无新文件 |
 | A-5 | 上传校验生效 | 篡改 `FileEnd.sha256` → `fs_finish` 返回 `ShaMismatch`(34)，临时文件被删 |
 | A-6 | 下载校验生效 | `FileMeta.sha256` 非空（`serve_file_get` 必须真算），`download_file` 对不上时报错而不是 `Ok(end)` |
 | A-7 | 无 panic | `panic=abort` 下所有 backend 方法对任意输入返回 `Err`；`injection_does_not_panic_for_any_event` 同款测试覆盖 `fs_*` |
@@ -1397,7 +1397,7 @@ sc.exe start opsdesk-host
 
 两个细节是踩出来的：
 
-1. `current_exe().canonicalize()` 会带 `\\?\` 扩展前缀，`sc.exe` 不认 → 必须 `strip_prefix(r"\\?\")`；
+1. `current_exe().canonicalize()` 会带 `\\?` 扩展前缀，`sc.exe` 不认 → 必须 `strip_prefix(r"\\?\")`；
 2. `binPath` 里的每一层引号都要写成 `\"`，否则含空格的路径会被 sc 拆成多个参数。
 
 ### 30.4 负向验证
@@ -2219,7 +2219,7 @@ sc.exe start opsdesk-host
 
 ### 45.1 决策
 
-用户口径（2026-11-25）：**配置相关文件固定与 exe 同目录**；生产部署**人工放 `C:\opsDesk\` 或 `D:\opsDesk\`**。
+用户口径（2026-11-25）：**配置相关文件固定与 exe 同目录**；生产部署**人工放 `C:\opsDesk` 或 `D:\opsDesk`**。
 
 不写 `%ProgramData%`、不写 `%APPDATA%`、不读注册表。
 
@@ -2227,9 +2227,9 @@ sc.exe start opsdesk-host
 
 | 路径 | 谁 | 内容 |
 |---|---|---|
-| `<exe>\state\` | 被控端 | `host.key`（ed25519 身份）、`host.crt.pem` / `host.key.pem`（TLS 证书） |
-| `<exe>\inbox\` | 被控端 | 分发落点 |
-| `<exe>\logs\` | 两端 | 按天切分的日志 |
+| `<exe>\state` | 被控端 | `host.key`（ed25519 身份）、`host.crt.pem` / `host.key.pem`（TLS 证书） |
+| `<exe>\inbox` | 被控端 | 分发落点 |
+| `<exe>\logs` | 两端 | 按天切分的日志 |
 | `<exe>\book.json` | 控制端 | 通讯录 |
 | `<exe>\known_hosts.json` | 控制端 | 已确认的主机证书指纹（TOFU） |
 
@@ -2244,7 +2244,7 @@ sc.exe start opsdesk-host
 
 注意 `apps/opsdesk-host` 的依赖被重命名成 `opsdesk-host-core = { package = "opsdesk-host" }`（因为 `crates/opsdesk-host` 已占包名），调用要写 `opsdesk_host_core::paths::…`。
 
-### 45.4 为什么放 `C:\opsDesk\` 而不是 `Program Files`
+### 45.4 为什么放 `C:\opsDesk` 而不是 `Program Files`
 
 1. 被控端服务以 `LocalSystem` 跑，身份/证书/日志/收件箱要写在它旁边；
 2. 现场要能进去看日志、改配置、换证书——Program Files 的虚拟化会让人找不到文件；
@@ -2254,4 +2254,88 @@ sc.exe start opsdesk-host
 ### 45.5 代价（必须知道）
 
 **该目录必须对运行身份可写**。人工放置的目录默认满足；若现场把 ACL 收紧到只给某个用户，服务会启动失败，原因写在 `<exe>\logs\opsdesk-host.YYYY-MM-DD.log`。安全文档里要把这条写成部署前置条件，而不是让运维去猜。
+
+---
+
+## 46. 一键安装与卸载（zip + bat）
+
+### 46.1 要求
+
+用户口径（m09599）：**只要 zip，用 bat 文件安装卸载；安装时生成证书、配置角色证书并写服务、注册卸载项、按程序加防火墙规则，在干净 VM 上装-用-卸完整跑一遍**。
+
+再叠加 m09756 / m09785 的便携口径：程序、状态、收件、日志、通讯录全部在 exe 同目录；生产部署人工放到 `C:\opsDesk` 或 `D:\opsDesk`，不装 Program Files。
+
+所以安装脚本要做的不只是"拷文件 + sc create"：它必须**自己把身份造出来**，否则每台机器都要人工跑一遍 `--print-fingerprint` 再抄指纹。
+
+### 46.2 安装流程（`tools/install.bat`）
+
+| # | 步骤 | 落点 |
+|---|------|------|
+| 1 | 检查管理员；停掉并删除同名旧服务（等 15 秒让它真停，否则 exe 被占用、下一步覆盖文件失败） | `net session`、`sc stop/delete` |
+| 2 | 拷文件到 `%DEST%`（默认 `C:\opsDesk`，可传参装到 D 盘）；源与目标同一目录时跳过 | `xcopy /E /I /Y /Q` |
+| 3 | **生成主机身份与证书**：`--print-fingerprint` 触发 `bind_with_state()` 在 `state` 下生成 `host.key` + `host.crt.pem`；脚本从输出里取 `hostcert=` 那一行 | `opsdesk-host.exe --print-fingerprint` |
+| 4 | **生成控制角色密钥**：`--gen-role state\control.key`，把指纹打印到 stdout 供 `--control` 用；重复安装读回同一把 | `opsdesk-host.exe --gen-role` |
+| 5 | 写服务：`binPath` 里带 `--service --bind 0.0.0.0 --port 21118 --inbox --state --control <指纹>`，`obj= LocalSystem`、`start= auto`，再补 `description` 与 `failure`（5s/10s/30s 重启） | `sc create/description/failure/start` |
+| 6 | 注册卸载项：`HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk`（DisplayName / DisplayVersion / Publisher / InstallLocation / DisplayIcon / UninstallString / NoModify / NoRepair） | `reg add` |
+| 7 | **按程序加防火墙规则**（不是按端口）：入站 + 出站各一条，`program=%DEST%\opsdesk-host.exe`，`profile=any` | `netsh advfirewall firewall add rule` |
+
+新增的 CLI：`--gen-role PATH`（生成/读回一把角色密钥并打印指纹后退出）。它**在 bind 之前**返回，所以不占端口——安装时即使旧服务还在跑也能用。
+
+`--print-fingerprint` 的输出多了一行机器可读的 `hostcert=<指纹>`：原来那行 `host cert : SHA256:…   (客户端首次连接时核对这一行)` 带空格、括号和中文，bat 里 `for /f tokens=3 delims=:` 会连尾注一起吃进去。
+
+### 46.3 四个坑
+
+1. **bat 必须 GBK + CRLF**。按 UTF-8（哪怕带 `chcp 65001`）写的中文 bat，cmd 按 OEM 代码页逐字节解析，中文字节会把命令行截断——实测报 `'EST' is not recognized`、`'误]' is not recognized` 这种把词从中间劈开的错。只有 LF 没有 CRLF 时同样会把 `(` 块拆碎。最终做法：`s.encode('gbk')`，换行统一 `\r\n`，并把 `chcp 65001` 改成 `chcp 936`。
+2. **`mkdir` 的 errorlevel 不能用在外层**。`if not exist "%DEST%" mkdir …` 之后紧跟 `if errorlevel 1` 会继承**上一条命令**（`sc query`）的退出码，于是明明目录存在却报"无法创建"。判定必须放进 `if not exist` 的括号里面。
+3. **`xcopy` 的 cyclic copy**。从 `C:\opsDesk` 里运行 `install.bat` 且默认目录也是 `C:\opsDesk` 时，源与目标同一目录 → `Cannot perform a cyclic copy`。要先把两边 `for %%i in ("…") do set "X=%%~fi"` 规范化再比。
+4. **`for /f` 抓命令输出时不要把带引号的路径放进去**。`for /f "usebackq delims=" %%a in (`"%DEST%\opsdesk-host.exe" --gen-role …`)` 会被 cmd 拆坏，报"文件名、目录名或卷标语法不正确"。改成先重定向到临时文件、再 `set /p CTRL_FP=<file` 读首行。
+
+### 46.4 干净 VM 实测（192.168.78.134，Windows 11）
+
+安装（`cmd /c "set OPSDESK_SILENT=1&& C:\opsDesk\install.bat"`，七个步骤全过）：
+
+```
+[3/7] 主机证书指纹: SHA256:QJXvQ3I0zhf8ikQVVQ6nRWdbElNPKYS0uJhUvVA8qsU
+[4/7] 控制角色指纹: SHA256:auuE75QvyMVgnsum1C+u9loD4GjQ3t0VADo9vu3v/3Y
+[5/7] 注册并启动服务 opsdesk-host
+[7/7] 添加防火墙程序规则
+```
+
+装完的状态：
+
+| 检查项 | 实测 |
+|---|---|
+| 服务 | `STATE: 4 RUNNING` |
+| 服务进程 | PID 3732，**SessionId 0** |
+| 代理进程 | PID 6712，**SessionId 1** |
+| 端口 | `UDP 0.0.0.0:21118` 由 **6712**（代理）持有 |
+| 防火墙 | `opsDesk 被控端 | enabled=True | Inbound | Allow | program=C:\opsDesk\opsdesk-host.exe`；同名出站规则同样指到这个 exe |
+| 卸载项 | `Name=opsDesk 被控端 Ver=1.1.0 Loc=C:\opsDesk Cmd="C:\opsDesk\uninstall.bat"` |
+| 便携布局 | `C:\opsDesk` 下 `ffmpeg\ inbox\ state\ opsdesk-client.exe opsdesk-host.exe install.bat uninstall.bat README.txt` |
+
+**"用"的证据**——用安装时生成的那把控制密钥，从宿主回连这台 VM：
+
+```
+$ opsdesk-host.exe --probe 192.168.78.134:21118 --key control-vm.key --probe-seconds 8
+client key: SHA256:auuE75QvyMVgnsum1C+u9loD4GjQ3t0VADo9vu3v/3Y
+peer cert : SHA256:QJXvQ3I0zhf8ikQVVQ6nRWdbElNPKYS0uJhUvVA8qsU
+ready : 1024x768 codec=0
+result: 1024x768 codec=0 frames=162 bytes=504480 fps=20.2 mbps=0.5
+```
+
+两个指纹与安装脚本打印的完全一致；`1024x768` 是 VM 桌面分辨率，`frames=162 / 20.2 fps / 0.5 Mbps` 说明 **Session 1 的代理真的在抓屏并在编码 H.264**，不是黑屏。这一条同时把第 (2) 项服务化和第 (4) 项"安装时生成证书 + 配角色证书"都验掉了。
+
+卸载（`uninstall.bat`）之后：服务查询无输出、无进程、无 21118 端口、`opsDesk*` 程序规则已删、卸载项 `MISSING`、`C:\opsDesk` 目录已删。
+
+### 46.5 卸载做了什么（`tools/uninstall.bat`）
+
+1. `sc stop`（最多等 40 秒）→ `sc delete`
+2. `netsh advfirewall firewall delete rule`（入站 + 出站两条）
+3. `reg delete HKLM\…\Uninstall\opsDesk`
+4. 删目录：先把自身复制到 `%TEMP%` 再 `cd /d %TEMP%`，否则 bat 删不掉自己所在的目录。传 `/keep` 则只停服务、删服务与注册项，保留程序与 `state`（**身份不丢**，重装后客户端 TOFU 记录仍然有效）。
+
+### 46.6 已知遗留
+
+- 早期手工测试留下的**按端口**规则（`opsdesk-lan-9443/9444/9450/9451`、`opsdesk-realtime-9472`）不会被卸载脚本清掉——它们不归这次安装管，名字也不带 `被控端`。真机交付前要人工删一次。
+- `install.bat` 目前不校验 zip 完整性（没有签名）。装机可信环境里够用；要防篡改得另做签名。
 

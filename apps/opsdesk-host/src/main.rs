@@ -37,6 +37,22 @@ fn main() -> anyhow::Result<()> {
     if let Some(target) = args.probe.clone() {
         return probe_cli(&target, args.probe_seconds, args.key.as_deref(), &state_dir);
     }
+    // 安装脚本用：给控制端/监视端生成一把角色密钥，指纹直接拿去配 `--control` / `--monitor`。
+    // 已经存在就原样读回，重复安装不会换掉控制端的身份。
+    if let Some(path) = args.gen_role.clone() {
+        if let Some(parent) = path.parent() {
+            let _ = std::fs::create_dir_all(parent);
+        }
+        let (role, created) = KeyPair::load_or_create(&path).map_err(anyhow::Error::msg)?;
+        println!("{}", role.fingerprint());
+        eprintln!(
+            "role key {}: {}",
+            if created { "已生成" } else { "已存在" },
+            path.display()
+        );
+        return Ok(());
+    }
+
     std::fs::create_dir_all(&state_dir)?;
     std::fs::create_dir_all(&args.inbox)?;
 
@@ -71,6 +87,8 @@ fn main() -> anyhow::Result<()> {
     println!("  listening : udp {addr}");
     println!("  host key  : {}", key.fingerprint());
     println!("  host cert : {display_fp}   (客户端首次连接时核对这一行)");
+    // 给安装脚本用的一行机器可读输出：没有空格、没有括号、没有中文。
+    println!("hostcert={display_fp}");
     println!("  inbox     : {}", args.inbox.display());
     println!("  state     : {}", state_dir.display());
     if !roles.control.is_empty() {
@@ -238,6 +256,8 @@ struct Args {
     session_agent: bool,
     /// 打印安装/卸载要执行的 `sc.exe` 命令后退出。
     install_hint: bool,
+    /// `--gen-role PATH`：生成/读取角色密钥并打印指纹，然后退出。
+    gen_role: Option<PathBuf>,
 }
 
 impl Args {
@@ -256,6 +276,7 @@ impl Args {
             service: false,
             session_agent: false,
             install_hint: false,
+            gen_role: None,
         };
         while let Some(flag) = it.next() {
             let mut value = || {
@@ -273,6 +294,7 @@ impl Args {
                 "--service" => args.service = true,
                 "--session-agent" => args.session_agent = true,
                 "--install-hint" => args.install_hint = true,
+                "--gen-role" => args.gen_role = Some(PathBuf::from(value()?)),
                 "--probe" => args.probe = Some(value()?),
                 "--probe-seconds" => args.probe_seconds = value()?.parse()?,
                 "--key" => args.key = Some(PathBuf::from(value()?)),
@@ -306,6 +328,7 @@ fn print_help() {
          \x20 --bind ADDR            监听地址，默认 0.0.0.0（局域网可达）\n\
          \x20 --port N               监听端口，默认 {DEFAULT_PORT}\n\
          \x20 --control FP           控制角色公钥指纹（可重复）\n\
+         \x20 --gen-role PATH        生成（或读回）一把角色密钥，打印指纹后退出\n\
          \x20 --monitor FP           监视角色公钥指纹（可重复，只读画面）\n\
          \x20 --inbox DIR            收件目录，默认 {DEFAULT_INBOX}\n\
          \x20 --state DIR            状态目录（host.key/证书），默认 <exe>\\state\n\

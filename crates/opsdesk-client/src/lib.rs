@@ -17,6 +17,7 @@ pub use link::{ConnectError, DirectSession, Link, LinkCommand, LinkEvent, LinkOp
 
 // 给 UI 用：输入事件与控制消息的类型来自协议库，UI 不直接依赖 aerlyn-wire。
 pub use aerlyn_wire::{
+    ClipPull,
     RequestKeyframe,
     ControlMessage, InputBatch, InputEvent, Ping, Pong, Screenshot, SendCad,
 };

@@ -483,23 +483,24 @@ impl SessionWindow {
     ///
     /// 剪贴板要走 `ClipOffer → ClipAccept → 分块` 三步，等 host 侧补齐后接；
     /// 现在先明确告诉用户没接，而不是假装成功。
-    fn set_clipboard_remote(&mut self) {
-        if !self.can_control() {
-            self.status = "监视会话不允许写剪贴板".into();
+    /// 向被控端要一份剪贴板（协议 §9 的 `ClipPull`）。
+    ///
+    /// 拉回来之后由 `Link` 在后台线程里走完 `ClipOffer`/`ClipAccept`/`ClipData`，
+    /// UI 只在 `LinkEvent::Clipboard` 到达时把字节写进本机剪贴板。
+    fn pull_clipboard(&mut self) {
+        if !self.connected {
+            self.status = "未连接，无法拉取剪贴板".into();
             return;
         }
-        let text = crate::infra::clipboard::get_text().unwrap_or_default();
-        if text.is_empty() {
-            self.status = "本机剪贴板没有文本".into();
-            return;
-        }
-        self.status = format!(
-            "上行（本机→被控端）还没接入；下行已可用（被控端复制后会自动同步过来，本地 {} 字符已读到）",
-            text.chars().count()
-        );
+        let sent = self.send_control(opsdesk_client::ControlMessage::ClipPull(
+            opsdesk_client::ClipPull {},
+        ));
+        self.status = if sent {
+            "正在拉取被控端剪贴板…".into()
+        } else {
+            "拉取失败：链路已断".into()
+        };
     }
-
-    /// 向被控端发 Ctrl+Alt+Del。
     fn send_cad_remote(&mut self) {
         if !self.can_control() {
             self.status = "监视会话不允许发送组合键".into();
@@ -873,6 +874,8 @@ impl SessionWindow {
                     self.frame_size = Some((w, h));
                     crate::infra::input_hook::set_remote_size(w, h);
                     self.status = format!("已连接 {w}×{h}");
+                    // 连上就同步一次：被控端此刻的剪贴板内容，用户不必先点按钮。
+                    self.pull_clipboard();
                     // H.264 解码器要在后台线程里建：`connect` 已经把 CodecConfig
                     // 吃掉了，extradata 只能从这里带下来。
                     if let Some(tx) = &self.frame_tx {
@@ -1194,16 +1197,12 @@ impl Render for SessionWindow {
             )
             .child(
                 gpui_component::button::Button::new("clipboard")
-                    .label("文本剪贴板")
+                    .label("拉取剪贴板")
                     .ghost()
-                    .tooltip(if can_ctrl {
-                        "把本机文本同步到被控端"
-                    } else {
-                        "监视会话不允许操作剪贴板"
-                    })
+                    .tooltip("把被控端剪贴板里的文本取到本机（连上时会自动拉一次）")
                     .when(can_ctrl, |b| {
                         b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.set_clipboard_remote();
+                            this.pull_clipboard();
                             cx.notify();
                         }))
                     }),
