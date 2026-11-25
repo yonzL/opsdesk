@@ -2346,6 +2346,25 @@ probe -> ready : 1024x768 codec=0 / result: frames=127 fps=21.2 mbps=0.6
 3. `reg delete HKLM\…\Uninstall\opsDesk`
 4. 删目录：先把自身复制到 `%TEMP%` 再 `cd /d %TEMP%`，否则 bat 删不掉自己所在的目录。传 `/keep` 则只停服务、删服务与注册项，保留程序与 `state`（**身份不丢**，重装后客户端 TOFU 记录仍然有效）。
 
+### 46.7 重启后的行为（实测）
+
+VM 重启后（`shutdown /r /t 8 /f`）等 2 分钟再查：
+
+```
+sc query opsdesk-host   ->  STATE: 4  RUNNING
+Get-Process opsdesk-host ->  PID 3296  SessionId 0
+qwinsta                 ->  console     1  Conn        （没有任何 USERNAME）
+netstat -ano | 21118    ->  空
+```
+
+服务**确实自启了**（`start= auto` + `failure` 重启策略都在生效），但**代理没起来，端口也没监听**。
+
+原因不是 bug：`WTSQueryUserToken(WTSGetActiveConsoleSessionId())` 需要一个**已登录**的交互式会话。VM 刚重启时 `console` 会话是 `Conn` 但没有用户，拿不到令牌。`run_agent_supervisor` 是无限循环，每 5 秒重试一次 `spawn_session_agent`，打 `拉起会话代理失败：…（5 秒后重试）`；等有人登录进控制台，下一次重试就会成功、代理进 Session 1、端口开始监听。
+
+所以**部署前提**是：被控机开机后要有登录的桌面会话。工控机通常配了自动登录，正好满足；如果要求"无人登录也能抓屏"，得换锁屏抓屏的路子（`WTS` 的 disconnected 会话抓屏 + 登录界面捕获），这不在 1.1.0 的范围内，已记在 §43.6。
+
+顺带一个可观测性缺口：服务模式下 `log::info!` 的目标是 stderr，被 SCM 丢弃，装机后没有日志可看。真要排障只能 `sc query` 看状态 + 手工跑一次 `--session-agent` 看前台输出。补日志文件是下一步。
+
 ### 46.6 已知遗留
 
 - 早期手工测试留下的**按端口**规则（`opsdesk-lan-9443/9444/9450/9451`、`opsdesk-realtime-9472`）不会被卸载脚本清掉——它们不归这次安装管，名字也不带 `被控端`。真机交付前要人工删一次。
