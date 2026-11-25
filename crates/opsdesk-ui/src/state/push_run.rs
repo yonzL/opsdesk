@@ -136,6 +136,16 @@ pub fn run_to_completion(
                 SendOutcome::Sent { digest, elapsed_ms } => {
                     let ok = crate::infra::hash::digest_eq(&digest, &spec.sha256);
                     state.finish(index, ok, if ok { "" } else { "SHA256 不匹配" });
+                    if ok {
+                        // 推的是升级包就顺手记账：控制端靠这条记录回答
+                        // “这台上次推到哪个版本”，协议里没有版本字段。
+                        crate::infra::upgrade_ledger::note_push_if_upgrade(
+                            &addr,
+                            &spec.file_name,
+                            &dest.to_string_lossy(),
+                            &digest,
+                        );
+                    }
                     report.records.push(record_for(
                         state,
                         index,
