@@ -63,9 +63,14 @@ impl LinkOptions {
         // 客户端连接的唯一目的是要画面，必须显式打开；否则 host 会按"停止会话"
         // 处理，客户端就永远等不到 VideoReady。
         video.active = true;
-        // RAW 一帧 1080p 是 7.5 MB，先给一个不会把千兆网打满的默认值。
+        // 默认按 60 fps 请求：H.264 一帧 30–50 KB，60 fps 也只有 2–3 Mbps，
+        // 千兆局域网撑得住。真正的节流在 host 的 `is_due` 与"像素没变就跳过"
+        // 两处，不在这个数字上。
+        //
+        // 早先这里写 30，实测端到端就被钉在 30–34 fps，看上去像编码慢，
+        // 实际是调度上限——分段耗时早就算出 14–18 ms（55–70 fps 的余量）。
         if video.max_fps == 0 {
-            video.max_fps = 30;
+            video.max_fps = 60;
         }
         Self {
             addr,

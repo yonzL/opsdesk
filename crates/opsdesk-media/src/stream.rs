@@ -78,6 +78,37 @@ fn even(v: u32) -> u32 {
     v & !1
 }
 
+/// 读一个 `IMFActivate` 的显示名。
+///
+/// 读不到不算错：名字只用于日志与 HUD，拿空串继续走。
+unsafe fn friendly_name(activate: &IMFActivate) -> String {
+    let mut ptr = windows::core::PWSTR::null();
+    let mut len = 0u32;
+    let got = activate.GetAllocatedString(
+        &windows::Win32::Media::MediaFoundation::MFT_FRIENDLY_NAME_Attribute,
+        &mut ptr,
+        &mut len,
+    );
+    if got.is_err() || ptr.is_null() {
+        return String::new();
+    }
+    let s = ptr.to_string().unwrap_or_default();
+    CoTaskMemFree(Some(ptr.0 as *const _));
+    s
+}
+
+/// 名字里带厂商关键词就认为走的是 GPU 编码。
+///
+/// 不靠 `MFT_ENUM_FLAG_HARDWARE` 反推：同一个 `IMFActivate` 在不同驱动版本下
+/// 可能同时被 `HARDWARE` 与 `SYNCMFT` 命中（本机 4 个条目全都这样），标志
+/// 反推不出"这一台到底有没有在用 GPU"。名字是驱动自己写的，更直接。
+fn looks_hardware(name: &str) -> bool {
+    const KEYS: [&str; 6] = ["NVIDIA", "AMD", "Intel", "Quick Sync", "NVENC", "AMF"];
+    let lower = name.to_ascii_lowercase();
+    KEYS.iter()
+        .any(|k| lower.contains(&k.to_ascii_lowercase()))
+}
+
 /// 枚举 H.264 encoder MFT，硬件优先。
 unsafe fn encoder_mfts() -> Vec<IMFActivate> {
     let out_info = MFT_REGISTER_TYPE_INFO {
@@ -145,6 +176,10 @@ pub struct H264Encoder {
     yuv: Vec<u8>,
     /// 最近一次 `encode` 的分段耗时（毫秒）：(BGRA→YUV, MFT 编码)。
     /// 分开记是因为这两段优化手段完全不同：前者是纯 CPU 循环，后者受编码器与码率影响。
+    /// 选中的 MFT 名字（`MFT_FRIENDLY_NAME_Attribute`），诊断与 HUD 上报用。
+    name: String,
+    /// 这个名字看起来是不是厂商硬编。见 `looks_hardware`。
+    hardware: bool,
     last_timing: (f32, f32),
 }
 
@@ -186,13 +221,34 @@ impl H264Encoder {
 
             // 逐个试激活：有的 MFT 会注册但激活失败（缺硬件、缺 DLL）。
             let mut transform = None;
+            let mut chosen_name = String::new();
             for activate in &mfts {
-                if let Ok(t) = activate.ActivateObject::<IMFTransform>() {
-                    transform = Some(t);
-                    break;
+                // 厂商硬编 MFT 一律是**异步**的。异步 MFT 不先解锁就
+                // `ActivateObject`，拿到的是一句 `0x8000FFFF 灾难性故障`
+                // （本机 NVIDIA 那条实测如此），于是永远静默回退到软件编码器。
+                // 解锁只是允许激活，驱动方式仍要走事件循环——见下面的判断。
+                let _ = activate.SetUINT32(
+                    &windows::Win32::Media::MediaFoundation::MF_TRANSFORM_ASYNC_UNLOCK,
+                    1,
+                );
+                match activate.ActivateObject::<IMFTransform>() {
+                    Ok(t) => {
+                        chosen_name = friendly_name(activate);
+                        transform = Some(t);
+                        break;
+                    }
+                    Err(e) => {
+                        // 硬编激活失败是常态（缺 D3D 设备管理器、驱动没装全），
+                        // 打出来才知道"明明枚举到了却没用上"。
+                        log::info!(
+                            "encoder MFT「{}」激活失败：{e:?}",
+                            friendly_name(activate)
+                        );
+                    }
                 }
             }
             let transform = transform.ok_or(EncoderError::NoEncoder)?;
+            let hardware = looks_hardware(&chosen_name);
 
             let out_type = MFCreateMediaType().map_err(mf_err)?;
             out_type.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(mf_err)?;
@@ -204,6 +260,9 @@ impl H264Encoder {
             out_type.SetUINT64(&MF_MT_FRAME_SIZE, pack(width, height)).map_err(mf_err)?;
             out_type.SetUINT64(&MF_MT_FRAME_RATE, pack(fps, 1)).map_err(mf_err)?;
             out_type
+                // High 而不是 Baseline：本机实测 Baseline 反而更慢
+                // （22.8 fps / 0.9 Mbps，High 同口径 30–34.7 fps / 0.3 Mbps），
+                // 因为 CAVLC 让码率翻三倍，瓶颈从编码搬到发送与封装。
                 .SetUINT32(&MF_MT_MPEG2_PROFILE, eAVEncH264VProfile_High.0 as u32)
                 .map_err(mf_err)?;
             out_type
@@ -271,6 +330,8 @@ impl H264Encoder {
 
             Ok(H264Encoder {
                 transform,
+                name: chosen_name,
+                hardware,
                 width,
                 height,
                 fps,
@@ -281,6 +342,16 @@ impl H264Encoder {
                 last_timing: (0.0, 0.0),
             })
         }
+    }
+
+    /// 选中的 MFT 名字（诊断用）。
+    pub fn encoder_name(&self) -> &str {
+        &self.name
+    }
+
+    /// 是否在用厂商硬编。
+    pub fn is_hardware(&self) -> bool {
+        self.hardware
     }
 
     pub fn dimensions(&self) -> (u32, u32) {

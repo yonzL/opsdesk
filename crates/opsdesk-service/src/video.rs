@@ -126,14 +126,37 @@ impl VideoSession {
         self.sent += 1;
         self.width = width;
         self.height = height;
-        self.next_due = now + self.interval();
+        self.next_due = self.advance_due(now);
         id
+    }
+
+    /// 下一格该在什么时候：**从计划时刻往前推**，不是从"做完的时刻"往前推。
+    ///
+    /// 早先写的是 `now + interval()`，于是每帧的真实周期变成
+    /// 「干活耗时 + 帧间隔」：请求 30 fps（间隔 33 ms）、单帧开销 22 ms 时，
+    /// 实际只有 18 fps；请求 60 fps、开销 22 ms 时更是只剩 27 fps，
+    /// 而分段耗时表会误导人以为瓶颈在编码。按固定节拍推进后，周期是
+    /// `max(开销, 间隔)`，落后就跳过已经错过的格子而不是补帧。
+    fn advance_due(&self, now: Instant) -> Instant {
+        let step = self.interval();
+        let mut next = self.next_due;
+        // 本格还没到期就原样留着：入口处先加一格会让每轮都跳过一个时隙，
+        // 请求 60 fps 时实际只剩不到一半。
+        if next > now {
+            return next;
+        }
+        // 已经过点（这一格干得比一帧预算久）：从计划时刻往前推，
+        // 把落下的格子一次性跳过，不要从现在重新起算。
+        while next <= now {
+            next += step;
+        }
+        next
     }
 
     /// 记一次失败（抓屏出错），同样推进到点时间，避免忙等。
     pub fn note_dropped(&mut self, now: Instant) {
         self.dropped += 1;
-        self.next_due = now + self.interval();
+        self.next_due = self.advance_due(now);
     }
 
     /// 画面没变，本格不编码也不发送：只把到点时间推进一格。
@@ -141,7 +164,7 @@ impl VideoSession {
     /// 不记进 `dropped`——那不是丢帧，是被控端主动省掉的一次编码
     /// （1080p 一次编码 14–28 ms，静止桌面省下来就是整机的可调度余量）。
     pub fn note_skipped(&mut self, now: Instant) {
-        self.next_due = now + self.interval();
+        self.next_due = self.advance_due(now);
     }
 
     /// 立刻发下一帧（`RequestKeyframe` 用；RAW 无关键帧概念，等效于提前一格）。

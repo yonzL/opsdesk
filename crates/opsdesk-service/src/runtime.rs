@@ -117,6 +117,8 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub encoder: Option<opsdesk_media::stream::H264Encoder>,
     /// `CodecConfig.extradata`（SPS+PPS，Annex B）。第一帧编出来才有。
     pub extradata: Vec<u8>,
+    /// 当前编码器是不是厂商硬编。`VideoReady.hw` 直接用它，HUD 也就跟着真了。
+    pub encoder_hw: bool,
     /// 建会话时预热编码出的那一个 AU（含 IDR）。按协议顺序它必须排在
     /// `VideoReady` / `CodecConfig` 之后，所以先存着，下一次 tick 发出去。
     #[cfg(windows)]
@@ -167,6 +169,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             #[cfg(windows)]
             encoder: None,
             extradata: Vec::new(),
+            encoder_hw: false,
             #[cfg(windows)]
             pending_au: Vec::new(),
             still_prev: None,
@@ -1011,7 +1014,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             height: fitted.h as u16,
             max_fps: session.max_fps,
             max_kbps: cfg.max_kbps,
-            hw: false,
+            hw: self.encoder_hw,
         }))?;
         self.reply(ControlMessage::CodecConfig(aerlyn_wire::CodecConfig {
             display: cfg.display,
@@ -1057,6 +1060,12 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     ) -> Result<Vec<u8>, String> {
         use opsdesk_media::stream::H264Encoder;
         let mut enc = H264Encoder::new(width, height, u32::from(fps), kbps).map_err(|e| format!("{e:?}"))?;
+        self.encoder_hw = enc.is_hardware();
+        log::info!(
+            "H.264 编码器：{}（{}）",
+            enc.encoder_name(),
+            if self.encoder_hw { "硬件" } else { "软件" }
+        );
         // 首帧不一定立刻出货（MFT 会缓冲），所以要喂到拿全 SPS+PPS 为止；
         // 喂出来的 AU 全部留在 pending_au 里，下一拍照发，画面不留空档。
         let mut aus = Vec::new();
@@ -1099,6 +1108,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             self.pending_au.clear();
         }
         self.extradata.clear();
+        self.encoder_hw = false;
     }
 
     /// 发一个访问单元（一个编码帧）到 ch2。
@@ -1209,7 +1219,14 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 return Ok(TickOutcome::NotDue);
             }
         }
-        self.still_prev = Some(fitted.pixels.clone());
+        // 复用同一块缓冲写回，而不是每帧 `clone()` 一次 7.5 MB：
+        // 克隆会走一次分配 + 一次释放，占用堆的同时把 2–3 ms 摊在关键路径上。
+        match self.still_prev.as_mut() {
+            Some(prev) if prev.len() == fitted.pixels.len() => {
+                prev.copy_from_slice(&fitted.pixels);
+            }
+            _ => self.still_prev = Some(fitted.pixels.clone()),
+        }
         self.still_last_sent = Some(now);
 
         if v.codec == Codec::H264 {
