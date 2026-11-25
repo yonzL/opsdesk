@@ -680,6 +680,79 @@ pub fn bgra_to_nv12(bgra: &[u8], stride: usize, width: u32, height: u32, out: &m
 }
 
 #[cfg(test)]
+mod encoder_probe {
+    use super::*;
+
+    /// 枚举各标志组合下能拿到几个 H.264 encoder MFT，跑 `--ignored --nocapture` 看输出。
+    ///
+    /// 存在的意义：`MFT_ENUM_FLAG_HARDWARE | MFT_ENUM_FLAG_SYNCMFT` 会**同时**限定
+    /// 硬件与同步，而厂商的硬编 MFT（NVENC / QSV / AMF）一律是异步的，两个标志
+    /// 一起用等于拿空集。这条测试把四种组合的条目数打出来，判断"本机有没有硬编、
+    /// 它是不是异步"，比盯着 `hw: false` 猜要快。
+    #[test]
+    #[ignore = "要真实的 GPU 与驱动，只在手工核查硬件编码器时跑"]
+    fn dump_encoder_mfts() {
+        ensure_mf();
+        let out_info = MFT_REGISTER_TYPE_INFO {
+            guidMajorType: MFMediaType_Video,
+            guidSubtype: MFVideoFormat_H264,
+        };
+        // 用字面量而不是那几个常量：`MFT_ENUM_FLAG` 的 `.0` 在这里会被推断成
+        // 标志类型本身，拼进数组要一堆 `try_into`，不如按 SDK 的值直接写。
+        const SYNCMFT: i32 = 0x0000_0001;
+        const ASYNCMFT: i32 = 0x0000_0002;
+        const HARDWARE: i32 = 0x0000_0004;
+        let combos: [(&str, i32); 4] = [
+            ("hardware+sync", HARDWARE | SYNCMFT),
+            ("hardware+async", HARDWARE | ASYNCMFT),
+            ("any+sync", SYNCMFT),
+            ("any+async", ASYNCMFT),
+        ];
+        for (name, flags) in combos {
+            let mut activates: *mut Option<IMFActivate> = ptr::null_mut();
+            let mut count = 0u32;
+            let rc = unsafe {
+                MFTEnumEx(
+                    MFT_CATEGORY_VIDEO_ENCODER,
+                    MFT_ENUM_FLAG(flags),
+                    None,
+                    Some(&out_info),
+                    &mut activates,
+                    &mut count,
+                )
+            };
+            println!("{name:16} -> rc={rc:?} count={count}");
+            if !activates.is_null() {
+                let slice = unsafe { std::slice::from_raw_parts(activates, count as usize) };
+                for (i, item) in slice.iter().enumerate() {
+                    if let Some(a) = item {
+                        let mut friendly = windows::core::PWSTR::null();
+                        let mut len = 0u32;
+                        // 名字读不到不算失败：能列出条目数本身就够判断"有没有"。
+                        let got = unsafe {
+                            a.GetAllocatedString(
+                                &windows::Win32::Media::MediaFoundation::MFT_FRIENDLY_NAME_Attribute,
+                                &mut friendly,
+                                &mut len,
+                            )
+                        };
+                        let label = if got.is_ok() && !friendly.is_null() {
+                            let s = unsafe { friendly.to_string().unwrap_or_default() };
+                            unsafe { CoTaskMemFree(Some(friendly.0 as *const _)) };
+                            s
+                        } else {
+                            "<no name>".to_string()
+                        };
+                        println!("{name:16}   [{i}] {label}");
+                    }
+                }
+                unsafe { CoTaskMemFree(Some(activates as *const _)) };
+            }
+        }
+    }
+}
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
