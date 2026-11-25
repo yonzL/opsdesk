@@ -14,7 +14,7 @@ audience: 客户与现场负责人 / 新接手工程师 / 产品与验收
 
 > [!NOTE]
 > 本文描述**目标产品**与已冻结的验收口径。协议库 **Aerlyn Wire 1.0.0** 已于 2026-11-21 冻结（tag `v1.0.0`）；
-> 产品层（L2–L4）仍在按 [`docs/64`](64-client-host-product-plan.md) 重建，尚无对外安装包。见 §12。
+> 产品层（L2–L4）仍在按 [`docs/64`](../roadmap.md) 重建，尚无对外安装包。见 §12。
 
 ---
 
@@ -55,7 +55,7 @@ Aerlyn 的取舍是：**不引入账号，不引入中转，不要求被控端�
 | **LEAD** | 现场班组长 | 看画面、单机传文件；通常不维护通讯录 | 每周几次 |
 | **HOST** | 被控端（工控机） | 无人值守；偶尔有工人坐在前面操作 | 7×24 在线 |
 
-> LEAD 是否能发起批量分发仍是待确认项（见 [`docs/22`](22-user-stories.md) §5）。
+> LEAD 是否能发起批量分发仍是待确认项（见 [`docs/22`](../archive/22-user-stories.md) §5）。
 > 产品默认可按密钥角色收紧：监视密钥只能看，控制密钥才能操作和分发。
 
 ### 2.2 六个场景
@@ -214,7 +214,7 @@ Aerlyn 的取舍是：**不引入账号，不引入中转，不要求被控端�
 | 密钥设置 | 公钥列表、私钥路径、绑定情况 |
 | 设置 | 交互、外观、默认密钥、双击默认动作 |
 
-入口规则（唯一权威见 [`docs/36`](36-ui-requirements-spec.md) §4）：
+入口规则（唯一权威见 [`docs/36`](../design/ui.md) §4）：
 
 | 入口 | 手势 | 打开 |
 |---|---|---|
@@ -322,7 +322,7 @@ inbox 路径与监听端口。成对发布不是打包偏好——两端的 `pro
 | 局域网内自动信任密钥 | 等于丢掉 fail-closed，安全上不过关 |
 | 分发后自动安装 | 现场人工安装；只预留执行命令接口 |
 
-这份清单是产品边界，不是待办。要加回来，先改 [`docs/25`](25-decisions.md) 再改代码。
+这份清单是产品边界，不是待办。要加回来，先改 [`docs/25`](../design/decisions.md) 再改代码。
 
 ---
 
@@ -333,7 +333,7 @@ inbox 路径与监听端口。成对发布不是打包偏好——两端的 `pro
 | 项 | 状态（2026-11-21） |
 |---|---|
 | Aerlyn Wire | **1.0.0 已冻结**（2026-11-21，tag `v1.0.0`），316 个测试 + 4 ignored；线格式变更需 2.0.0 |
-| 产品层 L2–L4 | 按 [`docs/64`](64-client-host-product-plan.md) 重建，M0–M7；**M3 结束**才有第一个可用品（能看画面、能操作键鼠） |
+| 产品层 L2–L4 | 按 [`docs/64`](../roadmap.md) 重建，M0–M7；**M3 结束**才有第一个可用品（能看画面、能操作键鼠） |
 | 现有 UI / state | 单测全绿（README 第 60 轮记 173 个）；会话窗/推送窗/两栏传输窗只能靠 `AERLYN_*_DEMO` 环境变量打开 |
 | 现有 agent | 被控端暂由 `--agent-serve` 提供，只监听 `127.0.0.1`，**局域网连不上**；右键菜单已实现但挂不上主界面 |
 | 产品形态 | 目标：控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe` 封装在同一安装包 `opsDeskSetup-<版本>.exe`，安装时选角色并配公钥；仓库**尚未拆包**，两端仍是一个 exe |
@@ -363,7 +363,7 @@ inbox 路径与监听端口。成对发布不是打包偏好——两端的 `pro
 
 ## 14. 用户故事索引
 
-来源：[`docs/22`](22-user-stories.md)；这里只做索引，判据原文以 22 号为准。
+来源：[`docs/22`](../archive/22-user-stories.md)；这里只做索引，判据原文以 22 号为准。
 
 | # | 故事（作为…我要…） | 归属 | 判据摘要 |
 |---|---|---|---|
@@ -396,17 +396,17 @@ inbox 路径与监听端口。成对发布不是打包偏好——两端的 `pro
 
 | 文档 | 内容 |
 |---|---|
-| [`docs/22`](22-user-stories.md) | 用户故事与验收判据（本文主要来源） |
-| [`docs/23`](23-requirement-analysis.md) | 真需求 vs 伪需求、与代码的 gap、实施顺序 |
-| [`docs/24`](24-key-permission-model.md) | 密钥与权限调研（caps 部分已被最终模型取代） |
-| [`docs/25`](25-decisions.md) | 需求定稿：U/S/T/K/L/D/G 决策 + 明确不做 |
-| [`docs/36`](36-ui-requirements-spec.md) | UI 规范：9 个窗口、入口矩阵、28 条 UI 判据 |
-| [`docs/64`](64-client-host-product-plan.md) | 产品重建规划：冻结边界、crate 图、M0–M7、风险 |
-| [`docs/65`](65-aerlyn-wire-requirements-from-code.md) | Aerlyn Wire 需求规格（从代码反推） |
-| [`docs/66`](66-aerlyn-wire-usage.md) | Aerlyn Wire 使用说明（接入顺序） |
-| [`docs/61`](61-naming.md) | 命名：Aerlyn / Aerlyn Wire / `opsdesk-*` |
-| [`docs/51`](51-aerlyn-wire-implementation-status.md) | 协议库实现状态（0.6.1） |
-| [`docs/35`](35-aerlyn-vs-landesk-gap.md) / [`docs/34`](34-final-handoff.md) | 接手基线与上一轮交接 |
+| [`docs/22`](../archive/22-user-stories.md) | 用户故事与验收判据（本文主要来源） |
+| [`docs/23`](../archive/23-requirement-analysis.md) | 真需求 vs 伪需求、与代码的 gap、实施顺序 |
+| [`docs/24`](../design/permission-model.md) | 密钥与权限调研（caps 部分已被最终模型取代） |
+| [`docs/25`](../design/decisions.md) | 需求定稿：U/S/T/K/L/D/G 决策 + 明确不做 |
+| [`docs/36`](../design/ui.md) | UI 规范：9 个窗口、入口矩阵、28 条 UI 判据 |
+| [`docs/64`](../roadmap.md) | 产品重建规划：冻结边界、crate 图、M0–M7、风险 |
+| [`docs/65`](../archive/65-aerlyn-wire-requirements-from-code.md) | Aerlyn Wire 需求规格（从代码反推） |
+| [`docs/66`](../architecture/protocol-usage.md) | Aerlyn Wire 使用说明（接入顺序） |
+| [`docs/61`](../design/naming.md) | 命名：Aerlyn / Aerlyn Wire / `opsdesk-*` |
+| [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md) | 协议库实现状态（0.6.1） |
+| [`docs/35`](../archive/35-aerlyn-vs-landesk-gap.md) / [`docs/34`](../archive/34-final-handoff.md) | 接手基线与上一轮交接 |
 
 ---
 

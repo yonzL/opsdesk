@@ -93,7 +93,7 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 首次使用三步：
 
 1. **生成密钥**：设置 → 管理密钥，生成一对 `ed25519` 密钥，把公钥指纹抄给被控端（安装参数 `/CONTROL` 或 `/MONITOR`）。
-2. **建通讯录**：主窗口新增分组与主机，填 `IP` 与端口；50 台走 CSV 导入更快（表头见[使用指南](usage.md)）。
+2. **建通讯录**：主窗口新增分组与主机，填 `IP` 与端口；50 台走 CSV 导入更快（表头见[使用指南](../guide/README.md)）。
 3. **首次连接**：双击一台主机，弹出**服务端主机密钥确认**（见[安全](security.md#服务端校验ssh-风格)）。把窗口里的指纹与被控端上算出的指纹对一遍，对得上才选“接受并记住”。
 
 部署规模大时不要依赖现场人工核对：把 50 台的指纹清单随安装一起预置进控制端的 `known_hosts`，首连只做比对不做确认。
@@ -105,11 +105,13 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 | 位置 | 属于 | 内容 |
 |---|---|---|
 | `C:\opsDesk\`（或 `D:\opsDesk\`） | 两端 | 程序文件（`opsdesk-client.exe`、`opsdesk-host.exe`、`ffmpeg.exe`） |
-| `%APPDATA%\opsDesk\` | 控制端 | `book.json`、`keys.json`、`aerlyn.json`、`logs\`、`push-targets\`、私钥文件 |
 | `<exe>\state\` | 被控端 | 身份（`host.key`）与 TLS 证书（`host.crt.pem` / `host.key.pem`） |
 | `<exe>\inbox\` | 被控端 | 分发落点 |
 | `<exe>\logs\` | 两端 | 按天切分的日志 |
 | `<exe>\book.json` | 控制端 | 通讯录 |
+| `<exe>\keys.json` | 控制端 | 密钥表与角色 |
+| `<exe>\aerlyn.json` | 控制端 | 界面偏好 |
+| `<exe>\push-targets\` | 控制端 | 推送目标 |
 | `<exe>\known_hosts.json` | 控制端 | 已确认的主机证书指纹（TOFU） |
 | 安装时指定的 inbox | 被控端 | 收到的文件 |
 
@@ -139,7 +141,7 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 3. 协议版本不匹配的旧端会被拒连（`proto_version 400`、ALPN `aerlyn/4`），所以混着跑不出“半新半旧也能用”的假象；
 4. 回滚就是装回旧版本安装包；数据文件格式向后兼容（缺字段用默认值）。
 
-不做静默自动升级：升级由人触发（或分发工具触发），见[已知限制](limitations.md)。
+不做静默自动升级：升级由人触发（或分发工具触发），见[已知限制](../known-issues.md)。
 
 ## 卸载
 
@@ -233,7 +235,7 @@ H.264 解码走 ffmpeg 子进程（裸 Media Foundation 解码器在实时路径
 
 ## 现状：设计与仓库的差距
 
-上面的形态是产品目标，仓库今天离它还有几步（都记在[已知限制](limitations.md)）：
+上面的形态是产品目标，仓库今天离它还有几步（都记在[已知限制](../known-issues.md)）：
 
 - **安装包尚未发布**，仓库里没有安装包工程；
 - **两端已经拆成两个可执行文件**：控制端 `opsdesk-client.exe`（包名 `opsdesk-client-app`）、被控端 `opsdesk-host.exe`（包名 `opsdesk-host-app`），后者可以 `--bind 0.0.0.0 --port 21118` 在局域网里监听；
@@ -259,7 +261,7 @@ schtasks /create /tn opsDeskAgent /sc onstart /ru SYSTEM /rl HIGHEST ^
 
 被控端拆成独立可执行文件、装成服务、打包发布之后，这一节整段删除，前面各节即为最终形态。
 
-下一篇：[构建](building.md)；缺口清单：[已知限制](limitations.md)。
+下一篇：[构建](build.md)；缺口清单：[已知限制](../known-issues.md)。
 ## 打包（2026-11-24 起可用）
 
 ```powershell

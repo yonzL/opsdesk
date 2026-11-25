@@ -1,9 +1,9 @@
 # aerlyn UI 需求规范（第 61 轮 · 定稿候选）
 
 > 状态：**待你审**。审完即冻结，实现与验收以本文为准。
-> 上游文档与本文的优先级：**本文 > [`25-decisions.md`](25-decisions.md) > [`26-session-ui-baseline.md`](26-session-ui-baseline.md) > 代码现状**。
-> 用户故事来源：[`22-user-stories.md`](22-user-stories.md)（US-01…US-22，本文不重写故事，只把故事落到"哪个窗口、点哪里、看到什么"）。
-> 现状与差距来源：[`35-aerlyn-vs-landesk-gap.md`](35-aerlyn-vs-landesk-gap.md)。
+> 上游文档与本文的优先级：**本文 > [`25-decisions.md`](decisions.md) > [`26-session-ui-baseline.md`](../archive/26-session-ui-baseline.md) > 代码现状**。
+> 用户故事来源：[`22-user-stories.md`](../archive/22-user-stories.md)（US-01…US-22，本文不重写故事，只把故事落到"哪个窗口、点哪里、看到什么"）。
+> 现状与差距来源：[`35-aerlyn-vs-landesk-gap.md`](../archive/35-aerlyn-vs-landesk-gap.md)。
 > 本轮已拍板的 **20 条**决策记在第 0 节（7 条首轮 + 5 条复审 + 8 条本轮修订），逐条可追溯。
 
 ---
@@ -24,7 +24,7 @@
 | D-UI-10 | 画质预设 / 帧率上限**等编码器换成 DXGI+H.264 后再加**，现在不露 | §10 |
 | D-UI-11 | 电源菜单（重启/关机/锁屏）**二期**，跟被控端服务化一起做 | §10 |
 | D-UI-12 | 主窗口底部用官方 **`StatusBar`**（`StatusBar::new().left(..).right(..)`）；**所有长列表容器必须可滚动**，用 `ScrollableElement::overflow_y_scrollbar()` 包裹，禁止用 `overflow_hidden()` 裁掉 | §2.2、§5.1 |
-| D-UI-13 | 按 [`37`](37-ui-spec-feasibility-review.md) 的可实现性复核修订三处：**`Tree` 不外包滚动容器**（用 `Scrollbar::vertical(&UniformListScrollHandle)` 给可见滚动条）、**截图存 JPEG**（`image` 只开了 `jpeg`）、**HUD 帧率/码率客户端统计**（不需要协议上报） | §2.2.1、§5.6、§9 |
+| D-UI-13 | 按 [`37`](../archive/37-ui-spec-feasibility-review.md) 的可实现性复核修订三处：**`Tree` 不外包滚动容器**（用 `Scrollbar::vertical(&UniformListScrollHandle)` 给可见滚动条）、**截图存 JPEG**（`image` 只开了 `jpeg`）、**HUD 帧率/码率客户端统计**（不需要协议上报） | §2.2.1、§5.6、§9 |
 | D-UI-14 | **通讯录的主机行不接受选择**（无单选、无多选、无选中态）：推送被视为**独立程序**，通讯录只提供按钮快捷入口 | §4、§5.1 |
 | D-UI-15 | 工具栏**只留「推送」**；「审计」**不做入口**（对齐 25 号 L2：审计只落文件）；「密钥」入口**移入设置窗** | §5.1、§5.7、§5.9 |
 | D-UI-16 | 主机右键 **7 项**（去掉「推送…」「选择密钥…」）；**选择密钥并入编辑窗**——密钥字段是下拉选择，不再是手输名称 | §5.1、§5.2 |
@@ -78,7 +78,7 @@
 - 树与表格的行高**钉死 30px**（`uniform_list` 只量第一行）；`ElementId` 用业务 id（`host-<addr>` / `group-<name>`），不用下标。
 - 定宽列必须 `flex_shrink_0()`；可伸缩列必须 `min_w_0()` + `truncate()`。
 
-### 2.2.1 滚动（D-UI-12，已按 [`37`](37-ui-spec-feasibility-review.md) §3.1 修正）
+### 2.2.1 滚动（D-UI-12，已按 [`37`](../archive/37-ui-spec-feasibility-review.md) §3.1 修正）
 
 - **`Tree` 自带滚动，不许再包一层滚动容器**：官方 `Tree` 内部就是 `uniform_list` +
   `.track_scroll(UniformListScrollHandle)`（`gpui-base/src/tree.rs:451,488`），滚轮由它处理。
@@ -438,7 +438,7 @@ HUD   目标 … | 密钥 … | 意图 控制 | 分辨率 2560x1600 | 帧率 19.
 > 规范裁决（D-UI-8，已确认）：**截图 = 控制端截图**，存操作者本机 `logs/shots/`，
 > 不走协议的"被控端抓图存自己 inbox"（那条 `Screenshot` 消息保留给 CLI 排障）。
 > 格式为 **JPEG**（会话帧本来就是 q85 JPEG，截图=复制当前帧文件，零重编码；`image` 只开了 `jpeg` feature，
-> 见 [`37`](37-ui-spec-feasibility-review.md) §3.2）。
+> 见 [`37`](../archive/37-ui-spec-feasibility-review.md) §3.2）。
 > 因为它是"看"而不是"改"，**监视角色同样允许**——监视会话没有工具条（D-UI-5），
 > 所以监视态的截图入口是**窗口快捷键 `Ctrl+Shift+S`**，剪贴板取自 `Ctrl+Shift+V`。
 > 监视态补齐这两条后，`S2` 的"不显示工具条"与 US-13 的可用性不冲突（见 §7）。
@@ -586,9 +586,9 @@ HUD   目标 … | 密钥 … | 意图 控制 | 分辨率 2560x1600 | 帧率 19.
 
 ## 9. 本规范依赖的协议/服务端变更
 
-> **协议部分已经升格为独立规格：[`39-protocol-spec-v2.md`](39-protocol-spec-v2.md)（唯一权威）。**
+> **协议部分已经升格为独立规格：[`39-protocol-spec-v2.md`](../archive/39-protocol-spec-v2.md)（唯一权威）。**
 > 本节只列"UI 需要协议提供什么"；具体字段、通道、能力位、错误码、演进规则以 39 号为准。
-> 逐条与 LDesk 的对照与取舍依据见 [`38-protocol-vs-landesk.md`](38-protocol-vs-landesk.md)。
+> 逐条与 LDesk 的对照与取舍依据见 [`38-protocol-vs-landesk.md`](../archive/38-protocol-vs-landesk.md)。
 > **结论：保持 JSON + TCP，只补变体，不迁 protobuf/QUIC。**
 > ⚠ **前置项 P-0（必须先做，否则下面每一条都会让老版本直接断连）**：`read_frame` 现在把
 > "未知变体"当 IO 错误（`wire.rs:190-191`），接收方 `break` 关连接（`agent.rs:156-158`）。

@@ -106,4 +106,4 @@ SSH 风格确认解决的是“之后有没有变”，**不是“第一次是�
 - 角色绑定的产品形态是被控端安装向导写入配置；仓库现状仍只有命令行 `--control` / `--monitor`，服务化后的配置文件与 `opsdesk-host.exe` 都还没有（服务封装未实现）。
 - `known_hosts` 只按 `target`（`ip:port`）索引，换 IP 等于新主机。
 - 审计不含被控端侧记录；被控端是否记“有人连入”取决于实现，本期没有对等的服务端审计。
-- 传输层安全参数（证书生成、指纹计算一致性）以协议库的 `docs/protocol.md` 为准，本仓库的 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md) 与 [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md) 是历史口径；本篇只讲产品侧怎么用。
+- 传输层安全参数（证书生成、指纹计算一致性）以协议库的 `docs/protocol.md` 为准，本仓库的 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md) 与 [`docs/65`](../archive/65-aerlyn-wire-requirements-from-code.md) 是历史口径；本篇只讲产品侧怎么用。

@@ -1,8 +1,15 @@
 # 工作原理
 
-[← 返回产品文档](README.md)
+[← 文档索引](../README.md)
 
 opsDesk 只有两个角色在说话：你面前的**控制端**和工控机上的**被控端**。中间没有服务器，没有账号系统，也没有中继。本文按“从双击到看见画面”的顺序讲清楚发生了什么。
+
+## 本部分
+
+- [总览](README.md)：本页
+- [host 执行器契约](host-backend-contract.md)：消息责任划分、17 个 backend 方法、路径安全、验收判据
+- [分层与消费边界](protocol-layering.md)：谁能依赖谁
+- [协议调用方式](protocol-usage.md)：连接、通道、消息收发
 
 ## 拓扑
 
@@ -49,7 +56,7 @@ graph LR
 | L3 参考宿主 | `opsdesk-service` / `opsdesk-client-core` | 被控端 `HostSession`（握手、`VideoConfig`、抓屏调度、注入、文件落盘）、客户端 `ClientSession` + 心跳/watchdog | 画界面 |
 | L4 界面 | `opsdesk-ui` | 窗口、通讯录、推送、两栏传输、会话窗、审计展示 | 协议细节 |
 
-分层的实际意义：`aerlyn-wire` 是纯逻辑、可单测、不依赖操作系统，将来换传输（比如从 QUIC 换到别的）只动 L2；抓屏与编码在 `opsdesk-media` / `opsdesk-codec`，与协议解耦。这也是 [`docs/63`](../docs/63-aerlyn-wire-layering.md) 定下的契约：`aerlyn-wire` ≠ 完整协议。
+分层的实际意义：`aerlyn-wire` 是纯逻辑、可单测、不依赖操作系统，将来换传输（比如从 QUIC 换到别的）只动 L2；抓屏与编码在 `opsdesk-media` / `opsdesk-codec`，与协议解耦。这也是 [`docs/63`](protocol-layering.md) 定下的契约：`aerlyn-wire` ≠ 完整协议。
 
 ## 视频怎么走
 
@@ -110,4 +117,4 @@ graph LR
 
 ## 为什么要有这份文档
 
-因为“能用”与“知道为什么这样设计”是两件事。后面四篇（[使用](usage.md)、[部署](deploy.md)、[安全](security.md)、[限制](limitations.md)）都建立在这一篇的分层与流程上。
+因为“能用”与“知道为什么这样设计”是两件事。后面四篇（[使用](../guide/README.md)、[部署](../development/deploy.md)、[安全](../development/security.md)、[限制](../known-issues.md)）都建立在这一篇的分层与流程上。

@@ -2,7 +2,7 @@
 
 [← 返回产品文档](README.md)
 
-在 Windows 上从源码构建两个可执行文件：控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe`（后者尚未拆出，见下）。发布时它们被同一个安装包封装。仓库是 cargo workspace，没有构建脚本，也还没有安装包工程（见[已知限制](limitations.md)）。
+在 Windows 上从源码构建两个可执行文件：控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe`（后者尚未拆出，见下）。发布时它们被同一个安装包封装。仓库是 cargo workspace，没有构建脚本，也还没有安装包工程（见[已知限制](../known-issues.md)）。
 
 ## 依赖
 
@@ -72,7 +72,7 @@ cargo test -p opsdesk-net
 cargo test --workspace
 ```
 
-`cargo test --workspace` 在 2026-11-21 的实测是 **307 passed / 1 failed / 3 ignored**；那 1 个失败与 3 个 ignored 的来龙去脉见[开发与测试](development.md)与 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。提交前至少跑 UI 层与 `opsdesk-net` 的测试，因为这两块是本项目最容易悄悄改坏的地方（协议库 `aerlyn-wire` 不在本仓库，它的测试在它自己的仓库里跑）。
+`cargo test --workspace` 在 2026-11-21 的实测是 **307 passed / 1 failed / 3 ignored**；那 1 个失败与 3 个 ignored 的来龙去脉见[开发与测试](README.md)与 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。提交前至少跑 UI 层与 `opsdesk-net` 的测试，因为这两块是本项目最容易悄悄改坏的地方（协议库 `aerlyn-wire` 不在本仓库，它的测试在它自己的仓库里跑）。
 
 ## 常见报错
 
@@ -88,4 +88,4 @@ cargo test --workspace
 
 **不做。** 被控端要抓屏、注入 `SendInput`、用 Media Foundation，这些都没有 Linux 实现；控制端界面用 gpui，也没有 Linux 后端在本仓库里验证过。要加 Linux 支持，先改架构，不是在构建参数里加个 target。
 
-下一篇：[开发与测试](development.md)。
+下一篇：[开发与测试](README.md)。

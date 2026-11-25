@@ -9,7 +9,7 @@ audience: transport implementer / host/client implementer / second implementatio
 
 本文只讲**怎么用 `aerlyn-wire`**。它回答“实现一个 transport、完成握手、发控制消息、发视频/文件/剪贴板/音频”需要哪些类型、按什么顺序调用、哪些错误必须自己处理。
 
-需求与证据见 [`docs/65-aerlyn-wire-requirements-from-code.md`](65-aerlyn-wire-requirements-from-code.md)；分层见 [`docs/63-aerlyn-wire-layering.md`](63-aerlyn-wire-layering.md)。
+需求与证据见 [`docs/65-aerlyn-wire-requirements-from-code.md`](../archive/65-aerlyn-wire-requirements-from-code.md)；分层见 [`docs/63-aerlyn-wire-layering.md`](protocol-layering.md)。
 
 > `aerlyn-wire` 是 L0/L1 协议引擎：不持有 socket、不启动线程、不依赖编码器/OS、不实现 QUIC/TCP/TLS。
 > 真实传输、异步泵、`PlaneIo` 和 `Transport` 在 `opsdesk-net`；HostSession/ClientSession 在 `opsdesk-service`/`opsdesk-client-core`。

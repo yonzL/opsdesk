@@ -2,7 +2,7 @@
 
 > **覆盖**：键盘编码（vk/scancode/unicode/AltGr/死键/IME）、鼠标坐标与相对移动、注入结果语义、事件批量与时序、剪贴板格式与回环、文件块与续传、目录分页、心跳与文件块共用通道。
 > **规模**：已确认 **25 条** + 需真机 **5 条**；覆盖 18 个文件。
-> **只读边界**：未编译、未修改任何上游或 aerlyn 文件。路径缩写与版本见 [transport-and-session.md](transport-and-session.md#证据基线与路径缩写)。
+> **只读边界**：未编译、未修改任何上游或 aerlyn 文件。路径缩写与版本见 [transport-and-session.md](lessons-transport-session.md#证据基线与路径缩写)。
 
 ---
 

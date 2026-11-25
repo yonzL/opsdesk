@@ -59,7 +59,7 @@ cargo test -p aerlyn-wire -p opsdesk-service -p opsdesk-client-core -p opsdesk-c
 
 命名不是产品拆分，而是分层身份：`aerlyn-wire` = L0/L1 线格式与协议引擎；`opsdesk-net` = L2 传输绑定；`opsdesk-service`/`opsdesk-client-core` = L3 参考宿主/客户端；其余 `opsdesk-*` = L4 产品。
 
-完整规则、依赖方向与 `MessageIo`/`Transport` 分层边界（已迁移）见 [`docs/63-aerlyn-wire-layering.md`](63-aerlyn-wire-layering.md)。提交前运行：
+完整规则、依赖方向与 `MessageIo`/`Transport` 分层边界（已迁移）见 [`docs/63-aerlyn-wire-layering.md`](../architecture/protocol-layering.md)。提交前运行：
 
 ```bash
 bash tools/check_layering.sh

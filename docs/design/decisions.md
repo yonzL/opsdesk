@@ -1,8 +1,8 @@
 # LDesk 需求决策清单（访谈定稿）
 
 > 来源：2026-11-14 三轮访谈。此文档是**已确认的决策**，实现与验收以它为准；
-> 背景与推理见 [`23-requirement-analysis.md`](23-requirement-analysis.md)，
-> 密钥模型见 [`24-key-permission-model.md`](24-key-permission-model.md)。
+> 背景与推理见 [`23-requirement-analysis.md`](../archive/23-requirement-analysis.md)，
+> 密钥模型见 [`24-key-permission-model.md`](permission-model.md)。
 > 标注说明：**〔确认〕** = 你明确答复；**〔待调研〕** = 已派调研，结果回来再定；**〔默认〕** = 我按建议执行。
 
 ## 1. 主界面（通讯录）

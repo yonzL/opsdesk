@@ -1,12 +1,12 @@
-# 64 · client 与 host 产品实现规划（推倒重建版）
+# 路线图
 
-> 状态：规划稿（未开工）
-> 日期：2026-11-20
-> 前提：**Aerlyn Wire 冻结后不动，其余可推倒重来**
-> 对齐：`docs/63-aerlyn-wire-layering.md` 的 L0–L4 分层
-> 取代：`docs/63-client-host-product-plan.md`（旧版以"不重写 UI"为前提，已作废）
+> 状态：M0、M1、M2、M4 已交付；M3 已补齐输入链路与真机取证；M5 差双屏切换与剪贴板上行；M6 差服务端权威审计；M7 差客户端免配连接。
+> 逐步判据见 §6，进度快照见 §6.1。
 
----
+opsDesk 从"能连上"走到"可批量部署"的分段计划。每一段的判据都是能在真机上跑出来的具体现象，不是"功能完成"这类说法。
+
+分层边界与依赖规则见[分层与消费边界](architecture/protocol-layering.md)；host 侧的方法契约见[host 执行器契约](architecture/host-backend-contract.md)。本页 §1–§5 记的是里程碑判据背后的设计取舍，实现细节以那两篇为准。
+
 
 ## 0. 一页纸结论
 
@@ -25,7 +25,7 @@
 
 ## 1. 冻结边界：L0/L1 到底冻什么
 
-按 `docs/63-aerlyn-wire-layering.md`：
+按[分层与消费边界](architecture/protocol-layering.md)：
 
 | 层 | 内容 | 冻结后 |
 |---|---|---|

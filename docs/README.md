@@ -1,107 +1,45 @@
-# opsDesk 文档索引
+# opsDesk 文档
 
-本仓库是 **opsDesk 产品**（控制端 + 被控端参考实现）。协议基座 **Aerlyn Wire** 是**外部依赖**，不在本仓库：
+从[使用指南](guide/README.md)了解界面操作，从[开发指南](development/README.md)配置构建与部署。[架构](architecture/README.md)介绍各模块的职责与契约，[设计](design/README.md)说明界面与实现上的取舍。
 
-```toml
-aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.1.0" }
-```
+本仓库是 opsDesk 产品本身：控制端、被控端、以及两者之间的会话实现。协议基座 Aerlyn Wire 是外部依赖，线格式、消息字段、状态机、常量与错误码在协议库自己的文档里。
 
-两件事因此分开：
+判断一处改动属于哪边，看它是否需要改线格式：需要改线格式的属于协议库，其余属于本仓库。
 
-- **线格式、消息字段、状态机、常量、错误码、超时** → 协议库的 `docs/protocol.md`，本仓库只消费。
-- **产品行为、UI、部署、Windows 边界、host 执行器** → 本仓库的 `newdocs/` 与 `docs/`。
+## 使用指南
 
-> 一句话判断归属：**改它需要改线格式吗？** 需要 → 那是协议库的事；不需要 → 是本仓库的事。
+- [界面与操作](guide/README.md)：首次连接、主窗、会话窗、推送、两栏传输、设置
+- [产品边界](guide/product.md)：面向什么场景、不做什么、部署形态
 
----
+## 开发指南
 
-## 1. 先读这里（产品权威文档）
+- [环境与命令](development/README.md)：工具链、常用命令、测试范围
+- [构建](development/build.md)：依赖锁定、profile、静态 CRT、`--features ui`
+- [部署](development/deploy.md)：便携目录、安装与卸载脚本、防火墙、重启后的行为
+- [性能测量](development/performance.md)：分段预算、本机回环基线、优化记录
+- [Windows 平台](development/windows.md)：DPI、Session 0/1、UIPI、抓屏与注入的边界
+- [安全](development/security.md)：密钥、信任建立、权限裁决、审计
+- [GPUI 界面](development/gpui.md)：gpui-kit 的用法与踩过的坑
+- 历史基线：[E2E 1080p60](development/perf-e2e-1080p60.md)、[五编码对照](development/perf-five-codec.md)
 
-日常开发只看 `newdocs/`，它是产品的真值：
+## 架构
 
-| 文档 | 内容 |
-|---|---|
-| [`newdocs/README.md`](../newdocs/README.md) | 产品是什么、当前能跑到哪一步、现场数字 |
-| [`newdocs/architecture.md`](../newdocs/architecture.md) | 六步连接、平面划分、五层 crate 分工、分发流程 |
-| [`newdocs/usage.md`](../newdocs/usage.md) | 界面操作、入口矩阵、窗口尺寸、数据文件 |
-| [`newdocs/deploy.md`](../newdocs/deploy.md) | 安装包、静默参数、服务化、50 台铺开 |
-| [`newdocs/building.md`](../newdocs/building.md) | 构建、依赖锁定、profile |
-| [`newdocs/development.md`](../newdocs/development.md) | crate 职责、测试命令、隐藏 CLI、三条 UI 铁律 |
-| [`newdocs/security.md`](../newdocs/security.md) | 威胁模型、ed25519、known_hosts、审计边界 |
-| [`newdocs/windows.md`](../newdocs/windows.md) | 抓屏、注入、SAS、DPI、服务化要补的四件 |
-| [`newdocs/limitations.md`](../newdocs/limitations.md) | 七条实现缺口 + 不做清单 + 性能口径 |
+- [总览](architecture/README.md)：分层、连接六步、平面划分、crate 职责
+- [host 执行器契约](architecture/host-backend-contract.md)：消息责任划分、17 个 backend 方法、路径安全、验收判据
+- [分层与消费边界](architecture/protocol-layering.md)：谁能依赖谁、传输运行时只在 L2
+- [协议调用方式](architecture/protocol-usage.md)：连接、通道、消息收发
 
-## 2. 产品设计与契约（本仓库维护）
+## 设计
 
-| 文档 | 内容 |
-|---|---|
-| [`63-aerlyn-wire-layering.md`](63-aerlyn-wire-layering.md) | 五层分层与**消费边界**：谁能依赖谁、传输运行时只在 L2 |
-| [`64-client-host-product-plan.md`](64-client-host-product-plan.md) | 产品实施规划：可推倒边界、`HostBackend`/`LinkEvent` 形状、M0–M7 |
-| [`68-host-backend-contract.md`](68-host-backend-contract.md) | host 执行器契约：53 条消息责任划分、17 个 backend 方法、路径安全、8 条验收判据 |
-| [`67-product-description.md`](67-product-description.md) | 产品说明（面向使用方） |
-| [`36-ui-requirements-spec.md`](36-ui-requirements-spec.md) | UI 需求规范：20 条冻结决策 D-UI-1…20、37 条判据 UI-01…37 |
-| [`37-ui-spec-feasibility-review.md`](37-ui-spec-feasibility-review.md) | 上面那份规范逐条按 gpui-kit 源码分级（A/B/C/D） |
-| [`35-aerlyn-vs-landesk-gap.md`](35-aerlyn-vs-landesk-gap.md) | 与旧项目 LDesk 的功能/UI/交付差距基线 |
+- [设计原则](design/README.md)
+- [界面规范](design/ui.md)：窗口结构、冻结决策、判据
+- [决策清单](design/decisions.md)：每条的结论与被推翻的写法
+- [命名](design/naming.md)
+- [密钥与权限模型](design/permission-model.md)
+- 经验沉淀：[通用性与演化](design/lessons-generality.md)、[输入剪贴板与文件](design/lessons-input-clipboard-file.md)、[媒体与 QoS](design/lessons-media-qos.md)、[传输与会话](design/lessons-transport-session.md)
 
-## 3. 参考实现的实测记录（本仓库维护）
+## 其他
 
-| 文档 | 内容 |
-|---|---|
-| [`48-m2-transport-verification.md`](48-m2-transport-verification.md) | 传输层 loopback + VPS 真机验证 |
-| [`49-m3-codec-baseline.md`](49-m3-codec-baseline.md) | H.264/AV1 编码基线（338 / 206.5 fps） |
-| [`50-e2e-1080p60.md`](50-e2e-1080p60.md) | 端到端 1080p60（clip 级 205.8 fps） |
-| [`54-five-codec-baseline.md`](54-five-codec-baseline.md) | 五编码 fps 对照 |
-
----
-
-## 4. 协议设计档案（**归属 Aerlyn Wire，只读**）
-
-`docs/38`–`docs/62` 是协议库的**设计与决策档案**：版本演进（v2→v3→v4）、与上游的逐项对照、P0 优化、冻结审计、T1–T22 判据。
-
-**它们不是线格式权威。** 线格式一律以协议库的 `docs/protocol.md` 为准；这些文件只记录"当时为什么这么定、验到了什么程度"。协议库仓库里已各自存有对应副本（45/51/52/53/65）。
-
-| 区间 | 内容 |
-|---|---|
-| `38`–`39` | 与旧项目协议对照、v2 规格 |
-| `40`–`47` | v3 评审、v4 规格与实施计划、workstream |
-| `51`–`53` | 实现状态、规格漂移审计、T1–T22 判据矩阵 |
-| `55`–`60` | 上游直连对照、P0 优化与冻结审计、候选冻结、降级回滚 |
-| `61`–`62` | 命名口径、doc55 实现审计 |
-| `65`–`66` | 从代码反推的需求清单、接入指引 |
-
-改这些文件之前先问：这次改动会进协议库吗？会 → 改协议库；不会 → 只在这里加时间戳旁注，不要覆盖历史结论。
-
-## 5. 重构期历史（只作背景）
-
-`docs/20`–`docs/34` 是 M0–M3 期间的架构、计划、需求、进度与两次交接：
-
-| 文档 | 内容 |
-|---|---|
-| [`20-current-architecture.md`](20-current-architecture.md) | 重构前架构盘点 |
-| [`21-refactor-plan.md`](21-refactor-plan.md) / [`27-refactor-execution.md`](27-refactor-execution.md) | 重构计划与执行记录 |
-| [`22-user-stories.md`](22-user-stories.md) / [`23-requirement-analysis.md`](23-requirement-analysis.md) / [`25-decisions.md`](25-decisions.md) | 用户故事、需求分析、决策定稿 |
-| [`24-key-permission-model.md`](24-key-permission-model.md) | 密钥与权限模型 |
-| [`26-session-ui-baseline.md`](26-session-ui-baseline.md) | 会话 UI 候选清单 |
-| [`28-lab-environment.md`](28-lab-environment.md) | 实验环境 |
-| [`29-status.md`](29-status.md) / [`30-final-status.md`](30-final-status.md) | 状态快照 |
-| [`31-handoff.md`](31-handoff.md) / [`34-final-handoff.md`](34-final-handoff.md) | 两次交接 |
-| [`32-remote-input-vs-landesk.md`](32-remote-input-vs-landesk.md) / [`33-landesk-reuse-plan.md`](33-landesk-reuse-plan.md) | 与旧项目的输入对比与复用计划 |
-
-## 6. 参考与考古
-
-| 位置 | 内容 |
-|---|---|
-| [`research/`](research/) | 旧项目的输入、协议、UI、视频四处源码考古 |
-| [`lessons/`](lessons/) | 四篇「上游踩过的坑」：传输与会话、输入/剪贴板/文件、媒体与 QoS、通用演进 |
-| [`gpui/findings.md`](gpui/findings.md) | gpui-kit 0.10.0 踩坑实测（布局、主题、组件、浮层坐标、`Tree::context_menu`、TitleBar 限制） |
-| [`img/`](img/) | 界面截图与缺陷复现证据 |
-
----
-
-## 7. 维护规则
-
-1. **产品行为变了** → 改 `newdocs/` 对应那篇，并在 `newdocs/limitations.md` 增删相应缺口。
-2. **线格式变了** → 去协议库改，升 tag，本仓库只改 `Cargo.toml` 的 tag 并跑 `tools/check_layering.sh`。
-3. **新决策** → 进 `docs/64`（产品）或协议库的决策登记（协议），不要散落在进度日志里。
-4. **过时结论** → 加时间戳旁注后保留；直接覆盖会让后来的读者失去推翻的依据。
-5. 文档与代码冲突时，**以代码和协议规格为准**，然后回来修文档。
+- [路线图](roadmap.md)：M0–M7 判据、进度快照、剩余缺口
+- [已知问题](known-issues.md)
+- [归档](archive/README.md)：按轮次编号的过程记录，不再维护

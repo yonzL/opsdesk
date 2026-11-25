@@ -13,7 +13,7 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 
 现在被控端暂由 `--agent-serve` 以启动它的用户身份运行（产品形态是 `opsdesk-host.exe` 装成 `LocalSystem` 服务，尚未实现）。结果是：**工控机锁屏或停在 UAC 确认框时，控制端看到的是黑屏或旧画面，键鼠也点不进去**。这不是界面 bug，是 Windows 会话隔离的必然结果。`opsdesk-ui/src/infra/input.rs` 里对 `Ctrl+Alt+Del` 的注释写得很直接：普通桌面进程无法注入 SAS，真实实现要 `SendSAS`，并需要服务在 `winsta0\Winlogon` 上下文以 `LocalSystem` 调用；现在用 `SendInput` 近似，在交互式桌面下多数场景可用。
 
-要真正“无人值守”，必须先做服务化：服务在 `Session 0` 拉起，再用 `CreateProcessAsUser` 在活动会话里跑抓屏/注入代理。这条在[已知限制](limitations.md)里列为缺口 4。
+要真正“无人值守”，必须先做服务化：服务在 `Session 0` 拉起，再用 `CreateProcessAsUser` 在活动会话里跑抓屏/注入代理。这条在[已知限制](../known-issues.md)里列为缺口 4。
 
 ## 画面从哪来
 
@@ -28,7 +28,7 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 
 ### 多显示器
 
-抓屏的选屏逻辑是纯计算、可单测的：`region_for(rects, selector)`，`0` = 所有屏取包围盒，`n>=1` = 第 n 个显示器（1 起）；负坐标（副屏在主屏左边/上边）也按包围盒算对。当前实现的主路径仍只抓主屏（`GetDC(NULL)`），“所有屏/指定屏”的切换在 UI 里有选择器，落地程度见[已知限制](limitations.md)。
+抓屏的选屏逻辑是纯计算、可单测的：`region_for(rects, selector)`，`0` = 所有屏取包围盒，`n>=1` = 第 n 个显示器（1 起）；负坐标（副屏在主屏左边/上边）也按包围盒算对。当前实现的主路径仍只抓主屏（`GetDC(NULL)`），“所有屏/指定屏”的切换在 UI 里有选择器，落地程度见[已知限制](../known-issues.md)。
 
 ### 高 DPI
 
@@ -66,4 +66,4 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 | `Ctrl+Alt+Del` 无效 | 普通进程不能注入 SAS | 当前只是近似；服务化后走 `SendSAS` |
 | 被控端在没登录时不存在 | 进程随用户会话启动 | 服务化或任务计划 `/ru SYSTEM` |
 
-下一篇：[已知限制](limitations.md)。
+下一篇：[已知限制](../known-issues.md)。

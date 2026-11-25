@@ -54,16 +54,18 @@ cargo build -p opsdesk-client --features ui --release   # 加 RUSTFLAGS='-C targ
 
 ## 文档
 
-产品文档以 `newdocs/` 为准，索引在 [`docs/README.md`](docs/README.md)。
+索引在 [`docs/README.md`](docs/README.md)：使用指南、开发指南、架构、设计四组，外加路线图与已知问题。协议基座 Aerlyn Wire 的线格式在协议库自己的文档里。
 
 | 想干什么 | 读什么 |
 |---|---|
-| 了解产品现在能跑到哪一步 | [`newdocs/limitations.md`](newdocs/limitations.md) |
-| 改界面 | [`docs/36-ui-requirements-spec.md`](docs/36-ui-requirements-spec.md) + [`docs/gpui/findings.md`](docs/gpui/findings.md) |
-| 改被控端能力 | [`docs/68-host-backend-contract.md`](docs/68-host-backend-contract.md) |
-| 排产品实施顺序 | [`docs/64-client-host-product-plan.md`](docs/64-client-host-product-plan.md) |
-| 搞清谁能依赖谁 | [`docs/63-aerlyn-wire-layering.md`](docs/63-aerlyn-wire-layering.md) |
-| 查协议历史的来龙去脉 | `docs/38`–`docs/62`（设计档案，**不是线格式权威**） |
+| 装上并跑起来 | [部署](docs/development/deploy.md) |
+| 了解怎么用 | [使用指南](docs/guide/README.md) |
+| 知道还差什么 | [已知问题](docs/known-issues.md) |
+| 改界面 | [界面规范](docs/design/ui.md) + [GPUI](docs/development/gpui.md) |
+| 改被控端能力 | [host 执行器契约](docs/architecture/host-backend-contract.md) |
+| 排实施顺序 | [路线图](docs/roadmap.md) |
+| 搞清谁能依赖谁 | [分层与消费边界](docs/architecture/protocol-layering.md) |
+| 查某次判断的来龙去脉 | [`docs/archive/`](docs/archive/README.md)（过程记录，不是现状权威） |
 
 ## 技术栈
 
@@ -78,10 +80,10 @@ cargo build -p opsdesk-client --features ui --release   # 加 RUSTFLAGS='-C targ
 
 ## 当前状态
 
-主窗、通讯录、分组、搜索、CSV 导入、密钥、设置、审计列表、`--push` 复制分发可用，**173 个 UI 单测全绿**。仍然差三步才能"打开软件、双击一台机器、看到画面"：
+控制端与被控端是两个独立程序。被控端可以装成 Windows 服务：服务在 Session 0 常驻，把会话代理拉进已登录的桌面会话，抓屏、注入、剪贴板、文件都在那里完成。
 
-- 会话窗 / 推送窗 / 两栏传输窗只能靠 `AERLYN_*_DEMO` 环境变量打开；
-- 主机右键菜单已实现，但没有挂到主机行上；
-- 被控端 `--agent-serve` 只监听 `127.0.0.1`，局域网连不上；两端也还没拆成两个 exe。
+已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、`install.bat` / `uninstall.bat` 一键装卸。
 
-三条的修法与顺序见 [`docs/64-client-host-product-plan.md`](docs/64-client-host-product-plan.md) 的 M0–M3。
+回归全绿（`cargo test --workspace` 与 `tools/check_layering.sh`）。本机回环交互实测 12.2 fps，瓶颈在编码段 28.4 ms，优化顺序见[性能](docs/development/performance.md)。
+
+还开着的能力见[已知问题](docs/known-issues.md)。

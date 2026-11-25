@@ -1,8 +1,19 @@
 # 开发与测试
 
-[← 返回产品文档](README.md)
+[← 文档索引](../README.md)
 
 这篇写给改代码的人：仓库怎么分、测试怎么跑、调试入口藏在哪、哪些坑不能再踩。
+
+## 本部分
+
+- [环境与命令](README.md)：本页
+- [构建](build.md)：依赖锁定、profile、静态 CRT、`--features ui`
+- [部署](deploy.md)：便携目录、安装与卸载脚本、防火墙、重启后的行为
+- [性能](performance.md)：分段预算、优化记录、测量方法
+- [Windows 平台](windows.md)：DPI、Session 0/1、UIPI、抓屏与注入的边界
+- [安全](security.md)：密钥、信任建立、权限裁决、审计
+- [GPUI 界面](gpui.md)：gpui-kit 的用法与踩过的坑
+- 历史基线：[E2E 1080p60](perf-e2e-1080p60.md)、[五编码对照](perf-five-codec.md)
 
 ## 代码怎么分
 
@@ -21,7 +32,7 @@
 | `apps/opsdesk-realtime` | 实时链路验证 | H.264 端到端 + 可选音频 |
 | `apps/opsdesk-bench` | 基准 | 编码/传输压测 |
 
-改动的归口：协议细节只改 `aerlyn-wire`（若必须动 L2，同时改 `opsdesk-net`）；抓屏与注入只在 `opsdesk-service` / `opsdesk-media`；界面只在 `opsdesk-ui`。这条来自 [`docs/63`](../docs/63-aerlyn-wire-layering.md) 的分层契约——`aerlyn-wire` 不是完整协议，也不是产品。
+改动的归口：协议细节只改 `aerlyn-wire`（若必须动 L2，同时改 `opsdesk-net`）；抓屏与注入只在 `opsdesk-service` / `opsdesk-media`；界面只在 `opsdesk-ui`。这条来自 [`docs/63`](../architecture/protocol-layering.md) 的分层契约——`aerlyn-wire` 不是完整协议，也不是产品。
 
 ## 测试
 
@@ -31,7 +42,7 @@ cargo test -p opsdesk-net           # 传输
 cargo test --workspace
 ```
 
-2026-11-21 的 workspace 实测：**307 passed / 1 failed / 3 ignored**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../docs/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
+2026-11-21 的 workspace 实测：**307 passed / 1 failed / 3 ignored**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
 
 UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥裁决、抓屏参数、`SendInput` 调用序列、续传、分发调度、传输队列、审计轮转。它不能证明“窗口画得对”，只能证明“算得对”。
 
@@ -69,8 +80,8 @@ UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥�
 
 ## 约定
 
-- **协议改动先改规格**：任何协议改动都要去协议库（`git@github.com:yonzL/Aerlyn.git`）改它的 `docs/protocol.md` 再改代码，本仓库只消费 tag。线格式权威是协议库的 `docs/protocol.md`；[`docs/45`](../docs/45-protocol-spec-v4.md) 与 [`docs/65`](../docs/65-aerlyn-wire-requirements-from-code.md) 是设计档案，分层与消费契约是本仓库的 [`docs/63`](../docs/63-aerlyn-wire-layering.md)。
-- **每个 PR 的检查表**在 [`docs/27`](../docs/27-refactor-execution.md) §6。
+- **协议改动先改规格**：任何协议改动都要去协议库（`git@github.com:yonzL/Aerlyn.git`）改它的 `docs/protocol.md` 再改代码，本仓库只消费 tag。线格式权威是协议库的 `docs/protocol.md`；[`docs/45`](../archive/45-protocol-spec-v4.md) 与 [`docs/65`](../archive/65-aerlyn-wire-requirements-from-code.md) 是设计档案，分层与消费契约是本仓库的 [`docs/63`](../architecture/protocol-layering.md)。
+- **每个 PR 的检查表**在 [`docs/27`](../archive/27-refactor-execution.md) §6。
 - **依赖只加必要的**：GUI 只有 `gpui-kit` 一栈，版本硬钉；`serde`/`anyhow`/`log` 是基础件。
 - **`scripts/` 只有截图与标定脚本**：`_shot.ps1`、`_shot-all.ps1`、`_shot-screen.ps1`、`_shot-title.ps1`、`_calib-input.ps1`。没有构建脚本，构建就是 cargo 命令。
 - **没有服务封装代码**：仓库里没有 `CreateService` / `windows-service` 相关实现，`opsdesk-host.exe` 与服务安装也还没有；服务化是待做项，不要假设它存在。
