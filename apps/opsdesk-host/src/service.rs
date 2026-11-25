@@ -298,14 +298,33 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
 ///
 /// 1. 用 `spawn_session_agent` 把 host 拉进活动控制台会话（Session 1），让代理持有 QUIC 连接；
 /// 2. 盯着代理，退出了就重启；收到 `sc stop` 就把代理带走。
-pub fn run_agent_supervisor(exe: &std::path::Path, args: &[String]) -> anyhow::Result<()> {
+pub fn run_agent_supervisor(
+    exe: &std::path::Path,
+    args: &[String],
+    inbox: &std::path::Path,
+) -> anyhow::Result<()> {
     let exe = exe.to_path_buf();
     let args: Vec<String> = args.to_vec();
+    let inbox = inbox.to_path_buf();
     run(Box::new(move || {
         let mut current: Option<u32> = None;
+        let mut next_upgrade_scan = std::time::Instant::now()
+            + std::time::Duration::from_secs(2);
         loop {
             if stop_requested() {
                 break;
+            }
+            // 升级包探测放在服务里，而不是只放在代理里：代理要有人登录桌面才起得
+            // 来，而换版本不能等有人登录。服务发现脚本、拉起它、自己退出，脚本
+            // 停服务、换 exe、再起服务。
+            if std::time::Instant::now() >= next_upgrade_scan {
+                next_upgrade_scan = std::time::Instant::now()
+                    + std::time::Duration::from_secs(2);
+                if let Some(script) = opsdesk_service::runtime::find_upgrade(&inbox) {
+                    log::warn!("收件目录里有升级包，拉起 {} 并退出", script.display());
+                    crate::launch_upgrade(&script);
+                    std::process::exit(0);
+                }
             }
             // 代理挂了（或第一次进来）就拉一个。
             let alive = current.map(|pid| is_alive(pid)).unwrap_or(false);

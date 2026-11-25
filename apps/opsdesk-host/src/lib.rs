@@ -178,13 +178,16 @@ pub fn server_config(cert_der: &[u8]) -> ServerConfig {
 }
 
 /// 一条连接的一生：开八条平面流 → 握手 → 按公钥定角色 → 常驻分派。
+///
+/// 返回 `Some(路径)` 表示这次会话是被升级包打断的：调用方该去拉起那个脚本，
+/// 然后让本进程退出——脚本会替换掉正在跑的 exe。
 pub fn serve_conn(
     conn: quinn::Connection,
     handle: tokio::runtime::Handle,
     cfg: &ServerConfig,
     roles: &Roles,
     inbox: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<PathBuf>> {
     let backend = Win32Host::new(inbox);
     serve_conn_with(conn, handle, cfg, roles, backend, inbox)
 }
@@ -197,7 +200,7 @@ pub fn serve_conn_with<B: HostBackend>(
     roles: &Roles,
     backend: B,
     root: &Path,
-) -> anyhow::Result<()> {
+) -> anyhow::Result<Option<PathBuf>> {
     let mut plane = PlaneConnection::accept(conn, handle)?;
     let verifier = KeyVerifier::new(roles);
     let session = aerlyn_wire::server_handshake(&mut plane, cfg, &verifier)
@@ -224,7 +227,8 @@ pub fn serve_conn_with<B: HostBackend>(
     if let Err(code) = runtime.push_display_list() {
         log::warn!("push DisplayList failed: {code:?}");
     }
-    serve_loop(&mut runtime).map_err(|e| anyhow::anyhow!("{e:?}"))
+    serve_loop(&mut runtime).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    Ok(runtime.take_upgrade())
 }
 
 pub fn sha256(bytes: &[u8]) -> Vec<u8> {

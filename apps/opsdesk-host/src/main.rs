@@ -136,7 +136,7 @@ fn main() -> anyhow::Result<()> {
                 .skip(1)
                 .filter(|a| a != "--service")
                 .collect();
-            return service::run_agent_supervisor(&exe, &child_args);
+            return service::run_agent_supervisor(&exe, &child_args, args.inbox.as_path());
         }
         #[cfg(not(windows))]
         anyhow::bail!("--service 只在 Windows 上支持");
@@ -178,10 +178,22 @@ async fn accept_loop<F>(
 ) where
     F: Fn() -> bool,
 {
+    // 升级包探测放在接受连接的循环里，而不是 `serve_conn` 里：控制端一天到晚
+    // 可能一个连接都不建，替换版本不能等它先连一次。两秒一次，与
+    // `opsdesk_service::runtime::UPGRADE_SCAN` 同一个节奏。
+    let mut next_upgrade_scan = std::time::Instant::now();
     loop {
         if stop() {
             log::info!("stop requested, closing endpoint");
             break;
+        }
+        if std::time::Instant::now() >= next_upgrade_scan {
+            next_upgrade_scan = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            if let Some(script) = opsdesk_service::runtime::find_upgrade(&inbox) {
+                log::warn!("收件目录里有升级包，拉起 {} 并退出", script.display());
+                launch_upgrade(&script);
+                std::process::exit(0);
+            }
         }
         let incoming = match tokio::time::timeout(
             std::time::Duration::from_millis(200),
@@ -209,7 +221,12 @@ async fn accept_loop<F>(
             let handle = tokio::runtime::Handle::current();
             let joined = tokio::task::spawn_blocking(move || {
                 match serve_conn(conn, handle, &cfg, &roles, &inbox) {
-                    Ok(()) => log::info!("connection from {peer} closed"),
+                    Ok(None) => log::info!("connection from {peer} closed"),
+                    Ok(Some(script)) => {
+                        log::warn!("升级包已就位，拉起 {} 并退出", script.display());
+                        launch_upgrade(&script);
+                        std::process::exit(0);
+                    }
                     Err(err) => log::warn!("connection from {peer} failed: {err}"),
                 }
             });
@@ -217,6 +234,32 @@ async fn accept_loop<F>(
         });
     }
 }
+
+/// 拉起升级脚本后立刻脱离：脚本会 `sc stop`、替换 exe、再 `sc start`，
+/// 本进程必须在这之前让开文件锁。用 `DETACHED_PROCESS` 是为了不继承控制台，
+/// 服务模式下没有控制台，继承会让子进程拿到一个已关闭的 stdio。
+#[cfg(windows)]
+fn launch_upgrade(script: &std::path::Path) {
+    use std::os::windows::process::CommandExt;
+    const DETACHED_PROCESS: u32 = 0x0000_0008;
+    const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
+    // 服务把代理与它拉起的一切都收在一个带 KILL_ON_JOB_CLOSE 的作业对象里，
+    // 服务一退出整棵树就被清掉——升级脚本必须在那一刻活下来，否则它会在
+    // 刚把服务停掉、还没来得及覆盖 exe 的时候被杀。留上 breakaway 位。
+    const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
+    let dir = script.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let spawned = std::process::Command::new("cmd.exe")
+        .raw_arg(format!("/c \"{}\"", script.display()))
+        .current_dir(dir)
+        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+        .spawn();
+    if let Err(err) = spawned {
+        log::error!("拉起升级脚本失败：{err}");
+    }
+}
+
+#[cfg(not(windows))]
+fn launch_upgrade(_script: &std::path::Path) {}
 
 #[cfg(windows)]
 fn service_install_hint(exe: &str, state: &str, extra: &str) -> String {

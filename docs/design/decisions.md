@@ -111,6 +111,30 @@
 
 所以 bat 自己要做存活判定：`sc start` 之后等 15 秒，`tasklist` 里找不到 `opsdesk-host.exe`（或被 `sc query` 报出非 `RUNNING`）就把 `.old` 换回去再启一次。这一步保住了"最坏情况回到上一版"。
 
+### 7.4 实现：谁来看收件目录
+
+三处都在看同一个位置（`inbox/upgrade/upgrade.bat`），因为三者覆盖的时段不同：
+
+| 位置 | 文件 | 覆盖的时段 |
+|---|---|---|
+| 服务巡检循环 | `apps/opsdesk-host/src/service.rs::run_agent_supervisor` | 机器开着就会跑到，不需要有人登录桌面 |
+| 会话接受循环 | `apps/opsdesk-host/src/main.rs::accept_loop` | 代理已经起来了（服务把 host 拉进了会话 1） |
+| 单条连接的 tick | `crates/opsdesk-service/src/runtime.rs::on_tick` | 正在有人连着的会话 |
+
+判定函数只有一个：`opsdesk_service::runtime::find_upgrade(root)`，它只认 `inbox/upgrade/upgrade.bat` 这一个路径——升级脚本会被执行，所以它不能从收件目录以外的地方被捡起来。
+
+### 7.5 脚本用 PowerShell，bat 只是入口
+
+`tools/upgrade.bat` 只有五行，把控制权交给 `tools/upgrade.ps1`。原因是在 cmd 里写这套逻辑踩了三个坑：
+
+1. **不能在运行中重命名自己**。最初用 `ren upgrade.bat upgrade.running` 做幂等锁，实测脚本在 `ren` 成功的下一行就中断——批处理是边读边执行的，改名让它后续的读取位置错乱。锁改放 `%TEMP%`，或者干脆用 PowerShell（本实现两者都做了）。
+2. **`sc query` 的输出随系统语言变**。判断服务是否停稳时用 `find "STOPPED"`，中文 Windows 的输出是“已停止”，永远匹配不到，脚本会一直等到超时。改用 `Get-Process` 判进程，与语言无关。
+3. **括号块里的 `errorlevel` 不可靠**（`install.bat` 已经付过学费）。
+
+### 7.6 回滚要把服务真的带回来
+
+新版本起不来的判定是「`sc start` 之后 15 秒内没有 `opsdesk-host` 进程」。回滚做完之后不能只 `sc start` 一次：SCM 对刚失败过的服务有自己的退避，实测第一次 `sc start` 会立刻返回但服务没起来。改成重试三次、每次间隔三秒，并把入口脚本一并删掉——否则服务每重启一次就会再发现一遍 `upgrade.bat`，日志里堆一串「没有新版本，放弃」。
+
 ### 7.3 已知代价
 
 - **收件目录必须对运行身份可写**：服务以 `LocalSystem` 跑，`inbox` 在 exe 同目录，默认满足。

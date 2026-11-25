@@ -29,6 +29,9 @@ use crate::ServiceError;
 /// 没有推流会话时，`serve_loop` 一轮最多等这么久再检查一次时钟。
 const IDLE_TICK: Duration = Duration::from_millis(200);
 
+/// 多久看一次收件目录里有没有升级包。
+const UPGRADE_SCAN: Duration = Duration::from_secs(2);
+
 /// 静止画面最长多久补发一帧。客户端只在"收到帧却解不出图"时才认为参考链断了，
 /// 所以这里放松到 2 秒——静止 10 秒的编码调用因此不超过 5 次。
 const STILL_RESEND: Duration = Duration::from_millis(2000);
@@ -124,6 +127,10 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// 上一帧真正发出去的时刻。静止帧不是永远不发——每秒至少补一帧，
     /// 否则客户端会把"没收到帧"当成参考链断了。
     pub still_last_sent: Option<Instant>,
+    /// 收件目录里发现了 `upgrade/upgrade.bat`：攒着等应用层来取。
+    pub pending_upgrade: Option<PathBuf>,
+    /// 下一次扫收件目录的时刻（每 `UPGRADE_SCAN` 一次）。
+    pub upgrade_next_check: Instant,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 这条会话按公钥换来的角色。
@@ -132,6 +139,15 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// 「监视只能看」这条是产品规则（`docs/security.md` K2/K3），必须在被控端
     /// 自己拦，不能指望客户端不发。
     pub role: Role,
+}
+
+/// 收件目录里有没有待应用的升级脚本。
+///
+/// 只看 `inbox/upgrade/upgrade.bat` 这**一个**位置：路径是控制端推送时定死的，
+/// 不让被控端从别处捡脚本执行。
+pub fn find_upgrade(root: &std::path::Path) -> Option<PathBuf> {
+    let bat = root.join("upgrade").join("upgrade.bat");
+    bat.is_file().then_some(bat)
 }
 
 impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
@@ -155,6 +171,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             pending_au: Vec::new(),
             still_prev: None,
             still_last_sent: None,
+            pending_upgrade: None,
+            upgrade_next_check: Instant::now(),
             force_idr: false,
             role: Role::Control,
         }
@@ -896,6 +914,8 @@ pub enum TickOutcome {
     },
     /// 抓屏失败，本格丢弃（会话继续，下个周期再试）。
     Dropped { code: u16 },
+    /// 收件目录里出现了升级包：结束这次会话，由应用层拉起脚本并退出。
+    Reboot,
 }
 
 impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
@@ -1126,11 +1146,27 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     ///
     /// 刻意不在 `on_control` 里做：控制面必须保持"收到就答"的低延迟，
     /// 而抓屏会阻塞几十毫秒，混在一起会把 `Ping`/文件请求一起拖住。
+    /// 取走待应用的升级脚本。`on_tick` 返回 `Reboot` 之后由应用层调用。
+    pub fn take_upgrade(&mut self) -> Option<PathBuf> {
+        self.pending_upgrade.take()
+    }
+
     pub fn on_tick(&mut self) -> Result<TickOutcome, ServiceError> {
+        let now = Instant::now();
+        // 每两秒看一眼收件目录：`inbox/upgrade/upgrade.bat` 出现就说明控制端
+        // 把新版本推过来了。这里只负责发现并请求结束会话——真正拉起脚本、
+        // 让本进程退出的是应用层，因为它才知道怎么在 Windows 上 detach。
+        if now >= self.upgrade_next_check {
+            self.upgrade_next_check = now + UPGRADE_SCAN;
+            if let Some(bat) = find_upgrade(&self.root) {
+                log::warn!("收件目录里有 upgrade.bat，准备升级：{}", bat.display());
+                self.pending_upgrade = Some(bat);
+                return Ok(TickOutcome::Reboot);
+            }
+        }
         let Some(mut v) = self.video.take() else {
             return Ok(TickOutcome::Idle);
         };
-        let now = Instant::now();
         if !v.is_due(now) {
             self.video = Some(v);
             return Ok(TickOutcome::NotDue);
@@ -1468,7 +1504,9 @@ pub fn serve_loop<C: Transport, B: HostBackend>(
     rt: &mut HostRuntime<C, B>,
 ) -> Result<(), ServiceError> {
     loop {
-        rt.on_tick()?;
+        if matches!(rt.on_tick()?, TickOutcome::Reboot) {
+            return Ok(());
+        }
         let timeout = rt.tick_timeout();
         match rt.io.recv_timeout(timeout) {
             Ok(PlaneEvent::Control(msg)) => rt
