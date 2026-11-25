@@ -29,9 +29,9 @@ use crate::ServiceError;
 /// 没有推流会话时，`serve_loop` 一轮最多等这么久再检查一次时钟。
 const IDLE_TICK: Duration = Duration::from_millis(200);
 
-/// 静止画面最长多久补发一帧。太长客户端会判参考链断并请求 IDR，
-/// 太短就失去跳过编码的意义；1 秒是"肉眼看着还在、CPU 基本不烧"的折中。
-const STILL_RESEND: Duration = Duration::from_millis(1000);
+/// 静止画面最长多久补发一帧。客户端只在"收到帧却解不出图"时才认为参考链断了，
+/// 所以这里放松到 2 秒——静止 10 秒的编码调用因此不超过 5 次。
+const STILL_RESEND: Duration = Duration::from_millis(2000);
 
 /// 协议允许的单条 `FileList.limit` 上限。
 const FILE_LIST_LIMIT_MAX: u32 = 2000;
