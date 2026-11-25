@@ -515,8 +515,8 @@ fn has_idr(data: &[u8]) -> bool {
 
 /// BGRA → YUV 4:2:0（BT.709 limited range，2x2 平均取色度）。
 ///
-/// 手写而不是拉 swscale：多一个 C 依赖不值得，而且 1080p 的标量实现在 4–6 ms 量级，
-/// 与编码本身（15–25 ms）比不是瓶颈。
+/// Planar（I420）按偶数行带切给多个线程，SemiPlanar（NV12）保持单线程——后者的 UV
+/// 交错在同一块缓冲里，切不出互不重叠的可变切片。1080p 单线程约 7 ms。
 pub fn bgra_to_yuv420(
     bgra: &[u8],
     stride: usize,
@@ -530,62 +530,146 @@ pub fn bgra_to_yuv420(
     let y_size = w * h;
     debug_assert!(out.len() >= y_size + y_size / 2);
 
-    // Y 平面
+    if matches!(layout, ChromaLayout::SemiPlanar) {
+        yuv_semiplanar(bgra, stride, w, h, out);
+        return;
+    }
+
+    let threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(1)
+        .clamp(1, 16)
+        .min(h / 32)
+        .max(1);
+
+    let cw = w / 2;
+    let ch = h / 2;
+    let (y_plane, rest) = out.split_at_mut(y_size);
+    let (u_plane, v_plane) = rest.split_at_mut(cw * ch);
+
+    if threads == 1 {
+        yuv_rows(bgra, stride, w, 0, h, y_plane, u_plane, v_plane);
+        return;
+    }
+
+    // 每个线程拿偶数行，色度的 2x2 块才不会被切开。
+    let mut band = (h.div_ceil(threads) + 1) & !1;
+    if band == 0 {
+        band = 2;
+    }
+    let mut rows_done = 0usize;
+    std::thread::scope(|s| {
+        let mut y_rest = y_plane;
+        let mut u_rest = u_plane;
+        let mut v_rest = v_plane;
+        while rows_done < h {
+            let rows = band.min(h - rows_done);
+            let (y_here, y_next) = y_rest.split_at_mut(w * rows);
+            let c_rows = rows / 2;
+            let (u_here, u_next) = u_rest.split_at_mut(cw * c_rows);
+            let (v_here, v_next) = v_rest.split_at_mut(cw * c_rows);
+            let row0 = rows_done;
+            s.spawn(move || {
+                yuv_rows(bgra, stride, w, row0, rows, y_here, u_here, v_here);
+            });
+            y_rest = y_next;
+            u_rest = u_next;
+            v_rest = v_next;
+            rows_done += rows;
+        }
+    });
+}
+
+/// 把 `row0 .. row0+rows` 这些行写进 I420 的三个平面。
+fn yuv_rows(
+    bgra: &[u8],
+    stride: usize,
+    w: usize,
+    row0: usize,
+    rows: usize,
+    y_out: &mut [u8],
+    u_out: &mut [u8],
+    v_out: &mut [u8],
+) {
+    for r in 0..rows {
+        let row = row0 + r;
+        let src = &bgra[row * stride..row * stride + w * 4];
+        let dst = &mut y_out[r * w..(r + 1) * w];
+        for col in 0..w {
+            let b = src[col * 4] as i32;
+            let g = src[col * 4 + 1] as i32;
+            let rr = src[col * 4 + 2] as i32;
+            // BT.709 有限范围：Y = 16 + 219/255 * (0.2126R + 0.7152G + 0.0722B)
+            // 整数近似 (47,157,16) 系数和为 220 ≈ 219，白→235、黑→16。
+            let y = ((16 << 8) + 47 * rr + 157 * g + 16 * b) >> 8;
+            dst[col] = y.clamp(0, 255) as u8;
+        }
+    }
+
+    let cw = w / 2;
+    for cy in 0..rows / 2 {
+        let row = row0 + cy * 2;
+        let local = cy * cw;
+        for cx in 0..cw {
+            let col = cx * 2;
+            let mut acc = [0i32; 3];
+            for dy in 0..2 {
+                let line = &bgra[(row + dy) * stride..(row + dy) * stride + w * 4];
+                for dx in 0..2 {
+                    let xx = col + dx;
+                    acc[0] += line[xx * 4] as i32;
+                    acc[1] += line[xx * 4 + 1] as i32;
+                    acc[2] += line[xx * 4 + 2] as i32;
+                }
+            }
+            let b = acc[0] >> 2;
+            let g = acc[1] >> 2;
+            let rr = acc[2] >> 2;
+            u_out[local + cx] =
+                (((128 << 8) - 29 * rr - 99 * g + 128 * b) >> 8).clamp(0, 255) as u8;
+            v_out[local + cx] =
+                (((128 << 8) + 128 * rr - 116 * g - 12 * b) >> 8).clamp(0, 255) as u8;
+        }
+    }
+}
+
+/// NV12：UV 交错，写不成互不重叠的可变切片，所以整帧单线程。
+fn yuv_semiplanar(bgra: &[u8], stride: usize, w: usize, h: usize, out: &mut [u8]) {
+    let y_size = w * h;
     for row in 0..h {
         let src = &bgra[row * stride..row * stride + w * 4];
         let dst = &mut out[row * w..(row + 1) * w];
         for col in 0..w {
             let b = src[col * 4] as i32;
             let g = src[col * 4 + 1] as i32;
-            let r = src[col * 4 + 2] as i32;
-            // BT.709 有限范围：Y = 16 + 219/255 * (0.2126R + 0.7152G + 0.0722B)
-            // 整数近似 (47,157,16) 系数和为 220 ≈ 219，白→235、黑→16。
-            let y = ((16 << 8) + 47 * r + 157 * g + 16 * b) >> 8;
+            let rr = src[col * 4 + 2] as i32;
+            let y = ((16 << 8) + 47 * rr + 157 * g + 16 * b) >> 8;
             dst[col] = y.clamp(0, 255) as u8;
         }
     }
-
-    // 色度：每 2x2 一块一个 U、一个 V。
-    // SemiPlanar（NV12）：UV 交错、跟 Y 同宽；
-    // Planar（I420）：U 平面在前、V 平面在后，各 (w/2)*(h/2)。
     let cw = w / 2;
-    let ch = h / 2;
-    for cy in 0..ch {
+    for cy in 0..h / 2 {
         let row = cy * 2;
-        let (u_off, v_off) = match layout {
-            ChromaLayout::SemiPlanar => (y_size + cy * w, 0),
-            ChromaLayout::Planar => (y_size + cy * cw, y_size + cw * ch + cy * cw),
-        };
         for cx in 0..cw {
             let col = cx * 2;
             let mut acc = [0i32; 3];
-            let mut n = 0i32;
             for dy in 0..2 {
                 let line = &bgra[(row + dy) * stride..(row + dy) * stride + w * 4];
                 for dx in 0..2 {
                     let xx = col + dx;
-                    acc[0] += line[xx * 4] as i32; // B
-                    acc[1] += line[xx * 4 + 1] as i32; // G
-                    acc[2] += line[xx * 4 + 2] as i32; // R
-                    n += 1;
+                    acc[0] += line[xx * 4] as i32;
+                    acc[1] += line[xx * 4 + 1] as i32;
+                    acc[2] += line[xx * 4 + 2] as i32;
                 }
             }
-            let b = acc[0] / n;
-            let g = acc[1] / n;
-            let r = acc[2] / n;
-            // BT.709: U = -0.1146R - 0.3854G + 0.5B，V = 0.5R - 0.4542G - 0.0458B
-            let u = (((128 << 8) - 29 * r - 99 * g + 128 * b) >> 8).clamp(0, 255) as u8;
-            let v = (((128 << 8) + 128 * r - 116 * g - 12 * b) >> 8).clamp(0, 255) as u8;
-            match layout {
-                ChromaLayout::SemiPlanar => {
-                    out[u_off + col] = u;
-                    out[u_off + col + 1] = v;
-                }
-                ChromaLayout::Planar => {
-                    out[u_off + cx] = u;
-                    out[v_off + cx] = v;
-                }
-            }
+            let b = acc[0] >> 2;
+            let g = acc[1] >> 2;
+            let rr = acc[2] >> 2;
+            let u = (((128 << 8) - 29 * rr - 99 * g + 128 * b) >> 8).clamp(0, 255) as u8;
+            let v = (((128 << 8) + 128 * rr - 116 * g - 12 * b) >> 8).clamp(0, 255) as u8;
+            let off = y_size + cy * w + col;
+            out[off] = u;
+            out[off + 1] = v;
         }
     }
 }

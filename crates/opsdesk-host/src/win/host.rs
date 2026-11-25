@@ -174,18 +174,19 @@ impl HostBackend for Win32Host {
         let t_target = std::time::Instant::now();
         let d = self.target(sel)?;
         let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
-        // DXGI 默认关闭，`OPSDESK_DXGI=1` 显式开启。
+        // DXGI 默认开启，`OPSDESK_GDI=1` 退回 GDI 做对照。
         //
-        // 它现在比 GDI 快：把 `GetDesc()` 的矩形存进 `Duplicator` 之后不再每帧重建
+        // 它比 GDI 快：把 `GetDesc()` 的矩形存进 `Duplicator` 之后不再每帧重建
         // duplication，实测 `dxgi=6.1–8.0ms`，静止帧还直接复用上一帧。
-        // 但在 `cargo test` 里 `AcquireNextFrame` 会成功返回一帧全 0，而 `Win32Host`
-        // 先跑起来的路径能拿到真实像素——同样声明了 per-monitor v2，差异没查出来。
-        // 默认开它等于"刚启动首帧是黑的"，所以仍是 GDI 为默认。
+        // 早先它有一个"首帧全 0"的毛病——`AcquireNextFrame` 第一次不一定拿到可用的
+        // 纹理，显示合成器可能还没往这个输出提交过内容。上游 Chromium 的
+        // `DxgiDuplicatorController` 因此固定跳过前几帧，`Duplicator::new` 现在同样
+        // 跳到出现一次 `LastPresentTime != 0` 为止。
         // 不再预先判断"是不是 All"：多屏时 `d` 是跨屏包围盒，DXGI 复制器按矩形
         // 匹配不到输出会失败，自然回退 GDI。之前为了排除 All 还多调了一次
         // `displays::monitors()`，那一次调用在 150% DPI 下要 400–500 ms，
         // 全被算进 capture 的墙钟里（见 docs/68 §39）。
-        let want_dxgi = self.force_dxgi || std::env::var_os("OPSDESK_DXGI").is_some();
+        let want_dxgi = self.force_dxgi || std::env::var_os("OPSDESK_GDI").is_none();
         if want_dxgi {
             let t_dxgi = std::time::Instant::now();
             let got = self.capture_dxgi(&d);

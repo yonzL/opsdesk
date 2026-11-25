@@ -148,6 +148,25 @@ impl Duplicator {
                 .DuplicateOutput(&device)
                 .map_err(|e| HostError::Io(format!("DuplicateOutput: {e}")))?;
 
+            // `AcquireNextFrame` 不保证第一次就给可用纹理：显示合成器可能还没往这个输出
+            // 提交过内容，此时拿到的是一张全 0 的图。上游 Chromium 的
+            // `DxgiDuplicatorController` 就是固定跳过前几帧。这里跳到出现一次
+            // `LastPresentTime != 0` 为止，最多 5 次；一直没等到就算了，下一帧还有机会。
+            for _ in 0..5u32 {
+                let mut skip_info = Default::default();
+                let mut skip_res: Option<IDXGIResource> = None;
+                if dup
+                    .AcquireNextFrame(ACQUIRE_TIMEOUT_MS, &mut skip_info, &mut skip_res)
+                    .is_err()
+                {
+                    break;
+                }
+                let _ = dup.ReleaseFrame();
+                if skip_info.LastPresentTime != 0 {
+                    break;
+                }
+            }
+
             Ok(Self {
                 device,
                 context,
