@@ -1635,7 +1635,7 @@ opsDesk host 1.1.0
 
 ### 34.4 下一步
 
-`package.ps1` 只解决"打包"。真正的安装器（`setup.exe`）还没做：图形安装页六字段、静默参数 `/ROLE= /CONTROL= /MONITOR= /INBOX= /PORT= /SERVICE= /FIREWALL=`、写服务、加防火墙规则、卸载。`opsdesk-host.exe --install-hint` 已经把 `sc.exe` 那套命令生成好了，安装器要做的是执行它们。
+`package.ps1` 只解决"打包"，装到机器上由 zip 里的 `install.bat` 完成（七步：停删旧服务、拷文件、生成主机身份、生成控制角色、`sc create` + 重启策略 + 启动、写卸载注册项、按程序加防火墙规则），`uninstall.bat` 反向拆掉。没有做的是图形安装页与静默参数；那层要收集的字段就是脚本开头那几个：安装目录、端口、控制/监视角色指纹、收件目录。
 
 ---
 
@@ -2166,7 +2166,7 @@ sc.exe start opsdesk-host
 
 - **上行**（控制端 → 被控端）走通了：`serve_clip_offer` 受理 `ClipOffer{owner:1}`，`on_clip_data` 累积、回 `ClipAck`、写完 `ClipDone`；
 - **下行**只有第一跳：`serve_clip_pull` 回一个 `ClipOffer{owner:2}` 就结束。`ControlMessage::ClipAccept(_) | ClipDone(_) => return Ok(())`——**从来没发过一字节 `ClipData`**；
-- UI 的 `set_clipboard_remote` 是空壳，只显示"剪贴板同步待接入"。
+- UI 侧当时只有一个空壳按钮，点了只显示"剪贴板同步待接入"。
 
 所以协议的四跳里，下行只立了第一跳，后三跳没有任何一端实现。
 

@@ -28,7 +28,7 @@
 | `opsdesk-ui` | 界面 | 主窗、编辑窗、推送、两栏、会话、密钥、设置 |
 | `opsdesk-lan` | 联调探针 | 只有 `src/bin/lan_probe.rs`，**没有 lib** |
 | `apps/opsdesk-client` | 控制端可执行入口 | `run()` 的参数匹配在 `apps/opsdesk-client/src/main.rs:57` |
-| `apps/opsdesk-host`（规划） | 被控端可执行入口 | 尚未创建；当前用 `--agent-serve` 子命令代替 |
+| `apps/opsdesk-host` | 被控端可执行入口 | 可独立运行，也可注册成 Windows 服务 |
 | `apps/opsdesk-realtime` | 实时链路验证 | H.264 端到端 + 可选音频 |
 | `apps/opsdesk-bench` | 基准 | 编码/传输压测 |
 

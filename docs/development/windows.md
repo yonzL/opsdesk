@@ -9,11 +9,13 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 | 身份 | 能看到 | 做不到 |
 |---|---|---|
 | 登录用户（现在的默认） | 当前桌面、当前会话的应用 | UAC 提权框、锁屏、登录界面、无人登录时的桌面 |
-| `LocalSystem` 服务（设计目标，未实现） | `winsta0\Winlogon` 与 `Default` 桌面、锁屏、登录界面 | 需要服务化 + 会话隔离处理 |
+| `LocalSystem` 服务 + 会籍代理（现在的做法） | 取决于代理落在哪个会话：代理跑在活动控制台会话里，所以看到的仍是登录用户的桌面 | 代理起不来时（没人登录）连画面都没有 |
 
-现在被控端暂由 `--agent-serve` 以启动它的用户身份运行（产品形态是 `opsdesk-host.exe` 装成 `LocalSystem` 服务，尚未实现）。结果是：**工控机锁屏或停在 UAC 确认框时，控制端看到的是黑屏或旧画面，键鼠也点不进去**。这不是界面 bug，是 Windows 会话隔离的必然结果。`opsdesk-ui/src/infra/input.rs` 里对 `Ctrl+Alt+Del` 的注释写得很直接：普通桌面进程无法注入 SAS，真实实现要 `SendSAS`，并需要服务在 `winsta0\Winlogon` 上下文以 `LocalSystem` 调用；现在用 `SendInput` 近似，在交互式桌面下多数场景可用。
+被控端装成服务：`LocalSystem` 的服务跑在 `Session 0`，它自己不抓屏也不监听端口，只用 `WTSQueryUserToken` + `CreateProcessAsUserW` 把 `--session-agent` 拉进活动控制台会话，然后每 5 秒巡检、掉了重拉。真正干活的是那个代理，所以它看到的仍是被登录用户的桌面。
 
-要真正“无人值守”，必须先做服务化：服务在 `Session 0` 拉起，再用 `CreateProcessAsUser` 在活动会话里跑抓屏/注入代理。这条在[已知限制](../known-issues.md)里列为缺口 4。
+结果就是：**工控机锁屏或停在 UAC 确认框时，控制端看到的是黑屏或旧画面，键鼠也点不进去**。这不是界面 bug，是 Windows 会话隔离的必然结果——代理在 `Default` 桌面，UAC 提权框和锁屏在 `Winlogon` 桌面。`Ctrl+Alt+Del` 同理：普通桌面进程无法注入 SAS，`send_sas` 走 `SendSAS`，需要提权才生效。
+
+**开机后必须有人登录桌面，代理才会起来。** 服务在没登录时会一直重试（每 5 秒一次），工控机通常配自动登录，这条前提要跟现场说清。
 
 ## 画面从哪来
 

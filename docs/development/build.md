@@ -2,7 +2,7 @@
 
 [← 返回产品文档](README.md)
 
-在 Windows 上从源码构建两个可执行文件：控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe`（后者尚未拆出，见下）。发布时它们被同一个安装包封装。仓库是 cargo workspace，没有构建脚本，也还没有安装包工程（见[已知限制](../known-issues.md)）。
+在 Windows 上从源码构建两个可执行文件：控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe`。它们是两个独立的 crate，打包由 `tools/package.ps1` 产出一个 zip，安装与卸载由 zip 里的 `install.bat` / `uninstall.bat` 完成（见[部署](deploy.md)）。仓库是 cargo workspace，没有构建脚本。
 
 ## 依赖
 

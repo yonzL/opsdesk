@@ -38,4 +38,4 @@
 
 ## 旧的产品文档入口
 
-- [newdocs 索引](newdocs-readme.md)：`newdocs/` 已拆进 `guide/`、`development/`、`architecture/` 和 `known-issues.md`。
+- `newdocs/` 索引（无归档副本）：`newdocs/` 已拆进 `guide/`、`development/`、`architecture/` 和 `known-issues.md`。
