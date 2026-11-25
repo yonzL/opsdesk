@@ -52,6 +52,21 @@
 
 **调度器连续踩了两个坑。** 第一个： `video.rs` 的 `advance_due` 曾经在入口就 `next_due + step`，本格还有余量时也先吃掉一格：请求 60 fps、每帧实活 25 ms 时 `next_due` 永远落在未来，`is_due` 一直为假，实际帧率掉到 1–2 fps，而分段表每一段都"正常"。第二个：修完之后过期分支写的是 `while next <= now { next += step; }`，把调度**吸附到下一个网格点**——每帧实活 22 ms、步长 16.6 ms 时周期变成 33.2 ms，正好 30 fps，而分段表每段都"正常"。改成过期即 `now + step`（自由节拍，不再吸附网格）后 33.5 → 41.0 fps。**静止桌面和一个真在动的窗口给出同样的低 fps 时，该先怀疑节拍，而不是节流。**
 
+## 软件编码器：OpenH264 与 MFT 的对比
+
+带 `openh264` feature 时编进一份 OpenH264（Cisco，BSD-2-Clause，静态链接，运行时不需要 dll），代码在 `crates/opsdesk-media/src/openh264_encoder.rs`。参数按实时屏内容取：`ScreenContentRealTime` + `Complexity::Low` + `RateControlMode::Bitrate` + `skip_frames(false)` + `Profile::High` + IDR 间隔 150。
+
+1728×1080、60 帧、同一份合成画面（`cargo test -p opsdesk-media --features openh264 bench_encoders -- --ignored --nocapture`）：
+
+| 编码器 | 单帧编码 | 纯编码吞吐 |
+|---|---|---|
+| OpenH264，`num_threads` = 1 / 2 / 4 / 8 | 27.6 / 27.9 / 27.6 / 27.9 ms | 约 31 fps，线程数没有区别 |
+| `H264 Encoder MFT`（微软软件编码器） | **8.0 ms**（最好 6.5） | 约 80 fps |
+
+OpenH264 在这台机器上比微软的软件 MFT 慢 3.4 倍，切片线程也没带来收益——一帧内的切片在这条调用路径上是串行的。所以默认后端仍是 MFT，OpenH264 只作为"没有可用 MFT 的环境"的可选后备（例如将来移植到非 Windows，或某个环境里 MFT 全部激活失败）。
+
+顺带一提 voxl：它在 CPU 上用 x264 的 `ultrafast` + `zerolatency` 加自适应线程数做 2560×1600 60 fps，1.3–1.7 个核。速度来自 x264 的参数与线程策略，不是某个更快的编码器；而 x264 是 GPL，套进来还要带一整套 FFmpeg 系的构建负担，所以没有选它。
+
 ## 硬件编码
 
 `H264Encoder` 如实探测编码器身份：读 `MFT_FRIENDLY_NAME_Attribute`，按名字里的 `NVIDIA`/`AMD`/`Intel`/`Quick Sync`/`NVENC`/`AMF` 判硬件，`VideoReady.hw` 上报真实值。本机选中 `H264 Encoder MFT`（软件），`hw = false`，与事实一致。

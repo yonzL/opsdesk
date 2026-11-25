@@ -5,7 +5,11 @@ edition.workspace = true
 license.workspace = true
 description = "opsDesk 媒体接入：Windows Media Foundation 采集与编码后端"
 
+[features]
+openh264 = ["dep:openh264"]
+
 [dependencies]
+openh264 = { version = "0.9", optional = true }
 log.workspace = true
 windows = { version = "0.62.2", features = [
     "Win32_Foundation",
