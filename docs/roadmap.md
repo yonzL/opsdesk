@@ -316,7 +316,9 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 按"能不能在真机上跑出判据"排序，六条，全部不需要动 `aerlyn-wire`：
 
-1. **剪贴板上行**（M5 剩余一半）。服务端 `serve_clip_offer` 已就绪、下行也验过 204813 字节，缺的是控制端发起入口：会话窗现在只有「拉取剪贴板」，要加"本机复制 → 推给被控端"。工作量约 1 人日。
+1. ✅ **剪贴板上行**（M5 剩余一半）。会话窗新增「推送剪贴板」：读本机文本剪贴板 → `LinkCommand::Clipboard` → `ClipOffer{owner:1}` → 被控端回 `ClipAccept` → 按 credit 分块送 `ClipData` → `ClipDone`。集成测试 `crates/opsdesk-service/tests/quic_clip_uplink.rs` 在真 QUIC 上把 153,611 字节推到 `FakeHost` 的剪贴板并逐字节比对一致。
+
+   两个坑都已写成注释：状态机必须看到自己发出的 offer（否则对端回的 `ClipAccept` 被判越界，下行那次就是这么坏的）；第一块必须在等 ack 之前就发出去，被控端只会准备接收、不会主动索要。
 2. **双屏切换的真机取证**（M5 剩余一半）。采集与切换的代码都在，只是没在双屏机器上跑过一遍。约 0.5 人日。
 3. **服务端权威审计**（M6 剩余一半）。`HostRuntime` 里 `AuditSink` 是设计稿，控制端的 `audit_log.rs` 只记自己这一侧。要在被控端把"谁连的、用了哪个角色、做了什么、结果如何"写进 `state/audit-<date>.jsonl`。约 2 人日，也是 V2 脚本执行的前置。
 4. ✅ **自升级的可靠性加固**。接力已从 `host → cmd → powershell → ps1` 换成「新版本自己干活」：`opsdesk-host.exe --apply-upgrade` 用 `sc.exe` 绝对路径启停服务、按**映像路径**判活（不解析本地化文本）、`rename`+`copy` 换文件、失败自己回滚；`upgrade.bat` 退化为看门狗——90 秒内没看到 `UPGRADE OK` / `UPGRADE FAILED` 就把 `.old` 换回现役并拉起服务。`install.bat` 补了给 `LocalSystem` 的 `icacls` 授权，并记录系统版本与 PowerShell 可用性。

@@ -285,6 +285,8 @@ pub enum LinkCommand {
     Control(ControlMessage),
     /// 发一批输入事件。
     Input(InputBatch),
+    /// 把本机剪贴板推给被控端（上行）。`format` 用协议里的编号，0 是文本。
+    Clipboard { format: u16, bytes: Vec<u8> },
     /// 主动关闭。
     Close,
 }
@@ -575,6 +577,10 @@ fn run_session(
     let slice = Duration::from_millis(16);
     // 剪贴板下行的接收状态：(seq, format, 期望字节数, 已收字节)。
     let mut clip_in: Option<(u32, u16, usize, Vec<u8>)> = None;
+    // 剪贴板上行：`ClipOffer` 发出去之后等 `ClipAccept`，再按 credit 分块送。
+    // 状态是 (seq, format, 全部字节, 已发字节, 已确认字节, 对方给的在途额度)。
+    let mut clip_up: Option<(u32, u16, Vec<u8>, usize, usize, usize)> = None;
+    let mut clip_up_seq: u32 = 0;
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -601,12 +607,62 @@ fn run_session(
                         return;
                     }
                 }
+                LinkCommand::Clipboard { format, bytes } => {
+                    let seq = clip_up_seq.wrapping_add(1);
+                    clip_up_seq = seq;
+                    let item = aerlyn_wire::ClipItem {
+                        format,
+                        size: bytes.len() as u32,
+                        sha256_prefix: Vec::new(),
+                    };
+                    let offer = aerlyn_wire::ClipOffer {
+                        seq,
+                        owner: 1,
+                        items: vec![item],
+                    };
+                    // 状态机也要看到这条 offer：它记下"我发过 seq"，否则对端回的
+                    // `ClipAccept` 会被判越界（`ClipSequenceMismatch`）——下行那次
+                    // 就是漏了这一步。`ClientSession::send_control` 不会替我们做。
+                    if let Err(e) = session
+                        .io
+                        .machine_mut()
+                        .handle(&ControlMessage::ClipOffer(offer.clone()))
+                    {
+                        log::warn!("剪贴板上行：状态机拒绝 offer {e:?}");
+                    }
+                    if let Err(e) = session.send_control(&ControlMessage::ClipOffer(offer)) {
+                        let _ = evt_tx.send(LinkEvent::Closed {
+                            reason: format!("剪贴板上行：offer 发送失败 {e:?}"),
+                        });
+                        return;
+                    }
+                    log::info!("剪贴板上行：发出 offer seq={seq} bytes={}", bytes.len());
+                    // 已确认字节从 0 起，额度 0 也要先建状态——accept 到了才开始送。
+                    clip_up = Some((seq, format, bytes, 0, 0, 0));
+                }
             }
         }
 
         match session.recv_timeout(slice) {
             Ok(PlaneEvent::Control(msg)) => {
                 // 剪贴板下行第一跳：host 送来 offer（owner == 2），我们接受并开始收块。
+                // 剪贴板上行第二跳：对端接受了我们的 offer，开始按额度送块。
+                if let ControlMessage::ClipAccept(acc) = &msg {
+                    if let Some((seq, _format, _bytes, _sent, _acked, credit)) = clip_up.as_mut() {
+                        if *seq == acc.seq {
+                            *credit = acc.credit as usize;
+                            clip_up_pump(&mut session, &mut clip_up, &evt_tx);
+                        }
+                    }
+                }
+                if let ControlMessage::ClipDone(done) = &msg {
+                    if let Some((seq, ..)) = clip_up.as_ref() {
+                        if *seq == done.seq {
+                            log::info!("剪贴板上行：对端确认完成 seq={}", done.seq);
+                            clip_up = None;
+                        }
+                    }
+                }
                 if let ControlMessage::ClipOffer(offer) = &msg {
                     if offer.owner == 2 {
                         if let Some(item) = offer.items.iter().find(|i| i.size > 0) {
@@ -634,6 +690,18 @@ fn run_session(
             Ok(PlaneEvent::Frame(frame)) => {
                 // ch7 的剪贴板块：不落进视频解码，先在这里消化掉。
                 if frame.channel == aerlyn_wire::channel::CH_CLIPBOARD {
+                    if let Ok(aerlyn_wire::plane_message::PlaneMessage::ClipAck(ack)) =
+                        aerlyn_wire::plane_message::PlaneMessage::decode(&frame)
+                    {
+                        if let Some((seq, _format, _bytes, _sent, acked, _credit)) = clip_up.as_mut()
+                        {
+                            if *seq == ack.seq {
+                                *acked = ack.received_upto as usize;
+                                clip_up_pump(&mut session, &mut clip_up, &evt_tx);
+                            }
+                        }
+                        continue;
+                    }
                     if let Ok(aerlyn_wire::plane_message::PlaneMessage::ClipData(clip)) =
                         aerlyn_wire::plane_message::PlaneMessage::decode(&frame)
                     {
@@ -719,4 +787,40 @@ impl Signer for KeySigner {
     fn sign(&self, transcript: &[u8]) -> Vec<u8> {
         self.0.sign(transcript).to_vec()
     }
+}
+
+/// 按额度把上行的剪贴板内容分块送出去。
+///
+/// 协议 §9 的流控是 credit：对端在 `ClipAccept`/`ClipAck` 里给出还能收几块。
+/// 这里保守地按"已发 − 已确认 < credit"判断，一次只推进一块，然后等下一张
+/// `ClipAck` —— 剪贴板不是吞吐热点，稳比快重要。
+fn clip_up_pump(
+    session: &mut ClientSession<PlaneConnection>,
+    state: &mut Option<(u32, u16, Vec<u8>, usize, usize, usize)>,
+    evt_tx: &std::sync::mpsc::Sender<LinkEvent>,
+) {
+    const CLIP_CHUNK: usize = 64 << 10;
+    let Some((seq, format, bytes, sent, acked, credit)) = state.as_mut() else {
+        return;
+    };
+    if *credit == 0 || *sent >= bytes.len() || *sent - *acked >= *credit {
+        return;
+    }
+    let end = (*sent + CLIP_CHUNK).min(bytes.len());
+    let chunk = aerlyn_wire::ClipData {
+        header: aerlyn_wire::ClipDataHeader {
+            seq: *seq,
+            format: *format,
+            offset: *sent as u32,
+        },
+        data: bytes[*sent..end].to_vec(),
+    };
+    if let Err(e) = session.send_clip(&chunk) {
+        let _ = evt_tx.send(LinkEvent::Closed {
+            reason: format!("剪贴板上行：发送块失败 {e:?}"),
+        });
+        *state = None;
+        return;
+    }
+    *sent = end;
 }

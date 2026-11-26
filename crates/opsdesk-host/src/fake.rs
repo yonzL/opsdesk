@@ -52,6 +52,18 @@ impl InputSink {
     }
 }
 
+/// 剪贴板的旁路句柄：后端被拿走之后，测试仍然要能问"被控端的剪贴板里现在是什么"。
+pub struct ClipboardSink {
+    state: Arc<Mutex<State>>,
+}
+
+impl ClipboardSink {
+    /// 被控端剪贴板当前内容（无人设置过就是 `None`）。
+    pub fn get(&self) -> Option<ClipPayload> {
+        self.state.lock().expect("fake host lock").clip.clone()
+    }
+}
+
 impl Default for FakeHost {
     fn default() -> Self {
         Self::new()
@@ -108,6 +120,13 @@ impl FakeHost {
     /// 注入事件的旁路句柄（backend 被 `serve_session` 拿走之后仍可用）。
     pub fn input_sink(&self) -> InputSink {
         InputSink {
+            state: Arc::clone(&self.state),
+        }
+    }
+
+    /// 剪贴板的旁路句柄。
+    pub fn clipboard_sink(&self) -> ClipboardSink {
+        ClipboardSink {
             state: Arc::clone(&self.state),
         }
     }

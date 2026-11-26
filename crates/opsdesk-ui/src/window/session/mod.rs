@@ -504,6 +504,38 @@ impl SessionWindow {
             "拉取失败：链路已断".into()
         };
     }
+    /// 把本机剪贴板里的文本推给被控端（上行）。
+    ///
+    /// 只推文本：图片/文件的格式编号在两端还没有对齐的约定，先不碰。
+    fn push_clipboard(&mut self) {
+        if !self.can_control() {
+            self.status = "监视会话不允许写被控端剪贴板".into();
+            return;
+        }
+        let text = match crate::infra::clipboard::get_text() {
+            Ok(t) if !t.is_empty() => t,
+            Ok(_) => {
+                self.status = "本机剪贴板没有文本内容".into();
+                return;
+            }
+            Err(e) => {
+                self.status = format!("读不到本机剪贴板：{e}");
+                return;
+            }
+        };
+        let bytes = text.into_bytes();
+        let len = bytes.len();
+        let sent = self.send_command(opsdesk_client::LinkCommand::Clipboard {
+            format: 0,
+            bytes,
+        });
+        self.status = if sent {
+            format!("正在推送本机剪贴板（{len} 字节）")
+        } else {
+            "推送失败：链路已断".into()
+        };
+    }
+
     fn send_cad_remote(&mut self) {
         if !self.can_control() {
             self.status = "监视会话不允许发送组合键".into();
@@ -530,6 +562,16 @@ impl SessionWindow {
         };
     }
 
+    /// 往链路塞一条任意命令；返回是否投递成功。
+    fn send_command(&self, cmd: opsdesk_client::LinkCommand) -> bool {
+        let Ok(guard) = self.conn.lock() else {
+            return false;
+        };
+        let Some(link) = guard.as_ref() else {
+            return false;
+        };
+        link.send(cmd)
+    }
     /// 往链路塞一条控制消息；返回是否投递成功。
     fn send_control(&self, msg: opsdesk_client::ControlMessage) -> bool {
         let Ok(guard) = self.conn.lock() else {
@@ -1208,6 +1250,18 @@ impl Render for SessionWindow {
                     .when(can_ctrl, |b| {
                         b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                             this.pull_clipboard();
+                            cx.notify();
+                        }))
+                    }),
+            )
+            .child(
+                gpui_component::button::Button::new("clipboard-push")
+                    .label("推送剪贴板")
+                    .ghost()
+                    .tooltip("把本机剪贴板里的文本写到被控端（只支持文本）")
+                    .when(can_ctrl, |b| {
+                        b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                            this.push_clipboard();
                             cx.notify();
                         }))
                     }),
