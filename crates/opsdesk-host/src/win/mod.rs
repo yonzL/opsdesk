@@ -6,6 +6,7 @@
 
 pub mod capture;
 pub mod clipboard;
+pub mod clipwatch;
 pub mod displays;
 pub mod dpi;
 pub mod dxgi;

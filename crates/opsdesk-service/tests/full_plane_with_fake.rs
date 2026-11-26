@@ -240,7 +240,10 @@ fn screenshot_writes_local_file_and_reports_path() {
 }
 
 #[test]
-fn clip_pull_reports_host_side_offer() {
+fn clip_pull_is_ignored_because_the_host_pushes() {
+    // 被控端现在主动推（会话建立时一次、本机剪贴板每次变化再推一次），
+    // `ClipPull` 若也回一条 `ClipOffer` 就会抢 `clip_seq`：客户端接受先到的那条，
+    // 后一条的 `ClipAccept` 会被状态机判 `ClipSequenceMismatch` 并断连。
     let mut h = Harness::new();
     h.rt.backend
         .clipboard_set(&ClipPayload {
@@ -248,16 +251,12 @@ fn clip_pull_reports_host_side_offer() {
             bytes: b"hello".to_vec(),
         })
         .expect("seed clipboard");
-    match h.call(ControlMessage::ClipPull(ClipPull {})) {
-        ControlMessage::ClipOffer(o) => {
-            assert_eq!(o.owner, 2, "2 = host");
-            assert_eq!(o.seq, 1);
-            assert_eq!(o.items.len(), 1);
-            assert_eq!(o.items[0].format, 0, "text");
-            assert_eq!(o.items[0].size, 5);
-            assert_eq!(o.items[0].sha256_prefix.len(), 8);
-        }
-        other => panic!("expected ClipOffer, got {other:?}"),
+    h.rt.on_control(ControlMessage::ClipPull(ClipPull {}))
+        .expect("pull must not fail");
+    assert_eq!(h.rt.clip_seq, 0, "拉取不应消耗 offer 序号");
+    match h.client.recv_timeout(std::time::Duration::from_millis(50)) {
+        Err(_) => {}
+        Ok(ev) => panic!("拉取不该有应答，收到的却是 {ev:?}"),
     }
 }
 

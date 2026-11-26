@@ -122,3 +122,103 @@ mod tests {
         }
     }
 }
+
+/// 剪贴板变化监听（Windows）。与会话级的按钮无关：上游都不让用户按按钮，
+/// 系统在内容变化时发 `WM_CLIPBOARDUPDATE`，收到就同步一次。
+#[cfg(windows)]
+pub use watch::Watcher;
+
+#[cfg(windows)]
+mod watch {
+    use std::sync::mpsc::{channel, Receiver, Sender};
+    use std::sync::{Mutex, OnceLock};
+
+    use windows::core::w;
+    use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
+    use windows::Win32::System::DataExchange::AddClipboardFormatListener;
+    use windows::Win32::UI::WindowsAndMessaging::{
+        CreateWindowExW, DefWindowProcW, DispatchMessageW, GetMessageW, RegisterClassW,
+        TranslateMessage, HWND_MESSAGE, MSG, WINDOW_EX_STYLE, WM_CLIPBOARDUPDATE, WNDCLASSW,
+        WS_OVERLAPPED,
+    };
+
+    static SINK: OnceLock<Mutex<Option<Sender<()>>>> = OnceLock::new();
+
+    fn sink() -> &'static Mutex<Option<Sender<()>>> {
+        SINK.get_or_init(|| Mutex::new(None))
+    }
+
+    /// 合并多次通知，调用方每次取一次布尔量即可。
+    pub struct Watcher {
+        rx: Receiver<()>,
+    }
+
+    impl Watcher {
+        pub fn start() -> Option<Self> {
+            let (tx, rx) = channel();
+            *sink().lock().ok()? = Some(tx);
+            std::thread::Builder::new()
+                .name("ui-clip-watch".into())
+                .spawn(run)
+                .ok()?;
+            Some(Self { rx })
+        }
+
+        pub fn changed(&self) -> bool {
+            let mut any = false;
+            while self.rx.try_recv().is_ok() {
+                any = true;
+            }
+            any
+        }
+    }
+
+    fn run() {
+        unsafe {
+            let class = w!("opsdesk-ui-clip-watch");
+            let wc = WNDCLASSW {
+                lpfnWndProc: Some(wndproc),
+                lpszClassName: class,
+                ..Default::default()
+            };
+            if RegisterClassW(&wc) == 0 {
+                return;
+            }
+            let Ok(hwnd) = CreateWindowExW(
+                WINDOW_EX_STYLE(0),
+                class,
+                w!("opsdesk-ui-clip-watch"),
+                WS_OVERLAPPED,
+                0,
+                0,
+                0,
+                0,
+                Some(HWND_MESSAGE),
+                None,
+                None,
+                None,
+            ) else {
+                return;
+            };
+            if AddClipboardFormatListener(hwnd).is_err() {
+                return;
+            }
+            let mut msg = MSG::default();
+            while GetMessageW(&mut msg, None, 0, 0).as_bool() {
+                let _ = TranslateMessage(&msg);
+                DispatchMessageW(&msg);
+            }
+        }
+    }
+
+    unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
+        if msg == WM_CLIPBOARDUPDATE {
+            if let Ok(mut guard) = sink().lock() {
+                if let Some(tx) = guard.as_ref() {
+                    let _ = tx.send(());
+                }
+            }
+        }
+        unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+}

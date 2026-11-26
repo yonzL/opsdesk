@@ -2511,3 +2511,26 @@ typed: opsdesk 测试
 | 3 | 1024x768 | 23 / 495659 |
 
 被控端审计里对应四条 `video.start`，`target` 分别是 `display=0`、`display=1`、`display=2`、`display=3`。
+
+## 50. 剪贴板是事件驱动的，不是按钮
+
+两端都不该让用户按"推送/拉取"。上游这么做的：RustDesk 在 `src/client.rs:1957` 由 `ClipboardEvent::Changed` 驱动 `check_clipboard(true)`（监听线程 `loop { rx_cb_result.recv_timeout(CLIPBOARD_INTERVAL) }`，见 `:1954-1975`），内容一变就比对并自动发 `Clipboard` 消息；FreeRDP 的 cliprdr 同理，靠系统的剪贴板通知。
+
+我们的实现分三层：
+
+| 层 | 做什么 |
+|---|---|
+| `crates/opsdesk-host/src/win/clipwatch.rs` | `Watcher`：`RegisterClassW` + `CreateWindowExW(… HWND_MESSAGE …)` + `AddClipboardFormatListener`，在 `WM_CLIPBOARDUPDATE` 时往 `SINK` 里塞一个 `()`；`changed()` 把多次通知压成一个布尔量 |
+| `HostBackend::clipboard_changed` | 被控端的 OS 层接口。`Win32Host` 懒启动上面那个监听；`FakeHost` 用可手动置位的标记（测试用） |
+| `HostRuntime::on_tick` | 变了就读内容、算哈希，与 `last_local_clip` 不同才 `offer_local_clip`；`clip_seq` 自增、先让状态机认账再发 |
+
+控制端对应 `crates/opsdesk-ui/src/infra/clipboard.rs` 的 `Watcher`（同一套消息窗口，类名不同），由会话窗自己的 16 ms 循环驱动 `sync_local_clipboard()`，**没有工具栏按钮**。
+
+三条约束：
+
+- **回声抑制**：写进来的内容也会触发本机通知。收到 `ClipData` 并写进本机剪贴板之后，要把那份内容的哈希记进 `last_clip_hash`（控制端）/ `last_local_clip`（被控端），否则两端会来回弹。
+- **会话建立时先推一次**：控制端连上来时被控端剪贴板里可能早就有东西，等它"变化"是等不到的，所以 `last_local_clip.is_none()` 也走一次。
+- **只传文本**：`format == 0`。图片与文件的格式编号两端还没对齐，先不做。
+- **`ClipPull` 不再应答**：被控端主动推之后，`serve_clip_pull` 只记一行 debug 就返回。它若真的再发一条 `ClipOffer`，就会与刚推出去的那条抢 `clip_seq`——客户端接受先到的，后一条的 `ClipAccept` 会被状态机判 `ClipSequenceMismatch` 并断连。序号只能有一个权威来源。
+
+验证：`crates/opsdesk-service/tests/quic_clip_autosync.rs` 在真 QUIC 上让被控端"复制"150 KiB 文本，控制端**不发任何请求**就收到 `ClipOffer{owner:2}`、接受后逐块校验一致；同一份内容再"复制"一次不会重复 offer。

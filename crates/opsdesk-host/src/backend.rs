@@ -40,6 +40,22 @@ pub trait HostBackend: Send + Sync + 'static {
     /// DXGI 这条路径的缓冲本来就在我们手里，收回去就不用每帧新分配 7.5 MB、
     /// 也不用把抓好的画面再克隆一份。默认实现什么也不做：后端不关心缓冲
     /// 复用时不必实现它。
+    /// 系统剪贴板自上次调用以来变过没有。默认 `false`（后端不支持通知）。
+    ///
+    /// 上游都不让用户按按钮：RustDesk 监听 `WM_CLIPBOARDUPDATE`，FreeRDP 的
+    /// cliprdr 同理。这条信号就是"同步一次"的触发器，读内容与去重由调用方做。
+    fn clipboard_changed(&mut self) -> bool {
+        false
+    }
+
+    /// 这个选择器下，"抓到了一帧"是不是就等价于"画面变了"。
+    ///
+    /// DXGI 只在有新的呈现时返回（没变化时 `capture` 报 `VideoStalled`），所以
+    /// 抓到即变化，上层不必再拿 7.5 MB 去 memcmp；GDI 没有这个信号，只能比像素。
+    fn arrival_implies_change(&self, _sel: DisplaySelector) -> bool {
+        false
+    }
+
     fn recycle_frame(&mut self, frame: Frame) {
         let _ = frame;
     }

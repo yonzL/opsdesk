@@ -117,6 +117,12 @@ pub struct SessionWindow {
     intent: Intent,
     /// 默认所有屏（决策 S4：默认所有屏）
     monitors: Monitors,
+    /// 本机剪贴板变化监听。上游都不让用户按按钮：系统在内容变化时通知一次，
+    /// 这里收到就把本机内容推给被控端。
+    clip_watch: Option<crate::infra::clipboard::Watcher>,
+    /// 上一次"同步过"的剪贴板内容哈希（推出去的或写进来的）。写进来那一次也会
+    /// 触发本机通知，必须靠它认出来并忽略，否则两端来回弹。
+    last_clip_hash: Option<u64>,
     /// 默认适应窗口
     scale: Scale,
     /// 已连接？（协议未接时恒为 false）
@@ -261,6 +267,14 @@ fn now_us() -> u64 {
         .unwrap_or(0)
 }
 
+/// 内容哈希：只用于"这份剪贴板我同步过没有"，不需要抗碰撞。
+fn hash64(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
+}
+
 impl SessionWindow {
     pub fn new(
         target: String,
@@ -290,6 +304,8 @@ impl SessionWindow {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            clip_watch: None,
+            last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
@@ -490,20 +506,39 @@ impl SessionWindow {
     ///
     /// 拉回来之后由 `Link` 在后台线程里走完 `ClipOffer`/`ClipAccept`/`ClipData`，
     /// UI 只在 `LinkEvent::Clipboard` 到达时把字节写进本机剪贴板。
-    fn pull_clipboard(&mut self) {
-        if !self.connected {
-            self.status = "未连接，无法拉取剪贴板".into();
-            return;
+    /// 连上之后起剪贴板监听。只起一次；已经在跑就不重复起。
+    fn start_clip_watch(&mut self) {
+        if self.clip_watch.is_none() {
+            self.clip_watch = crate::infra::clipboard::Watcher::start();
         }
-        let sent = self.send_control(opsdesk_client::ControlMessage::ClipPull(
-            opsdesk_client::ClipPull {},
-        ));
-        self.status = if sent {
-            "正在拉取被控端剪贴板…".into()
-        } else {
-            "拉取失败：链路已断".into()
-        };
     }
+
+    /// 本机剪贴板变了就推给被控端。上行只支持文本（图片/文件的格式编号两端还没对齐）。
+    fn sync_local_clipboard(&mut self) -> bool {
+        let Some(w) = self.clip_watch.as_ref() else {
+            return false;
+        };
+        if !w.changed() {
+            return false;
+        }
+        if !self.can_control() {
+            return false;
+        }
+        let Ok(text) = crate::infra::clipboard::get_text() else {
+            return false;
+        };
+        if text.is_empty() {
+            return false;
+        }
+        let h = hash64(text.as_bytes());
+        if self.last_clip_hash == Some(h) {
+            return false;
+        }
+        self.last_clip_hash = Some(h);
+        self.push_clipboard();
+        true
+    }
+
     /// 把本机剪贴板里的文本推给被控端（上行）。
     ///
     /// 只推文本：图片/文件的格式编号在两端还没有对齐的约定，先不碰。
@@ -848,6 +883,9 @@ impl SessionWindow {
 
     /// 把链路事件取干（单次最多 8 条，避免长帧把 UI 线程占住）。返回画面是否更新。
     fn drain_link_events(&mut self) -> bool {
+        // 剪贴板是"事件驱动"的：本机一变就推，不靠按钮。放在这里是因为
+        // 会话窗已经有一条 16 ms 的循环在调这个函数，不必再起一条。
+        let clip_pushed = self.sync_local_clipboard();
 
         // 编码线程发现 H.264 参考链断了：请被控端立刻补一个 IDR。
         // 恢复时间从"等下一个 IDR（IDR_INTERVAL=150 ≈ 5 秒）"降到一帧。
@@ -942,8 +980,7 @@ impl SessionWindow {
                     crate::infra::input_hook::set_remote_size(w, h);
                     self.status = format!("已连接 {w}×{h}");
                     // 连上就同步一次：被控端此刻的剪贴板内容，用户不必先点按钮。
-                    self.pull_clipboard();
-                    // H.264 解码器要在后台线程里建：`connect` 已经把 CodecConfig
+                            // H.264 解码器要在后台线程里建：`connect` 已经把 CodecConfig
                     // 吃掉了，extradata 只能从这里带下来。
                     if let Some(tx) = &self.frame_tx {
                         let _ = tx.try_send(FrameWork::Init {
@@ -968,6 +1005,8 @@ impl SessionWindow {
                                 let n = text.chars().count();
                                 match crate::infra::clipboard::set_text(&text) {
                                     Ok(()) => {
+                                        self.last_clip_hash = Some(hash64(text.as_bytes()));
+                                        self.start_clip_watch();
                                         tracing::info!(chars = n, "剪贴板下行：已写入本机剪贴板");
                                         self.status = format!("已同步被控端剪贴板（{n} 字符）");
                                     }
@@ -1043,6 +1082,10 @@ impl SessionWindow {
                     changed = true;
                 }
             }
+        }
+        if clip_pushed {
+            self.status = "已把本机剪贴板推给被控端".into();
+            return true;
         }
         changed
     }
@@ -1263,30 +1306,6 @@ impl Render for SessionWindow {
                         this.scale = this.scale.next();
                         cx.notify();
                     })),
-            )
-            .child(
-                gpui_component::button::Button::new("clipboard")
-                    .label("拉取剪贴板")
-                    .ghost()
-                    .tooltip("把被控端剪贴板里的文本取到本机（连上时会自动拉一次）")
-                    .when(can_ctrl, |b| {
-                        b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.pull_clipboard();
-                            cx.notify();
-                        }))
-                    }),
-            )
-            .child(
-                gpui_component::button::Button::new("clipboard-push")
-                    .label("推送剪贴板")
-                    .ghost()
-                    .tooltip("把本机剪贴板里的文本写到被控端（只支持文本）")
-                    .when(can_ctrl, |b| {
-                        b.on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                            this.push_clipboard();
-                            cx.notify();
-                        }))
-                    }),
             )
             .child(
                 gpui_component::button::Button::new("cad")
@@ -1759,6 +1778,8 @@ mod tests {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            clip_watch: None,
+            last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
@@ -1807,6 +1828,8 @@ mod tests {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            clip_watch: None,
+            last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,

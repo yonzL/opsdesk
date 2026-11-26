@@ -32,6 +32,10 @@ pub struct Win32Host {
     force_dxgi: bool,
     /// 上一帧归还的像素缓冲，下次抓屏直接复用（省一次 7.5 MB 分配 + 克隆）。
     spare: Option<Vec<u8>>,
+    /// 剪贴板变化监听（懒启动，见 `clipboard_changed`）。
+    /// 包在 `Mutex` 里是因为 `mpsc::Receiver` 不是 `Sync`，而 `HostBackend` 要求
+    /// 后端整体 `Sync`（会话线程之外还会被别的线程借用）。
+    clip_watch: Option<std::sync::Mutex<crate::win::clipwatch::Watcher>>,
 }
 
 impl Win32Host {
@@ -41,6 +45,7 @@ impl Win32Host {
             root: root.into(),
             dup: std::sync::Mutex::new(None),
             spare: None,
+            clip_watch: None,
             force_dxgi: false,
         }
     }
@@ -171,6 +176,26 @@ impl HostBackend for Win32Host {
             .map_err(|e| HostError::Io(e.to_string()))?;
         let flag = stop.clone();
         Ok(WatchHandle::new(move || flag.store(true, Ordering::Relaxed)))
+    }
+
+    fn clipboard_changed(&mut self) -> bool {
+        // 第一次问的时候才起监听线程：不碰剪贴板的会话（比如纯文件传输）不必背这个线程。
+        if self.clip_watch.is_none() {
+            self.clip_watch = super::clipwatch::Watcher::start().map(std::sync::Mutex::new);
+        }
+        self.clip_watch
+            .as_ref()
+            .and_then(|w| w.lock().ok().map(|w| w.changed()))
+            .unwrap_or(false)
+    }
+
+    fn arrival_implies_change(&self, sel: DisplaySelector) -> bool {
+        // 与 `capture` 里的 `want_dxgi` 是同一套条件：`All` 的 id 是 0、不对应任何
+        // DXGI 输出，只能回退 GDI，而 GDI 拿不到"这一格没变"的信号。
+        if matches!(sel, DisplaySelector::All) {
+            return false;
+        }
+        self.force_dxgi || std::env::var_os("OPSDESK_GDI").is_none()
     }
 
     fn recycle_frame(&mut self, frame: Frame) {

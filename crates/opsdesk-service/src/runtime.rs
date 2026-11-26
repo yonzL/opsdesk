@@ -139,6 +139,9 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub upgrade_next_check: Instant,
     /// 速率窗口的起点。每秒把"实际推了多少帧"打一次日志：判据看这个数，
     /// 不看探针的 fps（探针只数到达的 AU，网络与对端调度都会影响它）。
+    /// 本机剪贴板内容的哈希：上一次"推出去"或"写进来"的内容。用来去重——
+    /// 把远端内容写进本机剪贴板同样会触发系统通知，那一次必须忽略，否则两端互相回推。
+    pub last_local_clip: Option<u64>,
     pub rate_start: Instant,
     /// 本窗口内已发出的帧数。
     pub rate_sent: u32,
@@ -197,6 +200,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             still_last_sent: None,
             pending_upgrade: None,
             upgrade_next_check: Instant::now(),
+            last_local_clip: None,
             rate_start: Instant::now(),
             rate_sent: 0,
             rate_skipped: 0,
@@ -441,7 +445,12 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             bytes: std::mem::take(&mut inc.buf),
         };
         match self.backend.clipboard_set(&payload) {
-            Ok(()) => self.reply(ControlMessage::ClipDone(aerlyn_wire::ClipDone { seq: inc.seq })),
+            Ok(()) => {
+                // 这一次写入会触发本机剪贴板通知；记下哈希，别把它当成"用户复制了
+                // 新东西"再推回去——否则两端会来回弹。
+                self.last_local_clip = Some(hash64(&payload.bytes));
+                self.reply(ControlMessage::ClipDone(aerlyn_wire::ClipDone { seq: inc.seq }))
+            }
             Err(e) => self.reply_error(inc.seq, &e),
         }
     }
@@ -942,37 +951,34 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         self.send_clip_chunk()
     }
 
-    fn serve_clip_pull(&mut self) -> Result<(), ErrorCode> {
-        let payload: Option<ClipPayload> = match self.backend.clipboard_get() {
-            Ok(p) => p,
-            Err(e) => return self.reply_error(0, &e),
-        };
-        let items = match payload {
-            // `ClipOffer::validate` 要求 items 非空（协议 §9），所以"剪贴板为空"
-            // 没有合法应答。保持静默，由客户端按超时处理——与产品口径
-            // 「取不到就显示 --」一致。协议若要表达空，需要一条新消息。
-            None => {
-                log::debug!("clip_pull: clipboard empty, ClipOffer would be invalid, staying silent");
-                return Ok(());
-            }
-            Some(p) => vec![ClipItem {
-                format: p.format.code(),
-                size: p.bytes.len() as u32,
-                sha256_prefix: sha256_prefix(&p.bytes),
-            }],
-        };
+    /// 把本机剪贴板的当前内容作为 offer 推给控制端（`owner = 2`）。
+    ///
+    /// 与 `serve_clip_pull` 的区别只在触发方式：那个是控制端问一次答一次，
+    /// 这个是本机内容变了主动推。里面维护 `clip_seq` 的写法必须与之一致——
+    /// 发送方自己也要在机器里记下 seq，否则对方回的 `ClipAccept` 会被判越界。
+    fn offer_local_clip(&mut self, payload: &ClipPayload) -> Result<(), ErrorCode> {
         self.clip_seq = self.clip_seq.wrapping_add(1);
         let offer = ControlMessage::ClipOffer(ClipOffer {
             seq: self.clip_seq,
-            owner: 2, // 2 = host（协议 §9）
-            items,
+            owner: 2,
+            items: vec![ClipItem {
+                format: payload.format.code(),
+                size: payload.bytes.len() as u32,
+                sha256_prefix: sha256_prefix(&payload.bytes),
+            }],
         });
-        // 发送方也要在机器里记下这条 seq：协议把 `ClipAccept`/`ClipDone` 的
-        // 序号校验放在接收侧（`machine.rs` 的 `ClipSequenceMismatch`），
-        // 我们若只在自己的 `clip_seq` 字段里记，机器会认为"我从没发过 offer"，
-        // 于是把对方合法的 `ClipAccept` 判成越界。
         let _ = self.io.machine_mut().handle(&offer);
         self.reply(offer)
+    }
+
+    fn serve_clip_pull(&mut self) -> Result<(), ErrorCode> {
+        // 被控端现在主动推：会话建立时推一次、本机剪贴板每次变化再推一次
+        // （`offer_local_clip`）。`ClipPull` 于是只剩"我也想要"的语义，真的去
+        // 应答会再自增一次 `clip_seq`，与刚发出的那条抢序号——客户端接受先到的
+        // 那条，后一条的 `ClipAccept` 就会被状态机判 `ClipSequenceMismatch`
+        // 并断连。协议的 `clip_seq` 只能有一个权威来源，这里保持静默。
+        log::debug!("clip_pull: 被控端主动推送，忽略拉取请求");
+        Ok(())
     }
 
     fn serve_screenshot(&mut self, s: &Screenshot) -> Result<(), ErrorCode> {
@@ -1288,6 +1294,24 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 return Ok(TickOutcome::Reboot);
             }
         }
+        // 剪贴板自动同步：本机剪贴板一变就把内容推给控制端。上游（RustDesk 的
+        // `check_clipboard`、FreeRDP 的 cliprdr）都不靠用户按按钮，而是监听系统的
+        // `WM_CLIPBOARDUPDATE`。这里只做"变了 → 发一条 offer"，接受与否在对端。
+        // `last_local_clip` 有值之前（会话刚建立）先无条件看一次：控制端连上来时
+        // 被控端剪贴板里可能早就有内容，等它"变化"是等不到的。
+        let changed = self.backend.clipboard_changed() || self.last_local_clip.is_none();
+        if changed {
+            if let Ok(Some(payload)) = self.backend.clipboard_get() {
+                let h = hash64(&payload.bytes);
+                if self.last_local_clip != Some(h) {
+                    self.last_local_clip = Some(h);
+                    if let Err(code) = self.offer_local_clip(&payload) {
+                        log::warn!("剪贴板上行 offer 失败：{code:?}");
+                    }
+                }
+            }
+        }
+
         let Some(mut v) = self.video.take() else {
             return Ok(TickOutcome::Idle);
         };
@@ -1330,7 +1354,12 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         // 约 0.2 ms），比编码的 14–28 ms 便宜两个数量级。
         // 静止也不能一直不发：客户端等不到帧会判参考链断，
         // 所以每隔 `STILL_RESEND` 至少补一帧。
-        let still = self.still_prev.as_deref() == Some(fitted.pixels.as_slice());
+        //
+        // DXGI 那一路不需要比：抓屏只在"有新的呈现"时返回（没变化直接报
+        // `VideoStalled`），所以抓到即变化，省掉一次 7.5 MB 的 memcmp 与一次
+        // 同样大小的缓冲维护。GDI（`All`）没有这个信号，只能比像素。
+        let arrival = self.backend.arrival_implies_change(v.display);
+        let still = !arrival && self.still_prev.as_deref() == Some(fitted.pixels.as_slice());
         if still {
             let resend_due = self
                 .still_last_sent
@@ -1344,11 +1373,14 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         }
         // 复用同一块缓冲写回，而不是每帧 `clone()` 一次 7.5 MB：
         // 克隆会走一次分配 + 一次释放，占用堆的同时把 2–3 ms 摊在关键路径上。
-        match self.still_prev.as_mut() {
-            Some(prev) if prev.len() == fitted.pixels.len() => {
-                prev.copy_from_slice(&fitted.pixels);
+        // 抓屏已经保证"抓到即变化"时不必维护这份基准，等于每帧再省 7.5 MB 拷贝。
+        if !arrival {
+            match self.still_prev.as_mut() {
+                Some(prev) if prev.len() == fitted.pixels.len() => {
+                    prev.copy_from_slice(&fitted.pixels);
+                }
+                _ => self.still_prev = Some(fitted.pixels.clone()),
             }
-            _ => self.still_prev = Some(fitted.pixels.clone()),
         }
         self.still_last_sent = Some(now);
 
@@ -1799,4 +1831,12 @@ fn translate_input(ev: &aerlyn_wire::data::InputEvent) -> Option<opsdesk_host::I
             y: *y as i32,
         },
     })
+}
+
+/// 内容哈希：只用来判断"这份剪贴板我处理过没有"，不需要抗碰撞。
+fn hash64(bytes: &[u8]) -> u64 {
+    use std::hash::{Hash, Hasher};
+    let mut h = std::collections::hash_map::DefaultHasher::new();
+    bytes.hash(&mut h);
+    h.finish()
 }

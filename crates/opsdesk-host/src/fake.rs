@@ -12,7 +12,7 @@ use std::sync::{Arc, Mutex};
 use crate::backend::HostBackend;
 use crate::error::HostError;
 use crate::types::{
-    ClipPayload, DesktopState, Display, DisplaySelector, FileEntry, FileStat, Frame, Injected,
+    ClipFormat, ClipPayload, DesktopState, Display, DisplaySelector, FileEntry, FileStat, Frame, Injected,
     InputEvent, PixelFormat, SessionInfo, ShotFormat, WatchHandle,
 };
 
@@ -20,6 +20,8 @@ struct State {
     displays: Vec<Display>,
     frame_no: u32,
     clip: Option<ClipPayload>,
+    /// 本机剪贴板"刚变过"。真实后端由系统通知驱动，这里由测试手动置位。
+    clip_changed: bool,
     injected: Vec<InputEvent>,
     sas_count: u32,
     /// 注入时模拟丢弃的条数（默认 0）
@@ -61,6 +63,16 @@ impl ClipboardSink {
     /// 被控端剪贴板当前内容（无人设置过就是 `None`）。
     pub fn get(&self) -> Option<ClipPayload> {
         self.state.lock().expect("fake host lock").clip.clone()
+    }
+
+    /// 模拟"被控端有人复制了一段文本"：内容换掉，并让本机剪贴板标记为刚变过。
+    pub fn set_text(&self, text: &str) {
+        let mut st = self.state.lock().expect("fake host lock");
+        st.clip = Some(ClipPayload {
+            format: ClipFormat::Text,
+            bytes: text.as_bytes().to_vec(),
+        });
+        st.clip_changed = true;
     }
 }
 
@@ -105,6 +117,7 @@ impl FakeHost {
                 ],
                 frame_no: 0,
                 clip: None,
+            clip_changed: false,
                 injected: Vec::new(),
                 sas_count: 0,
                 drop_every: 0,
@@ -244,6 +257,13 @@ impl HostBackend for FakeHost {
             applied += 1;
         }
         Ok(Injected { applied, dropped })
+    }
+
+    fn clipboard_changed(&mut self) -> bool {
+        let mut st = self.state.lock().expect("fake host lock");
+        let changed = st.clip_changed;
+        st.clip_changed = false;
+        changed
     }
 
     fn clipboard_get(&mut self) -> Result<Option<ClipPayload>, HostError> {

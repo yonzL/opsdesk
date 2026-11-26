@@ -316,9 +316,8 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 按"能不能在真机上跑出判据"排序，六条，全部不需要动 `aerlyn-wire`：
 
-1. ✅ **剪贴板上行**（M5 剩余一半）。会话窗新增「推送剪贴板」：读本机文本剪贴板 → `LinkCommand::Clipboard` → `ClipOffer{owner:1}` → 被控端回 `ClipAccept` → 按 credit 分块送 `ClipData` → `ClipDone`。集成测试 `crates/opsdesk-service/tests/quic_clip_uplink.rs` 在真 QUIC 上把 153,611 字节推到 `FakeHost` 的剪贴板并逐字节比对一致。
+1. ✅ **剪贴板双向自动同步**（M5 剩余一半）。不再有按钮：被控端用 `AddClipboardFormatListener` 监听 `WM_CLIPBOARDUPDATE`，内容一变就 `ClipOffer{owner:2}` 推给控制端；控制端同样监听本机剪贴板，一变就 `LinkCommand::Clipboard` → `ClipOffer{owner:1}` 送上行。两端都用内容哈希抑制回声，会话建立时各推一次当前内容。集成测试 `crates/opsdesk-service/tests/quic_clip_uplink.rs`（153,611 字节上行）与 `quic_clip_autosync.rs`（150 KiB 下行、无需任何请求、重复内容不重复推）在真 QUIC 上验过。
 
-   两个坑都已写成注释：状态机必须看到自己发出的 offer（否则对端回的 `ClipAccept` 被判越界，下行那次就是这么坏的）；第一块必须在等 ack 之前就发出去，被控端只会准备接收、不会主动索要。
 2. ✅ **多屏采集与切换**（M5 剩余一半）。虚拟机上接三台 1024×768 显示器，用 `--probe-monitor N` 逐块取证：`display=1/2/3` 的 `ready` 都是 `1024x768`、帧字节数各不相同（70468 / 76035 / 495659），`display=0` 是所有屏包围盒 `1920x480`，被控端审计里四条 `video.start` 分别记着 `display=0/1/2/3`。
 
    顺带修掉一个真缺陷：`All` 的 id 是 0、不对应任何 DXGI 输出，`Duplicator::new_for` 每帧都失败并重建 D3D11 设备，多屏机器上 4 秒一帧都出不来（`frames=0`）；现在 `All` 直接走 GDI，改后同一轮 `frames=3`。会话窗的「单屏/所有屏」按钮以前只改本地状态、不发 `VideoConfig`，现在切完立刻重发一条，被控端替换流会话，是热切换。
