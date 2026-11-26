@@ -91,7 +91,7 @@ OpenH264 在这台机器上比微软的软件 MFT 慢 3.4 倍，切片线程也�
 
 ## 硬件编码
 
-`H264Encoder` 如实探测编码器身份：读 `MFT_FRIENDLY_NAME_Attribute`，按名字里的 `NVIDIA`/`AMD`/`Intel`/`Quick Sync`/`NVENC`/`AMF` 判硬件，`VideoReady.hw` 上报真实值。本机选中 `H264 Encoder MFT`（软件），`hw = false`，与事实一致。
+`H264Encoder` 如实探测编码器身份：读 `MFT_FRIENDLY_NAME_Attribute`，按名字里的 `NVIDIA`/`AMD`/`Intel`/`Quick Sync`/`NVENC`/`AMF` 判硬件，`VideoReady.hw` 上报真实值。本机选中 `H264 Encoder MFT`（软件），`hw = false`，与事实一致。这个值一路带到控制端：`LinkEvent::Ready.hw` → 会话窗 HUD 的「编码 软件 / 编码 硬件」，`--probe` 也打 `ready : 1728x1080 codec=0 hw=false`。
 
 **枚举不是障碍，激活才是。** `cargo test -p opsdesk-media dump_encoder_mfts -- --ignored --nocapture` 打印四种标志组合：
 

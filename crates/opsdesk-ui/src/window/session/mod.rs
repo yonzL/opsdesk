@@ -141,6 +141,8 @@ pub struct SessionWindow {
     last_render_ms: u64,
     /// 远端画面分辨率
     frame_size: Option<(u32, u32)>,
+    /// 被控端的编码器是不是硬件实现（`VideoReady.hw`，未知时为 `None`）
+    encoder_hw: Option<bool>,
     /// 常开连接（画面、输入、控制消息都走这一条 QUIC 连接）
     conn: std::sync::Arc<std::sync::Mutex<Option<opsdesk_client::Link>>>,
     /// 画面区实际矩形（由 canvas 在绘制时写入，用于把鼠标位置映射到远端像素）
@@ -287,6 +289,7 @@ impl SessionWindow {
             frame_path: None,
             last_render_ms: 0,
             frame_size: None,
+            encoder_hw: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
@@ -866,10 +869,12 @@ impl SessionWindow {
                     width,
                     height,
                     codec,
+                    hw,
                     extradata,
                     ..
                 } => {
                     let (w, h) = (width as u32, height as u32);
+                    self.encoder_hw = Some(hw);
                     tracing::info!(w, h, codec, extra = extradata.len(), "会话：画面就绪");
                     self.frame_size = Some((w, h));
                     crate::infra::input_hook::set_remote_size(w, h);
@@ -1256,6 +1261,16 @@ impl Render for SessionWindow {
                     .text_xs()
                     .text_color(faint)
                     .child(format!("意图 {}", self.intent.label())),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.encoder_hw {
+                        Some(true) => "编码 硬件".to_string(),
+                        Some(false) => "编码 软件".to_string(),
+                        None => "编码 —".to_string(),
+                    }),
             )
             .child(
                 div()
@@ -1667,6 +1682,7 @@ mod tests {
             frame_path: None,
             last_render_ms: 0,
             frame_size: None,
+            encoder_hw: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,
@@ -1714,6 +1730,7 @@ mod tests {
             frame_path: None,
             last_render_ms: 0,
             frame_size: None,
+            encoder_hw: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
             fps: None,

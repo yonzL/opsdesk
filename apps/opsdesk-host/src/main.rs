@@ -421,10 +421,10 @@ fn probe_cli(
     let mut displayed = 0usize;
     while Instant::now() < deadline {
         match link.recv_timeout(Duration::from_millis(200)) {
-            Some(opsdesk_client::LinkEvent::Ready { width, height, codec: c, .. }) => {
+            Some(opsdesk_client::LinkEvent::Ready { width, height, codec: c, hw, .. }) => {
                 size = (width as u32, height as u32);
                 codec = c;
-                println!("ready : {width}x{height} codec={c}");
+                println!("ready : {width}x{height} codec={c} hw={hw}");
             }
             Some(opsdesk_client::LinkEvent::Frame { payload, .. }) => {
                 frames += 1;

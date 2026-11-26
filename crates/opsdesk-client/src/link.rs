@@ -247,6 +247,9 @@ pub enum LinkEvent {
         width: u16,
         height: u16,
         codec: u8,
+        /// 被控端的编码器是不是硬件实现（`VideoReady.hw`，由 host 端按
+        /// `MFT_FRIENDLY_NAME_Attribute` 判，不是枚举标志反推）。
+        hw: bool,
         /// `CodecConfig.extradata`（H.264 是 Annex B 的 SPS+PPS；RAW 为空）。
         ///
         /// 必须在这里带出来：`ClientSession::connect` 会等 `VideoReady` **和**
@@ -563,6 +566,7 @@ fn run_session(
         width: session.ready.width,
         height: session.ready.height,
         codec: session.ready.codec,
+        hw: session.ready.hw,
         extradata: session.codec_config.extradata.clone(),
         cert_fp,
     });
