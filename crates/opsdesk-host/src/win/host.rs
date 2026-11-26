@@ -98,6 +98,7 @@ impl Win32Host {
                     scale: 100,
                     primary: false,
                     name: "all".into(),
+                    key: 0,
                 })
             }
         }

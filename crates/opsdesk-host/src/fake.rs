@@ -103,6 +103,7 @@ impl FakeHost {
                         scale: 100,
                         primary: true,
                         name: "\\\\.\\DISPLAY1".into(),
+                        key: 0,
                     },
                     Display {
                         id: 2,
@@ -113,6 +114,7 @@ impl FakeHost {
                         scale: 150,
                         primary: false,
                         name: "\\\\.\\DISPLAY2".into(),
+                        key: 0,
                     },
                 ],
                 frame_no: 0,

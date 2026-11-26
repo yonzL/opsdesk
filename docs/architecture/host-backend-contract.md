@@ -2552,3 +2552,37 @@ typed: opsdesk 测试
 为什么选 `FileList` 而不是 `InputConfig`：`InputConfig` 在被控端是**忽略**的（不回复），拿不到应答；`FileList` 是唯一"控制端拿到 `FileListing`、监视端拿到 `PolicyDenied`"且**无副作用**的请求（只列收件目录，`limit: 1`）。
 
 验证：`crates/opsdesk-service/tests/quic_role_probe.rs` 两条——控制角色返回 `FileListing`、监视角色返回 `code: 4`。
+
+## 52. 自报口径与稳定身份
+
+两件小事，都是为了让控制端**能核对**而不是只能相信。
+
+### 52.1 `HostStats`：被控端自己数的发送速率
+
+`HostStats{max_fps, actual_fps, accepted_max_kbps, capture_ms, encode_ms, drop_frames, codec}` 每秒发一条（`crates/opsdesk-service/src/runtime.rs` 的帧率统计块，与 `video rate:` 日志同一处）。`actual_fps` 是**上一秒真的发出去了多少帧**，`drop_frames` 是这一秒主动丢掉的（编码槽满、静止帧、抓屏失败）。
+
+在这之前，"多少帧"只有一个来源：控制端数自己收到了几个 `Frame`。它把三件事混成一件——编码器出帧、网络、解码。现在 `--probe` 一轮里同时打印：
+
+```
+host   : sent=36/s drop=5 capture=42ms encode=19ms
+summary: arrived=14.2/s sent=37/s
+```
+
+`sent` 是被控端自报，`arrived` 是我们收到的。两个数差得远就说明丢在链路或解码，而不是编码器没干活；本机回环上 `arrived` 明显低于 `sent`，是因为探测进程与编码器抢同一台机器的 CPU。
+
+`HostStats` 在 1.1.0 就定义了，只是一直没人发——`send_host_stats` 存在但从未被调用。
+
+### 52.2 `display_key`：跨序号、跨几何变化稳定的身份
+
+`DisplayInfo.display_key` 是 1.2.x 新增的字段，取显示器设备路径的哈希：
+
+```
+GDI 名字                            显示器设备路径
+\\.\DISPLAY1                    \\?\DISPLAY#DEL41B3#5&2b1f...
+```
+
+路径来自 `QueryDisplayConfig`：`DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME` 给 GDI 名字，`DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME` 给 `monitorDevicePath`，两者按 `path.sourceInfo.adapterId/id` 对齐（`crates/opsdesk-host/src/win/displays.rs` 的 `device_paths()`）。哈希是 FNV-1a 64 小写归一，结果为 0 时改成 1——协议里 0 表示"未知"。
+
+为什么不能只用 `\\.\DISPLAYn`：这个名字是序号分配的，插拔一块屏之后同一块物理屏可能变成 `DISPLAY2`。`DisplaySelector::Index(n)` 按序号选屏，热插拔后就会选错；拿到 `display_key` 之后才能把"上次看的那块屏"记下来并在下次对上。
+
+取不到设备路径（旧驱动、远程会话）时报 0，不猜。

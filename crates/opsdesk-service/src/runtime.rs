@@ -15,6 +15,7 @@ use aerlyn_wire::{
     channel::CH_VIDEO, media::MediaHeader, plane::type_id, AdjustReason, ClipItem, ClipOffer,
     Codec, ControlMessage, DisplayInfo, DisplayList, ErrorCode, ErrorInfo, ErrorReply, FileAccept,
     FileDelete, FileEntry as WireFileEntry, FileListing, FileMkdir, FileMeta, FileOffer, FileRename,
+    HostStats,
     OkReply, Ping, PlanePriorities, Pong, Role, Saved, Screenshot, SessionInfo as WireSessionInfo,
     VideoAdjusted, VideoConfig,
 };
@@ -147,6 +148,11 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub rate_sent: u32,
     /// 本窗口内主动丢掉的帧数（编码槽满、静止帧、抓屏失败）。
     pub rate_skipped: u32,
+    /// 上一帧的抓屏与编码耗时（毫秒），随 `HostStats` 发给控制端。
+    pub last_capture_ms: u16,
+    pub last_encode_ms: u16,
+    /// 本次会话协商到的码率上限（`VideoConfig.max_kbps`），只用于 `HostStats`。
+    pub video_kbps: u32,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 被控端权威审计。`None` 表示不记（测试与前台调试默认不落地）。
@@ -203,6 +209,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             last_local_clip: None,
             rate_start: Instant::now(),
             rate_sent: 0,
+            last_capture_ms: 0,
+            last_encode_ms: 0,
+            video_kbps: 0,
             rate_skipped: 0,
             force_idr: false,
             audit: None,
@@ -704,9 +713,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                         scale: d.scale,
                         primary: d.primary,
                         name: d.name.clone(),
-                        // 1.2.x 新增的稳定身份：我们的 Display 只有 1 起的序号，
-                        // 没有跨热插拔不变的键，按协议“0 表示未知”上报。
-                        display_key: 0,
+                        // 1.2.x 新增的稳定身份：显示器设备路径的哈希，插拔重排
+                        // 之后仍是同一块屏；取不到时 `Display.key` 就是 0（未知）。
+                        display_key: d.key,
                     })
                     .collect();
                 self.reply(ControlMessage::DisplayList(DisplayList { displays: wire }))
@@ -1147,6 +1156,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         };
         let codec = session.codec;
 
+        self.video_kbps = cfg.max_kbps;
         self.reply(ControlMessage::VideoReady(aerlyn_wire::VideoReady {
             req_id: cfg.req_id,
             display: cfg.display,
@@ -1294,6 +1304,19 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 self.rate_sent as f32 / secs,
                 self.rate_skipped as f32 / secs
             );
+            // 同一秒把被控端自己数的数发给控制端。控制端数的是"到达的 AU"，
+            // 两者一起看才分得清是编码跟不上还是网络/解码跟不上。
+            if let Some(v) = self.video.as_ref() {
+                let _ = self.io.send_control(&ControlMessage::HostStats(HostStats {
+                    max_fps: v.max_fps,
+                    actual_fps: (self.rate_sent as f32 / secs).round().min(f32::from(u16::MAX)) as u16,
+                    accepted_max_kbps: self.video_kbps,
+                    capture_ms: self.last_capture_ms,
+                    encode_ms: self.last_encode_ms,
+                    drop_frames: self.rate_skipped,
+                    codec: if self.encoder.is_some() { 0 } else { 5 },
+                }));
+            }
             self.rate_start = now;
             self.rate_sent = 0;
             self.rate_skipped = 0;
@@ -1355,6 +1378,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         // `capture_ms` 是抓屏实现自己填的，可能只算了 BitBlt 那一段；
         // 这里再量一次整段墙钟，两者对不上就说明计时口径有漏。
         let cap_wall_ms = cap_t0.elapsed().as_secs_f32() * 1000.0;
+        self.last_capture_ms = cap_wall_ms.round().clamp(0.0, f32::from(u16::MAX)) as u16;
         // 16 MiB 的单帧上限是硬约束：超了线上会直接拒收，所以先缩再编
         let (max_w, max_h) = if v.codec == Codec::H264 {
             video::encode_cap()
@@ -1469,6 +1493,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                         fitted.h
                     );
                 }
+                self.last_encode_ms = enc_ms.round().clamp(0.0, f32::from(u16::MAX)) as u16;
                 let frame_id = v.frame_id;
                 self.video = Some(v);
                 return match last {

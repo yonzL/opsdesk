@@ -21,6 +21,7 @@ struct RawMonitor {
     primary: bool,
     name: String,
     dpi: u32,
+    key: u64,
 }
 
 extern "system" fn collect(h: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -> windows::core::BOOL {
@@ -46,6 +47,7 @@ extern "system" fn collect(h: HMONITOR, _dc: HDC, _r: *mut RECT, data: LPARAM) -
         sink.out.push(RawMonitor {
             rect: (r.left, r.top, (r.right - r.left).max(0) as u32, (r.bottom - r.top).max(0) as u32),
             primary: info.monitorInfo.dwFlags & 1 != 0, // MONITORINFOF_PRIMARY
+            key: 0, // 下面按设备路径补
             name,
             dpi: dpi_x.max(1),
         });
@@ -92,6 +94,16 @@ pub fn monitors_uncached() -> Vec<Display> {
         );
     }
     let mut raws = sink.out;
+    // GDI 名字 → 显示器设备路径。`\\.\DISPLAY1` 是序号分配的，插拔会重排；
+    // 设备路径（含型号与端口）才是那块屏的本体。
+    let paths = device_paths();
+    for m in raws.iter_mut() {
+        m.key = paths
+            .iter()
+            .find(|(gdi, _)| gdi.eq_ignore_ascii_case(&m.name))
+            .map(|(_, path)| hash_key(path))
+            .unwrap_or(0);
+    }
     // 主屏最前，其余按 (top, left) 排序：虚拟桌面里副屏坐标可为负
     raws.sort_by_key(|m| (!m.primary, m.rect.1, m.rect.0));
     raws.into_iter()
@@ -106,8 +118,102 @@ pub fn monitors_uncached() -> Vec<Display> {
             scale: ((m.dpi as u64 * 100) / 96).clamp(100, 500) as u16,
             primary: m.primary,
             name: m.name,
+            key: m.key,
         })
         .collect()
+}
+
+/// `QueryDisplayConfig` 给出的 GDI 设备名与显示器设备路径。
+///
+/// `EnumDisplayMonitors` 只给 `\\.\DISPLAYn`，而"哪块物理屏"藏在
+/// `DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath` 里。两张表靠
+/// `DISPLAYCONFIG_SOURCE_DEVICE_NAME.viewGdiDeviceName` 对齐。
+///
+/// 任何一步失败都返回空表，调用方据此报 `key = 0`（未知），不猜。
+fn device_paths() -> Vec<(String, String)> {
+    use windows::Win32::Devices::Display::{
+        DisplayConfigGetDeviceInfo, GetDisplayConfigBufferSizes, QueryDisplayConfig,
+        DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME, DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+        DISPLAYCONFIG_DEVICE_INFO_HEADER, DISPLAYCONFIG_MODE_INFO, DISPLAYCONFIG_PATH_INFO,
+        DISPLAYCONFIG_SOURCE_DEVICE_NAME, DISPLAYCONFIG_TARGET_DEVICE_NAME, QDC_ONLY_ACTIVE_PATHS,
+    };
+    let mut out = Vec::new();
+    unsafe {
+        let mut n_paths = 0u32;
+        let mut n_modes = 0u32;
+        if GetDisplayConfigBufferSizes(QDC_ONLY_ACTIVE_PATHS, &mut n_paths, &mut n_modes).is_err() {
+            return out;
+        }
+        if n_paths == 0 {
+            return out;
+        }
+        let mut paths = vec![DISPLAYCONFIG_PATH_INFO::default(); n_paths as usize];
+        let mut modes = vec![DISPLAYCONFIG_MODE_INFO::default(); n_modes as usize];
+        if QueryDisplayConfig(
+            QDC_ONLY_ACTIVE_PATHS,
+            &mut n_paths,
+            paths.as_mut_ptr(),
+            &mut n_modes,
+            modes.as_mut_ptr(),
+            None,
+        )
+        .is_err()
+        {
+            return out;
+        }
+        for path in paths.iter().take(n_paths as usize) {
+            // 源：GDI 名字
+            let mut src = DISPLAYCONFIG_SOURCE_DEVICE_NAME::default();
+            src.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_SOURCE_NAME,
+                size: std::mem::size_of::<DISPLAYCONFIG_SOURCE_DEVICE_NAME>() as u32,
+                adapterId: path.sourceInfo.adapterId,
+                id: path.sourceInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut src.header) != 0 {
+                continue;
+            }
+            // 目标：显示器设备路径
+            let mut tgt = DISPLAYCONFIG_TARGET_DEVICE_NAME::default();
+            tgt.header = DISPLAYCONFIG_DEVICE_INFO_HEADER {
+                r#type: DISPLAYCONFIG_DEVICE_INFO_GET_TARGET_NAME,
+                size: std::mem::size_of::<DISPLAYCONFIG_TARGET_DEVICE_NAME>() as u32,
+                adapterId: path.targetInfo.adapterId,
+                id: path.targetInfo.id,
+            };
+            if DisplayConfigGetDeviceInfo(&mut tgt.header) != 0 {
+                continue;
+            }
+            let gdi = String::from_utf16_lossy(
+                &src.viewGdiDeviceName
+                    .iter()
+                    .take_while(|c| **c != 0)
+                    .copied()
+                    .collect::<Vec<u16>>(),
+            );
+            let dev = String::from_utf16_lossy(
+                &tgt.monitorDevicePath
+                    .iter()
+                    .take_while(|c| **c != 0)
+                    .copied()
+                    .collect::<Vec<u16>>(),
+            );
+            if !gdi.is_empty() && !dev.is_empty() {
+                out.push((gdi, dev));
+            }
+        }
+    }
+    out
+}
+
+/// FNV-1a 64，小写归一。结果保证非零（0 在协议里是"未知"）。
+fn hash_key(path: &str) -> u64 {
+    let mut h: u64 = 0xcbf2_9ce4_8422_2325;
+    for b in path.as_bytes() {
+        h ^= u64::from(b.to_ascii_lowercase());
+        h = h.wrapping_mul(0x100_0000_01b3);
+    }
+    if h == 0 { 1 } else { h }
 }
 
 /// 主屏；没有主屏时取第一块。

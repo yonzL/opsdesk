@@ -115,6 +115,9 @@ pub struct SessionWindow {
     key_name: String,
     /// 被控端判定的角色：`Some(true)` 控制、`Some(false)` 监视、`None` 还不知道。
     server_role: Option<bool>,
+    /// 被控端自报的发送帧率与编码耗时（`HostStats`）。`None` 表示还没收到。
+    host_fps: Option<u16>,
+    host_encode_ms: Option<u16>,
     /// 界面意图：控制 / 监视
     intent: Intent,
     /// 默认所有屏（决策 S4：默认所有屏）
@@ -307,6 +310,8 @@ impl SessionWindow {
             frame_size: None,
             encoder_hw: None,
             server_role: None,
+            host_fps: None,
+            host_encode_ms: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -978,6 +983,19 @@ impl SessionWindow {
                     };
                     changed = true;
                 }
+                opsdesk_client::LinkEvent::Stats {
+                    actual_fps,
+                    drop_frames,
+                    capture_ms,
+                    encode_ms,
+                } => {
+                    // 被控端自报：它在一秒里发出了多少帧、丢了几个、抓屏与编码各花多久。
+                    // HUD 的「帧率」是我们收到的，这两个数不同就说明差在链路或解码。
+                    self.host_fps = Some(actual_fps);
+                    self.host_encode_ms = Some(encode_ms);
+                    let _ = (drop_frames, capture_ms);
+                    changed = true;
+                }
                 opsdesk_client::LinkEvent::Ready {
                     width,
                     height,
@@ -1406,9 +1424,12 @@ impl Render for SessionWindow {
                 div()
                     .text_xs()
                     .text_color(faint)
-                    .child(match self.fps {
-                        Some(f) => format!("帧率 {f:.1} fps"),
-                        None => "帧率 —".to_string(),
+                    .child(match (self.fps, self.host_fps) {
+                        // 收到多少 / 被控端发出多少，一起显示才看得出差在哪。
+                        (Some(f), Some(h)) => format!("帧率 {f:.1}/{h} fps"),
+                        (Some(f), None) => format!("帧率 {f:.1} fps"),
+                        (None, Some(h)) => format!("帧率 —{h} fps"),
+                        (None, None) => "帧率 —".to_string(),
                     }),
             )
             .child(
@@ -1805,6 +1826,8 @@ mod tests {
             frame_size: None,
             encoder_hw: None,
             server_role: None,
+            host_fps: None,
+            host_encode_ms: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1856,6 +1879,8 @@ mod tests {
             frame_size: None,
             encoder_hw: None,
             server_role: None,
+            host_fps: None,
+            host_encode_ms: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),

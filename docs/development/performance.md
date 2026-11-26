@@ -120,6 +120,15 @@ OpenH264 在这台机器上比微软的软件 MFT 慢 3.4 倍，切片线程也�
 
 被控端起一个会话跑固定时长，`opsdesk-host --probe <addr> --key <priv.key> --probe-seconds N [--probe-monitor N]` 输出 `result: WxH codec=N frames=N bytes=N fps=N mbps=N`；服务端同时打 `video rate:`（每秒发送速率，判据）与 `video tick:`（每 30 帧的分段耗时，找瓶颈）。
 
+两个口径现在并排打，不用再翻两边的日志——被控端每秒发一条 `HostStats`，probe 收到就打：
+
+```
+host   : sent=36/s drop=5 capture=42ms encode=19ms
+summary: arrived=14.2/s sent=37/s
+```
+
+`sent` 是被控端自己数的发出帧，`arrived` 是探测进程收到的。差得远说明丢在链路或解码，不是编码器没干活。注意 `--probe` 与被控端常抢同一台机器的 CPU，本机回环上 `arrived` 明显偏低；跨机测才接近真实（三屏虚拟机上同一轮是 `arrived=14.3/s sent=19/s`，瓶颈在 GDI 抓屏 66–76 ms）。
+
 `--probe-monitor 0` 是所有屏的包围盒，**只能走 GDI**（包围盒不对应任何 DXGI 输出，抓屏 40–66 ms，帧率掉到 13–26 fps）；要测编码链路的真实上限就用 `--probe-monitor 1` 之类的单屏，那条路走 DXGI。
 
 控制端 HUD 显示的分辨率、帧率、码率、RTT 来自 `LinkEvent::Stats`，与被控端日志同源。

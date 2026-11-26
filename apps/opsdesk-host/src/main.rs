@@ -577,6 +577,7 @@ fn probe_cli(
 
     let deadline = Instant::now() + Duration::from_secs(seconds.max(1));
     let mut frames = 0u64;
+    let mut last_host_fps: Option<u16> = None;
     let mut bytes = 0u64;
     let mut size = (0u32, 0u32);
     let mut codec = 0u8;
@@ -601,6 +602,19 @@ fn probe_cli(
             Some(opsdesk_client::LinkEvent::RoleKnown { can_write }) => {
                 println!("role   : {}", if can_write { "control" } else { "monitor" });
             }
+            Some(opsdesk_client::LinkEvent::Stats {
+                actual_fps,
+                drop_frames,
+                capture_ms,
+                encode_ms,
+            }) => {
+                // 被控端自己数的数字。和 result 行里的 fps 对比才有意义：
+                // 一个是"编码器发出多少"，一个是"我们收到多少"。
+                println!(
+                    "host   : sent={actual_fps}/s drop={drop_frames} capture={capture_ms}ms encode={encode_ms}ms"
+                );
+                last_host_fps = Some(actual_fps);
+            }
             Some(opsdesk_client::LinkEvent::Clipboard { format, bytes }) => {
                 println!("clipboard: format={format} bytes={}", bytes.len());
             }
@@ -612,6 +626,11 @@ fn probe_cli(
         }
     }
     let fps = frames as f64 / seconds.max(1) as f64;
+    // 到达 vs 发出：两者一起看才判得出瓶颈在编码还是链路。
+    match last_host_fps {
+        Some(sent) => println!("summary: arrived={fps:.1}/s sent={sent}/s"),
+        None => println!("summary: arrived={fps:.1}/s sent=? (被控端一条 HostStats 都没发)"),
+    }
     println!(
         "result: {}x{} codec={} frames={} bytes={} fps={:.1} mbps={:.1}",
         size.0,

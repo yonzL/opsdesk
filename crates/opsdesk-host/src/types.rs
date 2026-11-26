@@ -35,7 +35,16 @@ pub struct Display {
     pub scale: u16,
     pub primary: bool,
     /// 设备名，例如 `\\.\DISPLAY1`
+    ///
+    /// 这个名字是**序号分配**的：插拔一块屏之后同一块物理屏可能变成
+    /// `\\.\DISPLAY2`。要认"上次那块屏"得看 [`Display::key`]。
     pub name: String,
+    /// 跨序号、跨几何变化稳定的身份；`0` 表示不知道。
+    ///
+    /// 取显示器设备路径（`DISPLAYCONFIG_TARGET_DEVICE_NAME.monitorDevicePath`，
+    /// 形如 `\\?\DISPLAY#DEL41B3#5&2b1f...`）的哈希。GDI 名字会随插拔重排，
+    /// 设备路径不会。取不到就报 0——协议里 0 就是"未知"，编个假键比说实话更坏。
+    pub key: u64,
 }
 
 impl Display {
@@ -326,6 +335,7 @@ mod tests {
             scale: 100,
             primary: false,
             name: "\\\\.\\DISPLAY2".into(),
+            key: 0,
         }
     }
 

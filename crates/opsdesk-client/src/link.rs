@@ -281,6 +281,17 @@ pub enum LinkEvent {
     /// 发一条 `FileList`（写类请求，会被角色闸门拦），回 `FileListing`
     /// 就是控制权，回 `Error{code = PolicyDenied}` 就是只读。
     RoleKnown { can_write: bool },
+    /// 被控端自报的发送情况（`HostStats`，每秒一条）。
+    ///
+    /// 和"我们收到了多少帧"配着看才有意义：`actual_fps` 是被控端自己数的
+    /// 发出速率，`Frame` 的到达速率是链路 + 解码的结果。两个数对不上时，
+    /// 差值就是网络或解码丢掉的，不是编码器没干活。
+    Stats {
+        actual_fps: u16,
+        drop_frames: u32,
+        capture_ms: u16,
+        encode_ms: u16,
+    },
     /// 其它控制消息（显示器列表、文件列表、错误……）。
     Control(ControlMessage),
     /// 会话结束。之后不会再有事件。
@@ -714,6 +725,21 @@ fn run_session(
                     ControlMessage::Error(err) if err.req_id == ROLE_PROBE_TASK => {
                         log::info!("角色探测：被控端判定为监视（只读），code={}", err.code);
                         if evt_tx.send(LinkEvent::RoleKnown { can_write: false }).is_err() {
+                            return;
+                        }
+                    }
+                    // 被控端每秒自报一次发送情况。它是"编码器有没有在干活"的
+                    // 唯一权威口径，我们自己数的只有到达帧。
+                    ControlMessage::HostStats(stats) => {
+                        if evt_tx
+                            .send(LinkEvent::Stats {
+                                actual_fps: stats.actual_fps,
+                                drop_frames: stats.drop_frames,
+                                capture_ms: stats.capture_ms,
+                                encode_ms: stats.encode_ms,
+                            })
+                            .is_err()
+                        {
                             return;
                         }
                     }
