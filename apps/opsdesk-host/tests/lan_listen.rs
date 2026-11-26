@@ -61,7 +61,7 @@ fn spawn_host(
         tokio::task::spawn_blocking(move || {
             let backend = FakeHost::new();
             let root: PathBuf = backend.root().to_path_buf();
-            serve_conn_with(conn, th, &cfg, &roles, backend, &root)
+            serve_conn_with(conn, th, &cfg, &roles, backend, &root).map(|_| ())
         })
         .await
         .expect("join")

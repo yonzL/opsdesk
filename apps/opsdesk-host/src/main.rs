@@ -13,6 +13,7 @@ use opsdesk_identity::KeyPair;
 
 #[cfg(windows)]
 mod apply_upgrade;
+mod logfile;
 #[cfg(windows)]
 mod service;
 
@@ -20,9 +21,15 @@ mod service;
 const DEFAULT_INBOX: &str = r"C:\opsDesk\inbox";
 
 fn main() -> anyhow::Result<()> {
-    env_logger::Builder::from_env(env_logger::Env::default().default_filter_or("info")).init();
-
     let args = Args::parse(std::env::args().skip(1))?;
+
+    // 服务与代理的 stderr 都被 SCM 丢掉，装完机器上什么都看不到。这两种形态
+    // 一律写 `<exe>/logs/opsdesk-host.<日期>.log`；手工跑时仍只走 stderr。
+    let logged = logfile::init(args.service || args.session_agent);
+    if let Some(path) = logged.as_ref() {
+        // 服务与代理写同一个文件，行里没有 pid，先自报一次身份再干活。
+        log::info!("进程 {} 开始写入 {}", std::process::id(), path.display());
+    }
 
     // DPI 必须在创建任何窗口/抓屏之前声明，否则系统按 96 DPI 报逻辑尺寸，
     // 抓到的位图也只有逻辑像素（本机 2560×1600 会变成 1707×1067）。
@@ -316,8 +323,14 @@ fn launch_apply_upgrade(new_exe: &std::path::Path) {
     let new_exe = new_exe.as_path();
     let bat = dir.join("upgrade.bat");
     // 上一轮留下的标记会让看门狗在第一秒就以为"已经有结论了"直接退场，
-    // 于是这一轮实际上没有任何人守着。每轮开始前把日志清空。
-    let _ = std::fs::remove_file(dir.join("upgrade.log"));
+    // 于是这一轮实际上没有任何人守着。每轮开一个新日志，上一轮滚成 `.1`——
+    // 只清不滚会把现场唯一的时间线丢掉。
+    let current = dir.join("upgrade.log");
+    let rolled = dir.join("upgrade.1.log");
+    if current.is_file() {
+        let _ = std::fs::remove_file(&rolled);
+        let _ = std::fs::rename(&current, &rolled);
+    }
     if bat.is_file() {
         if let Err(err) = std::process::Command::new("cmd.exe")
             .raw_arg(format!("/c \"{}\"", bat.display()))

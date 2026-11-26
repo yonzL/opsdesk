@@ -40,7 +40,7 @@ fn spawn_host(
         tokio::task::spawn_blocking(move || {
             let backend = FakeHost::new();
             let root: PathBuf = backend.root().to_path_buf();
-            serve_conn_with(conn, th, &cfg, &roles, backend, &root)
+            serve_conn_with(conn, th, &cfg, &roles, backend, &root).map(|_| ())
         })
         .await
         .expect("join")
@@ -115,20 +115,28 @@ fn control_link_sees_ready_displays_and_frames() {
             LinkEvent::Control(ControlMessage::DisplayList(l)) => {
                 displays = l.displays.len();
             }
+            // 端到端只关心画面与文件清单；剪贴板下行另有专门的 `quic_clipboard`。
+            LinkEvent::Clipboard { .. } => {}
             LinkEvent::Control(ControlMessage::FileListing(l)) => {
                 listed = Some(l.total);
             }
             LinkEvent::Control(_) => {}
             LinkEvent::Frame { header, payload } => {
                 frames += 1;
-                let (w, h, _) = ready.expect("frame before Ready");
-                // RAW 时 payload = 36 B 媒体头 + w*h*4 像素
-                assert_eq!(
-                    payload.len(),
-                    aerlyn_wire::MEDIA_HEADER_LEN + w as usize * h as usize * 4,
-                    "RAW 帧长度必须等于媒体头 + w*h*4"
-                );
-                assert_eq!(header.codec_id, 5, "FakeHost 只支持 RAW");
+                let (w, h, codec) = ready.expect("frame before Ready");
+                assert!(!payload.is_empty(), "帧不能为空");
+                if codec == 5 {
+                    // RAW 时 payload = 36 B 媒体头 + w*h*4 像素
+                    assert_eq!(
+                        payload.len(),
+                        aerlyn_wire::MEDIA_HEADER_LEN + w as usize * h as usize * 4,
+                        "RAW 帧长度必须等于媒体头 + w*h*4"
+                    );
+                } else {
+                    // H.264：一帧就是一个 AU，长度由编码器决定，没有可断言的公式。
+                    assert!(payload.len() > aerlyn_wire::MEDIA_HEADER_LEN, "H.264 帧至少要有媒体头");
+                }
+                assert_eq!(header.codec_id, codec, "帧头里的编码器必须与协商结果一致");
                 if frames == 2 && !asked {
                     // 拿到画面之后才请求文件列表：确认同一会话里数据面与控制面互不阻塞
                     asked = true;
@@ -151,7 +159,9 @@ fn control_link_sees_ready_displays_and_frames() {
 
     let (w, h, codec) = ready.expect("会话没有就绪");
     assert_eq!((w, h), (1024, 768), "FakeHost 主屏是 1024×768");
-    assert_eq!(codec, 5, "协商结果应为 RAW");
+    // 有编码器就协商 H.264（0），没有才退回 RAW（5）。两者都是合法结果，
+    // 这里断言的是"协商结果自洽"，不是某个具体编码器。
+    assert!(codec == 0 || codec == 5, "协商结果只能是 H.264 或 RAW，实际 {codec}");
     assert_eq!(displays, 2, "FakeHost 有两块屏");
     assert!(frames >= 2, "至少要到两帧，实际 {frames}");
     assert_eq!(listed, Some(3), "根目录应有 sub/a.txt/b.bin");
