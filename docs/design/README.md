@@ -20,6 +20,7 @@
 - [决策清单](decisions.md)：需求访谈定稿，每条的结论与被推翻的写法
 - [命名](naming.md)：产品、协议库、crate、二进制的取名边界
 - [密钥与权限模型](permission-model.md)：ed25519、角色绑定、能力位、审计字段
+- [上游 F 直连协议对照](upstream-f-protocol-gap.md)：与上游 F（crossdesk）的逐面差距——8 处落伍、5 处刻意不同、7 处领先
 - 上游考古（四条主题，每条都是"上游这么做过、我们该不该跟"的对照）：
   - [通用性与演化](lessons-generality.md)：版本仲裁、能力模型、容错、错误分层、多客户端
   - [输入、剪贴板与文件](lessons-input-clipboard-file.md)：键码、坐标、注入结果、剪贴板回环、块与续传
