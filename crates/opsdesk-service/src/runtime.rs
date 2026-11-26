@@ -659,6 +659,18 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 }));
             }
 
+            // —— 1.2.x 新增：被控端只发不接的两条 ——
+            // 隐私屏状态由被控端下发（`PrivacyState`），预览订阅由控制端申请；
+            // 我们两者都还没实现，收到就按“不支持”回，别静默吞掉。
+            ControlMessage::PrivacyState(p) => {
+                log::debug!("control: 收到 PrivacyState(revision={})，本端未实现", p.revision);
+                return Ok(());
+            }
+            ControlMessage::PreviewSubscription(sub) => {
+                log::info!("control: 拒绝预览订阅 req_id={}", sub.req_id);
+                return self.reply_code(sub.req_id, ErrorCode::UnsupportedCapability);
+            }
+
             // —— 未知 type：前向兼容，连续 8 条才断 ——
             ControlMessage::Unknown { type_name, .. } => {
                 self.unknown_controls = self.unknown_controls.saturating_add(1);
@@ -692,6 +704,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                         scale: d.scale,
                         primary: d.primary,
                         name: d.name.clone(),
+                        // 1.2.x 新增的稳定身份：我们的 Display 只有 1 起的序号，
+                        // 没有跨热插拔不变的键，按协议“0 表示未知”上报。
+                        display_key: 0,
                     })
                     .collect();
                 self.reply(ControlMessage::DisplayList(DisplayList { displays: wire }))

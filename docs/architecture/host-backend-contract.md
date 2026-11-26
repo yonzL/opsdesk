@@ -1,7 +1,7 @@
 # HostBackend 契约（M0 落地规格）
 
 > 对象：`crates/opsdesk-host`（新建）与 `crates/opsdesk-service`（重建）。
-> 依据：协议库 `git@github.com:yonzL/Aerlyn.git` 的 Aerlyn Wire 1.1.0（`docs/protocol.md`、`src/`），本仓库 `crates/opsdesk-*` 实测。
+> 依据：协议库 `git@github.com:yonzL/Aerlyn.git` 的 Aerlyn Wire 1.2.1（`docs/architecture/protocol.md`、`src/`），本仓库 `crates/opsdesk-*` 实测。线格式仍是 `proto_version 400` / ALPN `aerlyn/4`，1.2.x 只新增消息与字段。
 > 定位：把 `docs/64` §4.2 的 16 行草案落成可编译、可验收的契约。**本文不含线格式**，线格式一律以协议库为准。
 
 ---

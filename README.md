@@ -13,7 +13,7 @@
 
 ```toml
 # Cargo.toml [workspace.dependencies]
-aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.1.0" }
+aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1" }
 ```
 
 | 归属 | 内容 | 在哪 |

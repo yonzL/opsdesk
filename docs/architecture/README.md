@@ -92,7 +92,7 @@ graph LR
 
 | 路径 | 内容 |
 |---|---|
-| （外部）`aerlyn-wire` | 协议基座 L0/L1：帧格式、握手、会话、分片、超时、音视频数据结构。**不在本仓库**，按 `git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.1.0"` 消费 |
+| （外部）`aerlyn-wire` | 协议基座 L0/L1：帧格式、握手、会话、分片、超时、音视频数据结构。**不在本仓库**，按 `git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1"` 消费 |
 | `crates/opsdesk-net/` | L2 传输：quinn + TLS 1.3 + ALPN `aerlyn/4`，平面复用 |
 | `crates/opsdesk-service/` | 被控端 `HostSession`：握手、`VideoConfig`、六平面、ABR、准入 |
 | `crates/opsdesk-client-core/` | 客户端会话、心跳、watchdog |
