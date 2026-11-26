@@ -4746,7 +4746,7 @@ checksum = "7e036b411754132fd6b74e94b74e9a13c5cf606fa93d1885c35860d3060820b1"
 
 [[package]]
 name = "opsdesk-bench"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "opsdesk-codec",
@@ -4755,7 +4755,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-client"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "log",
@@ -4772,7 +4772,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-client-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",
@@ -4788,7 +4788,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-client-core"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "opsdesk-net",
@@ -4797,7 +4797,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-codec"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "serde",
@@ -4806,7 +4806,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-host"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "log",
  "sha2 0.11.1",
@@ -4816,7 +4816,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-host-app"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "anyhow",
@@ -4836,7 +4836,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-identity"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "base64 0.23.1",
  "ed25519-dalek",
@@ -4846,7 +4846,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-lan"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "anyhow",
@@ -4859,7 +4859,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-media"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "log",
  "openh264",
@@ -4868,7 +4868,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-net"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "anyhow",
@@ -4884,7 +4884,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-realtime"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "anyhow",
@@ -4898,7 +4898,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-service"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "aerlyn-wire",
  "base64 0.23.1",
@@ -4921,7 +4921,7 @@ dependencies = [
 
 [[package]]
 name = "opsdesk-ui"
-version = "1.1.0"
+version = "1.2.0"
 dependencies = [
  "anyhow",
  "base64 0.23.1",

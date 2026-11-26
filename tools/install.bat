@@ -139,7 +139,7 @@ if errorlevel 1 (
 REM ---------- 6. Ð¶ÔØÏî ----------
 echo [6/7] ×¢²áÐ¶ÔØÏî
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v DisplayName /t REG_SZ /d "opsDesk ±»¿Ø¶Ë" /f >nul
-reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v DisplayVersion /t REG_SZ /d "1.1.0" /f >nul
+reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v DisplayVersion /t REG_SZ /d "1.2.0" /f >nul
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v Publisher /t REG_SZ /d "opsDesk" /f >nul
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v InstallLocation /t REG_SZ /d "%DEST%" /f >nul
 reg add "HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall\opsDesk" /v DisplayIcon /t REG_SZ /d "%DEST%\opsdesk-host.exe" /f >nul

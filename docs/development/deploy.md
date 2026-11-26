@@ -185,6 +185,22 @@ set OPSDESK_SILENT=1
 C:\opsDesk\install.bat
 ```
 
+## 打一个发布包
+
+```powershell
+powershell -ExecutionPolicy Bypass -File tools\package.ps1            # 构建 + 打包
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild  # 复用已构建的 release
+```
+
+产出两个包（都在 `dist\`）：
+
+| 包 | 内容 | 用途 |
+|---|---|---|
+| `opsDesk-<版本>-win64.zip` | 两个 exe、四个 bat、`ffmpeg\ffmpeg.exe`、`README.txt` | 首次装机 |
+| `opsDesk-<版本>-upgrade.zip` | `opsdesk-host.exe` + `upgrade.bat` | 已装机器换版本，解到被控端 `inbox\upgrade\` 即可 |
+
+zip 里**不带外层目录**（压的是 `stage\*`），解压到 `C:\opsDesk` 或 `D:\opsDesk` 就行。版本号在 `Cargo.toml` 的 `[workspace.package] version`；`package.ps1` 的 `-Version` 参数与 `install.bat` 的 `DisplayVersion` 要跟着改，否则控制面板里显示的版本与实际程序不一致。
+
 ## 一键配置控制端：`install-client.bat`
 
 被控端装了只是"能被连"，控制端还要知道"连谁、用哪把钥匙"。这一步也能一条命令做完：
