@@ -58,9 +58,13 @@ impl BookWindow {
                 }
             },
         );
-        // 排障/自动化用：`AERLYN_AUTOCONNECT_HOST=192.168.78.67:21118` 时启动即连。
+        // 启动即连：环境变量 `AERLYN_AUTOCONNECT_HOST=192.168.78.67:21118`（排障/自动化用）
+        // 优先，其次 exe 同目录的 `autoconnect.txt`（`install-client.bat` 装机时写的）。
         // 延迟一拍，等 entity 挂上窗口，否则 update_in 会静默丢弃（见 docs/68 §22）。
-        if let Ok(addr) = std::env::var("AERLYN_AUTOCONNECT_HOST") {
+        let auto = std::env::var("AERLYN_AUTOCONNECT_HOST")
+            .ok()
+            .or_else(crate::infra::book_io::read_autoconnect);
+        if let Some(addr) = auto {
             cx.defer_in(window, move |this: &mut Self, w, cx| {
                 this.auto_connect(&addr, w, cx);
             });

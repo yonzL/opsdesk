@@ -94,6 +94,36 @@ pub fn default_version() -> u32 {
 // ---------------------------------------------------------------- 路径
 
 /// 通讯录 JSON 的默认路径：**exe 同目录**（取不到再退回 `%ProgramData%\LDesk\book.json`）。
+/// 安装脚本写的"启动即连"文件：exe 同目录的 `autoconnect.txt`，内容是一行 `ip:port`。
+///
+/// 存在的理由与 `book.json` 不同：通讯录是给人看的、可以编辑；这个文件是**装机时**
+/// 由 `install-client.bat` 写下的既定事实（这台机器只服务一个控制端），用户不该改它。
+pub fn autoconnect_path() -> PathBuf {
+    exe_dir()
+        .unwrap_or_else(|| std::path::PathBuf::from("."))
+        .join("autoconnect.txt")
+}
+
+/// 读 `autoconnect.txt`：找不到文件就是"没有"。
+///
+/// 按字节读再 lossy 解码，因为安装脚本用 cmd 写这个文件，注释行会带**控制台代码页**
+/// 的字节（简体中文机器上是 GBK）。`read_to_string` 遇到非 UTF-8 直接报错，
+/// 整条免配连接会静默失效——这正是第一版的行为。
+pub fn read_autoconnect() -> Option<String> {
+    parse_autoconnect(&String::from_utf8_lossy(&std::fs::read(autoconnect_path()).ok()?))
+}
+
+/// 从文件内容里挑出地址：跳过空行与 `#` 注释，取第一行有效内容。
+///
+/// 允许注释是因为安装脚本会往这个文件里写一行说明（谁写的、什么时候写的），
+/// 而运维习惯直接在文件里改地址再重启客户端。
+pub fn parse_autoconnect(text: &str) -> Option<String> {
+    text.lines()
+        .map(str::trim)
+        .find(|l| !l.is_empty() && !l.starts_with('#'))
+        .map(str::to_string)
+}
+
 pub fn book_json_path() -> PathBuf {
     if let Some(dir) = exe_dir() {
         return dir.join("book.json");
@@ -590,5 +620,22 @@ mod tests {
         assert_eq!(groups[0].hosts.len(), 1);
         assert!(json.exists(), "迁移后应落盘 book.json");
         cleanup(&dir);
+    }
+}
+
+#[cfg(test)]
+mod autoconnect_tests {
+    use super::parse_autoconnect;
+
+    #[test]
+    fn takes_the_first_real_line() {
+        let text = "# install-client.bat 写的：这台机器只连一个控制端\n\n192.168.78.67:21118\n9.9.9.9:1\n";
+        assert_eq!(parse_autoconnect(text).as_deref(), Some("192.168.78.67:21118"));
+    }
+
+    #[test]
+    fn only_comments_means_none() {
+        assert_eq!(parse_autoconnect("# 只有注释\n\n   \n"), None);
+        assert_eq!(parse_autoconnect(""), None);
     }
 }

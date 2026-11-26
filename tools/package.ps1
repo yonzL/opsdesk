@@ -42,6 +42,9 @@ Copy-Item "target\release\opsdesk-host.exe"   $stage
 # 安装/卸载脚本随包分发；被控端装机就用它们。
 Copy-Item "tools\install.bat"   $stage
 Copy-Item "tools\uninstall.bat" $stage
+# 控制端的两份：安装时把「连哪台被控端」写进目录，双击即连。
+Copy-Item "tools\install-client.bat"   $stage
+Copy-Item "tools\uninstall-client.bat" $stage
 
 $ffmpeg = Get-ChildItem -Recurse -Filter ffmpeg.exe -Path "tools\ffmpeg" -ErrorAction SilentlyContinue |
           Select-Object -First 1

@@ -257,9 +257,24 @@ fn keygen_cli(args: &[String]) -> Result<()> {
             .cloned()
     };
     let out = get("--out").ok_or_else(|| anyhow::anyhow!("缺少 --out"))?;
-    let k = opsdesk_ui::infra::keys::KeyPair::generate();
-    k.save(std::path::Path::new(&out))
-        .map_err(|e| anyhow::anyhow!("保存失败: {e}"))?;
+    // `--if-missing`：装机脚本用。已经有一把就用它，不重新生成——
+    // 换钥匙等于换身份，被控端那边的 `--control` 绑定会立刻失效。
+    let if_missing = args.iter().any(|a| a == "--if-missing");
+    let fp_only = args.iter().any(|a| a == "--fp-only");
+    let path = std::path::Path::new(&out);
+    let k = if if_missing && path.is_file() {
+        opsdesk_ui::infra::keys::KeyPair::load(path).map_err(anyhow::Error::msg)?
+    } else {
+        let k = opsdesk_ui::infra::keys::KeyPair::generate();
+        k.save(path)
+            .map_err(|e| anyhow::anyhow!("保存失败: {e}"))?;
+        k
+    };
+    if fp_only {
+        use std::io::Write as _;
+        let _ = writeln!(std::io::stdout(), "{}", k.fingerprint());
+        return Ok(());
+    }
     // 无控制台（windows_subsystem=windows）时 println 会失败，这里容错处理
     let line = format!(
         "{{\"private\":\"{}\",\"public_b64\":\"{}\",\"fingerprint\":\"{}\"}}",

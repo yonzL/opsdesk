@@ -185,6 +185,33 @@ set OPSDESK_SILENT=1
 C:\opsDesk\install.bat
 ```
 
+## 一键配置控制端：`install-client.bat`
+
+被控端装了只是"能被连"，控制端还要知道"连谁、用哪把钥匙"。这一步也能一条命令做完：
+
+```bat
+install-client.bat 192.168.78.134:21118 SHA256:70MkpOBuRV...
+```
+
+参数二是被控端的**证书指纹**，可以省略——省略时第一次连接会在窗口里让你确认。脚本在所在目录里写四样东西：
+
+| 文件 | 作用 |
+|---|---|
+| `book.json` | 通讯录里只有这一台主机 |
+| `autoconnect.txt` | 启动即连（一行 `ip:port`，`#` 开头是注释） |
+| `keys\control.key` + `keys.json` | 生成客户端私钥并设为默认密钥；已有就复用（换钥匙等于换身份） |
+| `known_hosts.json` | 只在给了证书指纹时写，用来跳过首次连接的确认 |
+
+脚本结尾会打印这把私钥的**指纹**。它必须绑到被控端上，否则被控端拒连：
+
+```bat
+opsdesk-host.exe --bind 0.0.0.0 --port 21118 --control SHA256:wl9VmwadK9VT...
+```
+
+`uninstall-client.bat` 删掉上面这几份配置（`/all` 连程序目录一起删），程序与登录项不受影响。
+
+客户端启动时的顺序是：环境变量 `AERLYN_AUTOCONNECT_HOST` → `autoconnect.txt`。两者都没有就停在通讯录，等你双击。
+
 ## 一键卸载：`uninstall.bat`
 
 以管理员运行 `C:\opsDesk\uninstall.bat`：
