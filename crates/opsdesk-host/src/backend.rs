@@ -35,6 +35,15 @@ pub trait HostBackend: Send + Sync + 'static {
     /// 抓一帧。`pixels.len()` 必须等于 `stride * h`。
     fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError>;
 
+    /// 归还一帧的像素缓冲，供下一次 `capture` 复用。
+    ///
+    /// DXGI 这条路径的缓冲本来就在我们手里，收回去就不用每帧新分配 7.5 MB、
+    /// 也不用把抓好的画面再克隆一份。默认实现什么也不做：后端不关心缓冲
+    /// 复用时不必实现它。
+    fn recycle_frame(&mut self, frame: Frame) {
+        let _ = frame;
+    }
+
     // —— 输入 ——
 
     /// 注入一批事件（协议上限 16 条）。`applied + dropped` 必须等于 `events.len()`。

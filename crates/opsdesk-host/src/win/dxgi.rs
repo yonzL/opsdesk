@@ -49,7 +49,6 @@ pub struct Duplicator {
     staging_size: (u32, u32),
     /// 桌面静止时重复返回的上一帧。
     /// 持久像素缓冲：脏矩形更新只覆盖变动部分，其余保留上一帧内容。
-    pixels: Vec<u8>,
     /// 还没拷过一整个帧。首帧必须全量拷贝：`pixels` 刚分配成全 0，
     /// 只按脏矩形填的话，桌面没变过的区域会一直是黑的。
     first: bool,
@@ -176,7 +175,6 @@ impl Duplicator {
                 staging: None,
                 staging_size: (0, 0),
                 first: true,
-                pixels: Vec::new(),
                 display_id,
                 rect,
             })
@@ -184,7 +182,11 @@ impl Duplicator {
     }
 
     /// 抓一帧。桌面静止时返回上一帧；连上一帧都没有时返回 `VideoStalled`。
-    pub fn capture(&mut self) -> Result<Frame, HostError> {
+    /// 抓一帧。
+    ///
+    /// `buf` 是调用方还回来的上一帧像素缓冲：长度对得上就直接写进去，
+    /// 省掉每帧 7.5 MB 的一次分配 + 一次克隆。
+    pub fn capture(&mut self, buf: Option<Vec<u8>>) -> Result<Frame, HostError> {
         let started = std::time::Instant::now();
         unsafe {
             let mut info = Default::default();
@@ -204,7 +206,7 @@ impl Duplicator {
             // 脏矩形必须在 ReleaseFrame 之前取，释放之后再问就是空的。
             let dirty = self.dirty_rects(info.TotalMetadataBufferSize);
             let copied = match resource {
-                Some(res) => self.copy_frame(&res, &dirty),
+                Some(res) => self.copy_frame(&res, &dirty, buf),
                 None => Err(HostError::Io("AcquireNextFrame: no resource".into())),
             };
             let _ = self.dup.ReleaseFrame();
@@ -245,6 +247,7 @@ impl Duplicator {
         &mut self,
         resource: &IDXGIResource,
         dirty: &[RECT],
+        buf: Option<Vec<u8>>,
     ) -> Result<Frame, HostError> {
         let texture: ID3D11Texture2D = resource
             .cast()
@@ -283,9 +286,10 @@ impl Duplicator {
                 Some(staging.ok_or_else(|| HostError::Io("CreateTexture2D: none".into()))?);
             self.staging_size = (width, height);
         }
-        if self.pixels.len() != full_len {
-            self.pixels = vec![0u8; full_len];
-        }
+        let mut pixels = match buf {
+            Some(b) if b.len() == full_len => b,
+            _ => vec![0u8; full_len],
+        };
         let staging = self
             .staging
             .as_ref()
@@ -351,7 +355,7 @@ impl Duplicator {
             if full_copy {
                 for y in 0..height as usize {
                     let src_row = (mapped.pData as *const u8).add(y * pitch);
-                    let dst_row = self.pixels.as_mut_ptr().add(y * row_bytes);
+                    let dst_row = pixels.as_mut_ptr().add(y * row_bytes);
                     std::ptr::copy_nonoverlapping(src_row, dst_row, row_bytes);
                 }
             } else {
@@ -366,7 +370,7 @@ impl Duplicator {
                     let span = (right - left) * 4;
                     for y in top..bottom {
                         let src_row = (mapped.pData as *const u8).add(y * pitch + left * 4);
-                        let dst_row = self.pixels.as_mut_ptr().add(y * row_bytes + left * 4);
+                        let dst_row = pixels.as_mut_ptr().add(y * row_bytes + left * 4);
                         std::ptr::copy_nonoverlapping(src_row, dst_row, span);
                     }
                 }
@@ -380,7 +384,7 @@ impl Duplicator {
             h: height,
             stride: row_bytes as u32,
             format: PixelFormat::Bgra8,
-            pixels: self.pixels.clone(),
+            pixels,
             capture_ms: 0,
             display_id: self.display_id,
         })

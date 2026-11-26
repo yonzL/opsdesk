@@ -30,6 +30,8 @@ pub struct Win32Host {
     dup: std::sync::Mutex<Option<(u8, crate::win::dxgi::Duplicator)>>,
     /// 强制走 DXGI（测试用；正常路径看 `OPSDESK_DXGI` 环境变量）。
     force_dxgi: bool,
+    /// 上一帧归还的像素缓冲，下次抓屏直接复用（省一次 7.5 MB 分配 + 克隆）。
+    spare: Option<Vec<u8>>,
 }
 
 impl Win32Host {
@@ -38,6 +40,7 @@ impl Win32Host {
         Self {
             root: root.into(),
             dup: std::sync::Mutex::new(None),
+            spare: None,
             force_dxgi: false,
         }
     }
@@ -111,7 +114,7 @@ impl Win32Host {
                 .map(|dup| (d.id, dup));
         }
         let (_, dup) = guard.as_mut()?;
-        match dup.capture() {
+        match dup.capture(self.spare.take()) {
             Ok(frame) if frame.w == d.w && frame.h == d.h => Some(frame),
             Ok(_) => {
                 // 尺寸对不上（比如显示器分辨率刚变）：丢掉复制器，让下次重建
@@ -168,6 +171,11 @@ impl HostBackend for Win32Host {
             .map_err(|e| HostError::Io(e.to_string()))?;
         let flag = stop.clone();
         Ok(WatchHandle::new(move || flag.store(true, Ordering::Relaxed)))
+    }
+
+    fn recycle_frame(&mut self, frame: Frame) {
+        // 只留 BGRA 的全帧像素；尺寸变了自然对不上长度，下一次会重新分配。
+        self.spare = Some(frame.pixels);
     }
 
     fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError> {

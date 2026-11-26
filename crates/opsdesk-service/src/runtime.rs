@@ -980,6 +980,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             (video::RAW_MAX_W, video::RAW_MAX_H)
         };
         let fitted = video::fit(&frame, max_w, max_h);
+        // 缩放完这一帧就没人要了，把 7.5 MB 的像素缓冲还给后端复用。
+        self.backend.recycle_frame(frame);
         let mut session = VideoSession::new(display, codec, cfg.max_fps);
         session.set_size(fitted.w, fitted.h);
 
