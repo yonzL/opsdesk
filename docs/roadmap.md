@@ -18,7 +18,7 @@ opsDesk 从"能连上"走到"可批量部署"的分段计划。每一段的判�
 | 新建 | `crates/opsdesk-host`（OS 调用）、`crates/opsdesk-client` 的 `link/`（会话与链路） |
 | 重建 | `opsdesk-service` 的会话编排、`opsdesk-ui` 的 state/infra 会话部分 |
 | 删除 | `infra/wire.rs`（v1 协议）、`infra/agent.rs`（host 逻辑错位）、`infra/client.rs`、`service/v2.rs` |
-| 工期 | **82 人日**（UI 渲染层保留）/ **112 人日**（连 UI 一起重写） |
+| 工期 | **V1 57–77 人日**、**V2 再加 18–27**（§6.0 表逐行相加，不含联调返工）。重建初稿里的 82 / 112 是含 UI 重做与返工的粗估，已被逐条判据取代 |
 | 第一个可用品 | M3 结束（第 17–22 人日）：能看画面、能操作键鼠 |
 
 ---
@@ -277,7 +277,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | 执行 | 只有"换自己"这一种被控端主动动作 | 可下发的类型化操作；脚本需验签 + 白名单 + 服务端审计 |
 | 判据 | 1080p ≥30 fps；一次推送完成升级；装-用-卸干净 | 有 GPU 时 `encode` < 5 ms；一次推送在整批机器上执行并逐台回收结果 |
 
-分界理由：软编在 1728×1080、画面持续变化下已经能发 57.6 帧/秒，1080p 30 fps 的现场目标不是瓶颈；而硬件编码要么卡在驱动（NVIDIA 的 MFT 在 `ActivateObject` 返回 `0x8000FFFF`），要么要求整条 D3D11 纹理管线，属于会把 V1 工期拖长的重活。命令与脚本执行则要先补服务端审计——否则"控制公钥 = 任意代码执行"这件事没法追责。
+分界理由：软编在 1728×1080、画面持续变化下被控端自报 48–50 帧/秒，1080p 30 fps 的现场目标不是瓶颈；而硬件编码要么卡在驱动（NVIDIA 的 MFT 在 `ActivateObject` 返回 `0x8000FFFF`），要么要求整条 D3D11 纹理管线，属于会把 V1 工期拖长的重活。命令与脚本执行则要先补服务端审计——否则"控制公钥 = 任意代码执行"这件事没法追责。
 
 | # | 内容 | 人日 | 验收判据 |
 |---|---|---|---|
@@ -293,10 +293,10 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | **M9** 批量自升级 ✅ | 推送新版本到被控端并自动替换服务 | 5–8 | 一次推送让 3 台被控端换到新版本；失败自动回滚；控制端能看到每台的新版本号 |
 | **M10** 画面·硬件与脏区（V2） | 硬件编码管线（D3D11 纹理直通 + NVENC/QSV/AMF）、脏区编码、自研编解码 crate 多后端、**控制端解码去掉 ffmpeg 子进程** | 12–17 | 有 GPU 的被控端 `encode` < 5 ms 且 HUD 显示「编码 硬件」；无 GPU 时自动回落软编不掉帧；脏区编码让静止桌面只有几十 KB/s；**删掉 `ffmpeg\` 目录后 1080p 仍 ≥30 fps，发布包从 78 MB 降到 15 MB 以内** |
 | **M11** 批量操作与脚本（V2） | 通用运维子命令（`--collect` / `--install <msi>`）、可选 Rhai 脚本 + 控制密钥验签 + host API 白名单、服务端审计 | 6–10 | 一次推送在整批机器上执行同一操作并逐台回收 `report.json`；未验签的脚本拒绝执行；每步在服务端留审计 |
-| | **V1 合计** | **60–81** | |
-| | **V2 合计** | **16–25** | |
+| | **V1 合计**（M0–M9 逐行相加） | **57–77** | |
+| | **V2 合计**（M10–M11） | **18–27** | |
 
-### 6.1 进度快照（2026-11-25 实测）
+### 6.1 进度快照（逐条核对，2026-11-26）
 
 按上面各条判据逐条核对，不是按"代码写了多少"估的。
 
@@ -308,11 +308,11 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | M3 | 记事本打「opsdesk 测试」逐字正确 | ✅ | `tests/quic_input.rs` 6 条事件全落地；真机截图 `target/m3-notepad.png`，记事本 `14 字节`。详见 `docs/68 §47` |
 | M4 | 双向 100 MB SHA-256 一致；× 能停；断线续传 | ✅ | `quic_upload_lands_on_disk` 三层断言；`--push` 真协议两侧 SHA-256 相同；两栏窗六方法 |
 | M5 | 文本双向粘贴、截图、SAS、双屏 | ✅ 4/4 | 下行 ✅（`tests/quic_clipboard.rs` 204813 字节逐块一致）、上行 ✅（`tests/quic_clip_uplink.rs` 153611 字节）、截图 ✅（`serve_screenshot`）、SAS ✅；多屏 ✅（三屏虚拟机上 `display=1/2/3` 各出 `1024x768`，见 §6.2 第 2 条） |
-| M6 | 监视角色无工具条；两 client ≥20 fps；审计 6 类事件 | ⚠️ 2.5/3 | 监视态 ✅（工具条置灰 + 服务端 `PolicyDenied` 让客户端自降）、多 viewer ✅（`broadcast.rs::ViewerSet` + `tests/multi_session.rs` 四并发共享带宽预算）；**审计只在客户端**（`opsdesk-ui/src/infra/audit_log.rs` 一行一 JSON），`HostRuntime` 里设计上的 `audit: AuditSink` 没实现 |
-| M7 | 冷启动服务自启、client 免配、卸载干净 | ✅（一处偏差） | `install.bat` / `uninstall.bat` 在干净 VM 上装-用-卸跑了三轮；服务 PID Session 0 + 代理 Session 1；`--probe` 得 `1024x768 / 21.2 fps / 0.6 Mbps`。偏差：**重启后要有人登录**才有代理（§68.46.7），"client 免配连接"未做（现在要点主机行） |
+| M6 | 监视角色无工具条；两 client ≥20 fps；审计 6 类事件 | ✅ 3/3 | 监视态 ✅（工具条置灰 + 服务端 `PolicyDenied` 让客户端自降）；多 viewer ✅（`broadcast.rs::ViewerSet` + `tests/multi_session.rs` 四并发共享带宽预算）；**审计改由被控端写**（`crates/opsdesk-service/src/audit.rs`，`<exe>\audit\audit-<日期>.log` 一行一 JSON，见 §6.2 第 3 条与 `tests/quic_audit.rs`）。控制端 `opsdesk-ui/src/infra/audit_log.rs` 那份仍在，记的是本机视角，冲突时以被控端为准 |
+| M7 | 冷启动服务自启、client 免配、卸载干净 | ✅ | `install.bat` / `uninstall.bat` 在干净 VM 上装-用-卸跑了三轮；服务 PID Session 0 + 代理 Session 1，`--probe` 得 `1024x768 / 21.2 fps / 0.6 Mbps`；client 免配已做（`install-client.bat` 写通讯录 + 密钥 + `autoconnect.txt`，见 §6.2 第 6 条）。残留：**重启后要有人登录桌面**代理才会起来（§68.46.7），这是 Windows 会话模型，不是缺陷 |
 | M8 | 纯 CPU、1080p ≥30 fps；HUD 的 `hw` 反映真实编码器 | ✅ | 被控端 `video rate: sent=48.5/s skipped=5.9/s`（worker 线程编码，主线程只剩 `capwall 4–7 ms + fit 5–7 ms`）；`ready : 1728x1080 codec=0 hw=false` 且 HUD 显示「编码 软件」。早前记的 57.6 fps 是数日志行数算错的，已改正。脏区编码要控制端有合成分层，转入 M10；硬件 MFT 仍卡在 `0x8000FFFF`，同样在 M10 |
 
-### 6.2 V1 还差什么
+### 6.2 V1 收口清单（六条全部完成）
 
 按"能不能在真机上跑出判据"排序，六条，全部不需要动 `aerlyn-wire`：
 
@@ -336,10 +336,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 两条收尾也已做完：`--probe` 现在同一轮里既打印被控端自报的 `sent=N/s`（`HostStats`）又打印我们收到的 `arrived`，两者对不上时能立刻分清是编码没干活还是链路/解码丢了；`DisplayInfo.display_key` 报显示器设备路径的哈希（三屏虚拟机上三块屏分别是 `15940251033392614422` / `2358303438432221355` / `795702659197354284`），插拔重排之后仍能认出是同一块屏。
 
-`git log --oneline | wc -l` = **104**（截至本轮改动前），远端仍停在 `c5b13a7`，**全部未 push**。
-
-加联调返工 12–16 → **61–80 人日**（UI 渲染层保留）。
-若要连 UI 像素也重做：**+30 人日**。
+`git log --oneline | wc -l` = **145**。**注意 `origin` 指向的是 `https://github.com/yonzL/aerlyn.git`（协议基座仓库），不是本项目的仓库**——直接 `git push` 会推到错的地方，要先把 `origin` 改成 opsDesk 自己的远端。目前全部提交只在本地。
 
 ---
 
@@ -347,7 +344,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
-- **M8 画面打磨**：已交付 `hw` 如实探测并上报、抓屏超时不再复制整帧、像素缓冲沿抓屏路径回收（三处整帧 clone 全部消失）、调度按计划时刻自由推进（修掉两个节拍 bug），以及**把编码搬到独立线程**——关键帧靠「重建编码器」产生（新编码器首帧必为 IDR，不依赖 `ProcessMessage`），主线程只剩抓屏与缩放 5–7 ms，被控端发送 **57.6 帧/秒**（1728×1080、H.264、画面持续变化）。脏区编码不在 V1：协议侧够（`MediaHeader.rects` + `frame_flags::REGION`），但控制端现在是「解出一帧就整幅显示」，不做合成就只能编整帧，转 M10。硬件编码仍卡在 `ActivateObject` 返回 `0x8000FFFF`，且要求输入是 D3D11 纹理而非 CPU 的 BGRA，转 M10 的预留接口。详见 `docs/development/performance.md`。
+- **M8 画面打磨**：已交付 `hw` 如实探测并上报、抓屏超时不再复制整帧、像素缓冲沿抓屏路径回收（三处整帧 clone 全部消失）、调度按计划时刻自由推进（修掉两个节拍 bug），以及**把编码搬到独立线程**——关键帧靠「重建编码器」产生（新编码器首帧必为 IDR，不依赖 `ProcessMessage`），主线程只剩抓屏与缩放 5–7 ms，被控端自报 **48–50 帧/秒**（1728×1080、H.264、画面持续变化；57.6 那个数是早前数 `video tick` 日志行数算错的）。脏区编码不在 V1：协议侧够（`MediaHeader.rects` + `frame_flags::REGION`），但控制端现在是「解出一帧就整幅显示」，不做合成就只能编整帧，转 M10。硬件编码仍卡在 `ActivateObject` 返回 `0x8000FFFF`，且要求输入是 D3D11 纹理而非 CPU 的 BGRA，转 M10 的预留接口。详见 `docs/development/performance.md`。
 
 - **M9 批量自升级**：换版本原来只能每台机器跑到现场跑 `install.bat`。协议里没有"执行程序"这类消息，`FileOffer.dir` 也被 `path.rs` 限制在收件目录内，所以自动替换靠被控端自己发现并应用——详见 `docs/design/decisions.md` 的自升级一节。
 
@@ -355,11 +352,11 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 控制端侧也已交付：`crates/opsdesk-ui/src/infra/upgrade_ledger.rs` 在推送成功后记账（只认推到 `upgrade` 目录的 `opsdesk-host.exe`，手工照文档推进去同样记），通讯录的主机行在名字右侧显示上次推过的版本号——有版本串就显示 `1.1.0`，只有哈希就显示前 8 位，没推过就不显示。版本号不进 `Hello`（G6），所以这是控制端的本地账本，不是协议改动。
 
-## 6.4 远期：自研编解码 crate
+### 6.4 远期：自研编解码 crate
 
 硬件路径在真实环境里不可控（NVIDIA 的 MFT 在 `ActivateObject` 就返回 `0x8000FFFF`，AMD 那条在虚拟机上没有输出），而纯 CPU 的 H.264 在当前链路上已经能覆盖 1080p 30–40 fps。所以长期方向不是继续和驱动搏斗，而是**自己维护一套编解码层**：同一份对外接口下面挂多个后端，从 NVENC/QSV/AMF 到软件实现，由被控端在启动时选最合适的一个。分层参考 RustDesk 的 hwcodec，但不套 FFmpeg 的硬件封装（那条路会把二进制体积和许可证一起带进来）。这条路线就是 M10 的主体，V1 里只做软编。
 
-### 6.4.1 控制端那半：把 ffmpeg 子进程换掉
+#### 6.4.1 控制端那半：把 ffmpeg 子进程换掉
 
 被控端不需要 ffmpeg——编码走进程内的 Media Foundation。**唯一的 ffmpeg 依赖在控制端解码**，而它是发布包体积的主体（`ffmpeg.exe` 170.1 MB / 包 78 MB）。
 
@@ -373,7 +370,7 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 落地方式：`crates/opsdesk-media` 里加 `trait VideoDecoder { fn push(&mut self, au: &[u8]) -> Option<Frame> }`，`FfmpegDecoder` 与新的 `RustyDecoder` 各实现一份，UI 按 `OPSDESK_DECODER=rusty|ffmpeg|auto` 选（默认 auto：有 rusty 就用，失败回落 ffmpeg）。判据见 M10 那张表。
 
-## 6.5 协议基座已到 1.2.1，线格式没变
+### 6.5 协议基座已到 1.2.1，线格式没变
 
 `aerlyn-wire` 从 `v1.1.0`（`e966689`）跟到 `v1.2.1`（`4b19fda`）。**`proto_version` 仍是 400、ALPN 仍是 `aerlyn/4` / `aerlyn/4-tcp`**，所以不需要重新冻结，也没有版本协商变化。升级代价只有两处编译修改：`DisplayInfo` 多了 `display_key` 字段、`ControlMessage` 多了 `PrivacyState` 与 `PreviewSubscription` 两个分支。
 
@@ -392,9 +389,9 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 | 风险 | 等级 | 对策 |
 |---|---|---|
-| **Session 1 投递** | 高 | VM 已复现：SSH / GA / schtasks 三条路全部落 Session 0，`CopyFromScreen` 报 `The handle is invalid`。方案是 `WTSQueryUserToken(1)` + `CreateProcessAsUser`，M0 就要做掉 |
-| GDI 抓屏性能 | 中 | 1080p `BitBlt` 约 3–4 ms，够 60 fps 抓屏；不够就上 DXGI（M7） |
-| VM 无 GPU 编码、4 GB 内存 | 中 | 软件编码实测 18–20 fps（`docs/54`）。**验收判据 ≥25 fps 必须用真工控机**，VM 只做功能验证 |
+| ~~Session 1 投递~~（已解决） | — | 服务常驻 Session 0，用 `WTSQueryUserToken` + `CreateProcessAsUserW` 把 `--session-agent` 拉进 Session 1，5 秒巡检复活。真机实测：服务 `SessionId 0`、代理 `SessionId 1`、21118 端口由代理持有。残留是「有人登录桌面才有代理」，见 M7 行 |
+| GDI 抓屏性能 | 低 | 1080p `BitBlt` 约 3–7 ms，够 60 fps；单屏已默认走 DXGI（`dxgi 6–8 ms`），只有「所有屏」的包围盒仍走 GDI（不是任何一块 DXGI 输出）。三屏拼接实测被 GDI 拖到 13–26 fps，是已知折中 |
+| VM 无 GPU 编码、4 GB 内存 | 中 | 软编在宿主机上 1728×1080 有 48–50 sent/s；三屏虚拟机受 GDI 抓屏限制只有 13–26 fps。**帧率判据用本机回环或真工控机，VM 只作功能验证** |
 | ffmpeg 子进程（**仍在**） | 中 | 控制端解码仍是 CLI 子进程（`crates/opsdesk-media/src/ffmpeg_decode.rs`，`find_ffmpeg()` 四级探测）。它现在是**发布包里最大的一块**：`ffmpeg\ffmpeg.exe` 170.1 MB，解压后总 240 MB，压缩包 78 MB。M7 交付时没做这件事，行一直没更新；已转入 M10，见 §6.4 |
 | 59 条消息分派漏项 | 中 | `FakeHost` + `match` 穷尽性（编译器保证）+ 每消息一个单测 |
 | 推倒期间双栈并存 | 中 | 新链路在 feature flag 后跑通再删旧的；`apps/opsdesk-client` 的入口分阶段切 |
@@ -402,11 +399,16 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 ---
 
-## 8. 与 wire 1.0.0 的衔接（现在不施工能做的）
+## 8. 与 wire 的衔接
 
-1. **契约清单定死**：本文 §4.2 / §5.2 的 trait 与事件枚举就是 L3 对 L1 的全部依赖面。1.0.0 冻结时逐条比对。
-2. **记需求，不改 wire**：`FileGet` 的断点参数、`ClipOffer` 是否带 HDROP 文件列表、`Screenshot` 的落盘路径由谁定、`InputStatus` 节流频率是否进协议。
-3. **Session 1 投递**可以先做——它只碰 Windows API，不碰 wire。
+wire 已经冻结过两次：`v1.1.0`（`proto_version 400`、ALPN `aerlyn/4`）与 `v1.2.1`（线格式未变，只加了 caps、语义光标、隐私状态等可选消息）。我们消费的是 `git` + `tag` 依赖，`tools/check_layering.sh` 守着"7 个消费者都用 `workspace = true`、host 侧不出现 `aerlyn`"。
+
+想加但还没加的，按规矩进 2.0 的需求清单，不在这里改：
+
+1. `FileGet` 的断点参数（现在续传靠 `offset` 与 `.part` 文件）；
+2. `ClipOffer` 带 HDROP 文件列表（现在只传文本）；
+3. `Screenshot` 的落盘路径由谁定（现在被控端写到 `state/screenshots`）；
+4. `InputStatus` 的节流频率是否进协议（现在没有回执）。
 
 ---
 

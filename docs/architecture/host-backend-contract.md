@@ -207,7 +207,7 @@ pub trait HostBackend: Send + Sync + 'static {
 | `send_sas` | `on_control(SendCad)` | 控制端请求 | 真实现需 `SendSAS` + LocalSystem | `UipiBlocked`(62) |
 | `session_info` | `on_control(SessionInfo)` | — | 见 `SessionInfo` | `NoDesktop`(61) |
 
-**`screenshot_to_file` 的方向要澄清**：`Screenshot` 是 C→H 消息（`aerlyn-wire/src/machine.rs:598`），host 收到后抓屏，但协议没有"把图片回给客户端"的消息。产品口径（`newdocs/usage.md`）是**截图存在控制端的本机**，因此正解是：host 抓屏后把编码字节通过 `ch3` 加一个约定文件名推给控制端，或 M5 时给协议提一条 `ScreenshotResult`。**M0 先按"host 只抓、只落本地指定路径"实现**，回传留到 M5 决策。
+**`screenshot_to_file` 的方向要澄清**：`Screenshot` 是 C→H 消息（`aerlyn-wire/src/machine.rs:598`），host 收到后抓屏，但协议没有"把图片回给客户端"的消息。产品口径（[使用指南](../guide/README.md)）是**截图存在控制端的本机**，因此正解是：host 抓屏后把编码字节通过 `ch3` 加一个约定文件名推给控制端，或 M5 时给协议提一条 `ScreenshotResult`。**M0 先按"host 只抓、只落本地指定路径"实现**，回传留到 M5 决策。
 
 ---
 
@@ -664,7 +664,7 @@ M0–M5 的全部证据都来自本机回环（`127.0.0.1`）。本节是第一�
 
 debug 版 exe 在 VM 上任何参数都无输出，`$LASTEXITCODE = -1073741515`（`STATUS_DLL_NOT_FOUND`）。Rust 的 MSVC 目标默认动态链接 CRT，而工控机 / 干净 VM 不带 VC++ 运行库。
 
-修法：`RUSTFLAGS='-C target-feature=+crt-static' cargo build --release -p opsdesk-host-app`（51 s，产物 4,315,648 B）。这不是"发布时再考虑"的事——`newdocs/deploy.md` 里写的是单文件安装包，静态 CRT 是前提。
+修法：`RUSTFLAGS='-C target-feature=+crt-static' cargo build --release -p opsdesk-host-app`（51 s，产物 4,315,648 B）。这不是"发布时再考虑"的事——[部署](../development/deploy.md) 里写的是单文件安装包，静态 CRT 是前提。
 
 **② `client_endpoint` 绑了 `127.0.0.1:0` → UDP `WSAENETUNREACH`（10051）**
 
@@ -707,7 +707,7 @@ result    : 1728x1080 codec=5 frames=29 bytes=216484884 fps=4.8 mbps=288.6
 
 这不是优化问题，是 RAW 编码只能在回环里当通路验证。H.264 实时编码从"应该做"变成"不做就没有产品"。
 
-### 18.5 部署要求（写给 `newdocs/deploy.md`）
+### 18.5 部署要求（写给 [部署](../development/deploy.md)）
 
 1. 被控端二进制必须 `+crt-static`，否则干净工控机上 `0x C0000135`。
 2. 客户端 endpoint 必须绑 `0.0.0.0:0`（已在 `opsdesk-net` 修正，回归测试 `cargo test -p opsdesk-net` 覆盖）。
@@ -1358,7 +1358,7 @@ let mut cmd = Command::new(ffmpeg.as_ref());
 
 ### 30.1 为什么必须服务化
 
-`newdocs/deploy.md` 的三条部署硬要求里，这一条最硬：**被控端要能在没人登录的工控机上工作**。
+[部署](../development/deploy.md) 的三条部署硬要求里，这一条最硬：**被控端要能在没人登录的工控机上工作**。
 
 现在的形态（`opsdesk-host.exe` 从命令行起）做不到：
 
@@ -2154,7 +2154,7 @@ sc.exe start opsdesk-host
 - 优点：抓屏/注入天然在用户会话里，`SendInput` 有权限，剪贴板是同一个。
 - 代价：用户注销或切换用户时代理会死（服务会 5 秒后重启它，但新会话是另一个人的桌面）。
 
-产品上的取舍写进 `newdocs/windows.md`：**看到的是"当前登录用户"的桌面**，不是"这台机器的屏幕"。锁屏/登录界面需要另一条路径（`SendSAS` + `winsta0\winlogon`），不在本期范围。
+产品上的取舍写进 [Windows](../development/windows.md)：**看到的是"当前登录用户"的桌面**，不是"这台机器的屏幕"。锁屏/登录界面需要另一条路径（`SendSAS` + `winsta0\winlogon`），不在本期范围。
 
 ---
 

@@ -34,7 +34,6 @@
 | 公网中继、打洞、6 位控制码 | 200 台静态 IP 直连；中继会引入信任点与运维成本 |
 | 账号与权限管理界面 | 权限在被控端按公钥绑定，客户端无授权矩阵 |
 | 手机端、Web 控制台 | 不在本期范围 |
-| 剪贴板上行（本机→被控端） | 下行已通；上行缺发送入口 |
 | 音频回传 | `opsdesk-realtime` 有 Opus/RED 的验证链路，产品会话未接 |
 | 录屏留证 | 存储与隐私成本，明确不做 |
 | 定时/周期分发 | 明确不做，用任务计划程序或人工触发 |
@@ -61,15 +60,15 @@
 - **200 台通讯录**：主窗是单表 + 搜索，没有虚拟滚动优化的实测数据；上千台会很慢。
 - **并发分发**：1–4 台。链路是共享的，并发 4 时单台速度约为 1/4；“4 台并发约 2.3 小时”是按 500 MB / 0.5–0.8 MB/s 算的期望值。
 - **审计汇总**：没有集中收集，跨机器要自己收 `logs/`。
-- **无人值守**：服务化之前重启需要有人重新拉起进程。
+- **无人值守**：服务自启、端口等代理；代理需要**已登录的桌面会话**才会起来（`WTSQueryUserToken` 的前提），装机规范里要配自动登录。
 
 ## 六、这份文档本身的限制
 
-newdocs 是**产品视角**的文档，依据是仓库代码与 `docs/22`–`docs/67` 的需求/决策。它与下列文档冲突时，以代码与协议规格为准：
+这一篇是**产品视角**的限制清单，依据是仓库代码与[设计决策](design/decisions.md)。它与下列文档冲突时，以代码与协议规格为准：
 
-- 协议细节：协议库的 `docs/protocol.md`（权威）、本仓库的 [`docs/45`](archive/45-protocol-spec-v4.md) 与 [`docs/65`](archive/65-aerlyn-wire-requirements-from-code.md)（设计档案）；
-- 分层契约：[`docs/63`](architecture/protocol-layering.md)；
-- 决策原件：[`docs/25`](design/decisions.md)；
-- 验收矩阵：[`docs/53`](archive/53-t1-t22-acceptance-matrix.md)。
+- 协议细节：协议库自己的 `docs/protocol.md`（权威）、本仓库的[wire 需求清单](archive/65-aerlyn-wire-requirements-from-code.md)（设计档案）；
+- 分层契约：[分层与消费边界](architecture/protocol-layering.md)；
+- 决策原件：[设计决策](design/decisions.md)；
+- 验收矩阵：[T1–T22 验收矩阵](archive/53-t1-t22-acceptance-matrix.md)。
 
-也要注意文档会滞后于代码：仓库 README 的“技术栈”还写 `gpui-kit 0.9.1`，实际 `Cargo.toml` 是 `0.10.0`。遇到这种不一致，**读代码**。
+文档一定会滞后于代码。遇到不一致，**读代码**：`cargo metadata` 看真实版本、`grep` 看真实分支，不要以这里的说法为准。
