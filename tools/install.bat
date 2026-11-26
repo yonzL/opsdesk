@@ -119,6 +119,22 @@ if "%CTRL_FP%"=="" (
     goto :fail
 )
 echo       控制角色指纹（控制端 --control 用）: %CTRL_FP%
+REM ---------- 4b. 两个用户的 authorized_keys ----------
+REM control / monitor 是被控端的两个用户，一个用户一个目录一份 authorized_keys。
+REM 一行一把公钥（OpenSSH 格式：ssh-ed25519 AAAA... 备注），与 ~/.ssh/authorized_keys 同理。
+echo [4b/7] 准备 control / monitor 两个用户的授权文件
+if not exist "%DEST%\state\users\control" mkdir "%DEST%\state\users\control" >nul 2>&1
+if not exist "%DEST%\state\users\monitor" mkdir "%DEST%\state\users\monitor" >nul 2>&1
+if not exist "%DEST%\state\users\control\authorized_keys" echo # opsDesk control user: one public key per line>>"%DEST%\state\users\control\authorized_keys"
+if not exist "%DEST%\state\users\monitor\authorized_keys" echo # opsDesk monitor user: one public key per line>>"%DEST%\state\users\monitor\authorized_keys"
+if not exist "%DEST%\state\control.key.pub" goto :haveusers
+findstr /b /c:"ssh-ed25519 " "%DEST%\state\users\control\authorized_keys" >nul 2>&1
+if not errorlevel 1 goto :haveusers
+REM 本次安装生成的控制密钥也授权：把 state\control.key 分发给控制端即可直接连。
+type "%DEST%\state\control.key.pub" >>"%DEST%\state\users\control\authorized_keys"
+:haveusers
+echo       授权文件：%DEST%\state\users\<user>\authorized_keys
+echo       追加一把钥匙：type 公钥.pub ^>^> "%DEST%\state\users\control\authorized_keys"
 
 REM ---------- 5. 写服务 ----------
 echo [5/7] 注册并启动服务 %SERVICE%

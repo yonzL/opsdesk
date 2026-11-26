@@ -85,6 +85,30 @@ impl KeyPair {
         std::fs::write(path, self.seed_hex())
     }
 
+    /// 保存成一对：`<stem>.key`（私钥）+ `<stem>.pub`（OpenSSH 公钥一行）。
+    ///
+    /// 为什么要 `.pub`：被控端把「哪个用户允许哪把公钥」存在
+    /// `users/<user>/authorized_keys` 里，运维要做的事就是把这一行粘进去，
+    /// 与 `ssh-keygen` 的手感一致。返回私钥实际落盘路径。
+    pub fn save_pair(
+        &self,
+        private_path: &std::path::Path,
+        comment: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.save(private_path)?;
+        let pub_path = private_path.with_extension("pub");
+        let line = self.public_line(comment);
+        std::fs::write(&pub_path, format!("{line}\n"))?;
+        Ok(pub_path)
+    }
+
+    /// 公钥的 OpenSSH 一行：`ssh-ed25519 <base64> <comment>`。
+    ///
+    /// 直接粘进被控端 `users/control/authorized_keys` 或 `users/monitor/...`。
+    pub fn public_line(&self, comment: &str) -> String {
+        opsdesk_identity::openssh::public_line(&self.public_bytes(), comment)
+    }
+
     pub fn load(path: &std::path::Path) -> Result<Self, String> {
         let text = std::fs::read_to_string(path).map_err(|e| e.to_string())?;
         Self::from_seed_hex(&text)

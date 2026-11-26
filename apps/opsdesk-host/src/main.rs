@@ -59,11 +59,17 @@ fn main() -> anyhow::Result<()> {
             let _ = std::fs::create_dir_all(parent);
         }
         let (role, created) = KeyPair::load_or_create(&path).map_err(anyhow::Error::msg)?;
+        // 顺手写一份 OpenSSH 公钥，装站点的人把它粘进
+        // `state\users\<user>\authorized_keys` 就算完成授权。
+        let pub_path = role
+            .save_pair(&path, "opsdesk-host@installer")
+            .map_err(|e| anyhow::anyhow!("写公钥失败: {e}"))?;
         println!("{}", role.fingerprint());
         eprintln!(
-            "role key {}: {}",
+            "role key {}: {}（公钥 {}）",
             if created { "已生成" } else { "已存在" },
-            path.display()
+            path.display(),
+            pub_path.display()
         );
         return Ok(());
     }
@@ -106,10 +112,21 @@ fn main() -> anyhow::Result<()> {
         log::warn!("generated a new host key at {}", key_path.display());
     }
 
-    let roles = Roles {
+    let mut roles = Roles {
         control: args.control.clone(),
         monitor: args.monitor.clone(),
     };
+    // 两个用户的授权：命令行（装机时写死的）加上 authorized_keys（运维之后加的）
+    let auth_control = opsdesk_host_app::read_authorized(&state_dir, "control");
+    let auth_monitor = opsdesk_host_app::read_authorized(&state_dir, "monitor");
+    if !auth_control.is_empty() || !auth_monitor.is_empty() {
+        log::info!(
+            "authorized_keys：control {} 把、monitor {} 把",
+            auth_control.len(),
+            auth_monitor.len()
+        );
+    }
+    roles.absorb(auth_control, auth_monitor);
     if let Some(fp) = roles.overlaps() {
         anyhow::bail!("指纹 {fp} 同时被绑成控制与监视；两把公钥必须不同（K1）");
     }

@@ -25,13 +25,36 @@ pub struct SettingsWindow {
     config_path: PathBuf,
     /// 可选密钥名称（来自 keys.json，构造时读一次）
     key_names: Vec<String>,
+    keys: gpui_kit::Entity<crate::window::perm::PermWindow>,
+    audit: gpui_kit::Entity<crate::window::audit::AuditWindow>,
 }
 
 impl SettingsWindow {
-    pub fn new(config_path: PathBuf, key_names: Vec<String>, _w: &mut Window, _cx: &mut Context<Self>) -> Self {
+    pub fn new(
+        config_path: PathBuf,
+        keys_path: PathBuf,
+        log_dir: PathBuf,
+        key_names: Vec<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        // 两个子页都是独立视图，收进来当子标签；它们自己不带标题栏（embedded）。
+        let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
+            Ok(f) => f.to_registry(),
+            Err(e) => {
+                tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
+                crate::state::perm::KeyRegistry::new()
+            }
+        };
+        let keys = cx.new(|cx| {
+            crate::window::perm::PermWindow::embedded(reg, keys_path.clone(), Vec::new(), w, cx)
+        });
+        let audit = cx.new(|cx| crate::window::audit::AuditWindow::embedded(log_dir, w, cx));
         Self {
             config_path,
             key_names,
+            keys,
+            audit,
         }
     }
 
@@ -190,6 +213,7 @@ impl Render for SettingsWindow {
 
         gpui_component::v_flex()
             .size_full()
+            .min_h_0()
             .bg(cx.theme().background)
             .text_color(cx.theme().foreground)
             .child(
@@ -205,11 +229,48 @@ impl Render for SettingsWindow {
                     .min_h_0()
                     .overflow_hidden()
                     .child(
-                        div().size_full().min_w_0().child(
-                            Settings::new("aerlyn-settings")
-                                .sidebar_width(gpui_kit::px(180.0))
-                                .page(page),
-                        ),
+                        {
+                            // 密钥与审计作为设置的两个子页：官方 Settings 组件的侧栏就是标签栏
+                            let keys_page = SettingPage::new("密钥")
+                                .description("客户端只保管密钥；服务端按公钥绑定的角色裁决权限")
+                                .group(
+                                    SettingGroup::new().title("我的密钥").item(
+                                        SettingItem::render({
+                                            let panel = self.keys.clone();
+                                            move |_o, _w, _cx| {
+                                                div()
+                                                    .w_full()
+                                                    .h(gpui_kit::px(420.0))
+                                                    .child(panel.clone())
+                                                    .into_any_element()
+                                            }
+                                        }),
+                                    ),
+                                );
+                            let audit_page = SettingPage::new("审计")
+                                .description("本机记录的连接与操作")
+                                .group(
+                                    SettingGroup::new().title("审计日志").item(
+                                        SettingItem::render({
+                                            let panel = self.audit.clone();
+                                            move |_o, _w, _cx| {
+                                                div()
+                                                    .w_full()
+                                                    .h(gpui_kit::px(420.0))
+                                                    .child(panel.clone())
+                                                    .into_any_element()
+                                            }
+                                        }),
+                                    ),
+                                );
+                            div().size_full().min_w_0().child(
+                                Settings::new("aerlyn-settings")
+                                    .sidebar_width(gpui_kit::px(180.0))
+                                    .page(page)
+                                    .page(keys_page)
+                                    .page(audit_page),
+                            )
+                        },
                     ),
             )
     }
@@ -260,7 +321,13 @@ fn apply_theme(cx: &mut App, value: &str) {
 }
 
 /// 打开设置窗口。
-pub fn open(cx: &mut App, config_path: PathBuf, key_names: Vec<String>) {
+pub fn open(
+    cx: &mut App,
+    config_path: PathBuf,
+    keys_path: PathBuf,
+    log_dir: PathBuf,
+    key_names: Vec<String>,
+) {
     let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
         None,
         gpui_kit::size(gpui_kit::px(820.0), gpui_kit::px(560.0)),
@@ -272,8 +339,19 @@ pub fn open(cx: &mut App, config_path: PathBuf, key_names: Vec<String>) {
         ..gpui_component::TitleBar::window_options()
     };
     let path = config_path.clone();
+    let keys = keys_path.clone();
+    let logs = log_dir.clone();
     let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| SettingsWindow::new(path.clone(), key_names.clone(), w, cx))
+        cx.new(|cx| {
+            SettingsWindow::new(
+                path.clone(),
+                keys.clone(),
+                logs.clone(),
+                key_names.clone(),
+                w,
+                cx,
+            )
+        })
     });
     match opened {
         Ok(_) => tracing::info!("设置窗口已打开"),

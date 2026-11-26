@@ -9,6 +9,8 @@
 use ed25519_dalek::{Signature, Signer, SigningKey, Verifier, VerifyingKey, SECRET_KEY_LENGTH};
 use sha2::{Digest, Sha256};
 
+pub mod openssh;
+
 /// 公钥字节长度。
 pub const PUBLIC_LEN: usize = 32;
 /// 私钥种子长度。
@@ -115,6 +117,28 @@ impl KeyPair {
         let key = Self::generate();
         key.save(path).map_err(|e| e.to_string())?;
         Ok((key, true))
+    }
+
+    /// 保存成一对：私钥 + 同名的 `.pub`（OpenSSH 一行）。返回 `.pub` 路径。
+    ///
+    /// 被控端认的是 `users/<user>/authorized_keys` 里的那一行，所以生成密钥时
+    /// 顺手把公钥文件写出来，运维直接 `type x.key.pub >> authorized_keys`，
+    /// 与 `ssh-keygen` 的手感一致。
+    pub fn save_pair(
+        &self,
+        path: &std::path::Path,
+        comment: &str,
+    ) -> std::io::Result<std::path::PathBuf> {
+        self.save(path)?;
+        let pub_path = path.with_extension("pub");
+        if let Some(dir) = pub_path.parent() {
+            let _ = std::fs::create_dir_all(dir);
+        }
+        std::fs::write(
+            &pub_path,
+            format!("{}\n", openssh::public_line(&self.public_bytes(), comment)),
+        )?;
+        Ok(pub_path)
     }
 }
 

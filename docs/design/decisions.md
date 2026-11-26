@@ -180,6 +180,36 @@
 大小，避免上一轮把文件撑爆之后整轮都不滚。日期与时间用 `GetLocalTime()` 取本地时间，
 文件名跟着机器时区走，与日志正文时间戳一致。
 
+## 7.9 密钥与授权：两个用户，一份 authorized_keys
+
+被控端上的 **control / monitor 是两个用户**，不是两个开关位。每个用户一个目录、一份
+`authorized_keys`，一把钥匙属于某个人、那个人只有一种身份——与 OpenSSH 的
+`~/.ssh/authorized_keys` 是同一个模型：钥匙放进哪个用户的文件，它就拥有那个用户的权限。
+
+```
+<exe>/state/users/control/authorized_keys   一行一把公钥，能操作
+<exe>/state/users/monitor/authorized_keys   一行一把公钥，只能看
+```
+
+每行是标准 OpenSSH 公钥：`ssh-ed25519 AAAAC3Nza... controller@ws`。解析器在
+`crates/opsdesk-identity/src/openssh.rs`，允许行首选项（`no-pty ssh-ed25519 ...` 这种）
+与 `#` 注释，别家算法的行直接跳过而不是报错——运维从别处 copy 进来一坨也不会让服务起不来。
+
+**授权来源有两个，合并而不是覆盖**：安装脚本写进服务命令行的 `--control` / `--monitor`
+（装机时那几把），加上 `authorized_keys` 里运维后加的。`Roles::absorb` 做去重合并，
+同一把钥匙同时出现在两处只算一把；同一把钥匙同时写进两个用户的文件会被 `overlaps()`
+拒绝启动（K3）——一个人不能既是控制又是监视。
+
+**为什么生成密钥时要顺手写 `.pub`**：被控端认的是那一行文本。`opsdesk-host --gen-role`
+与控制端的「生成命名密钥对」都会写出 `keys/<name>.key` + `keys/<name>.pub`，运维要做的
+动作就是 `type controller.pub >> state\users\control\authorized_keys`，和装 SSH 公钥
+是同一件事。安装脚本还会把本次生成的控制密钥自动授权，所以"装完就能连"。
+
+**控制端的密钥与审计收进了设置**：这两个原来是主窗工具条上的独立窗口，现在都是设置窗口
+的子标签（`常规` / `密钥` / `审计`）。理由不是省地方，而是它们都只影响这台机器——
+主窗工具条留给"对某台主机做什么"。密钥页里能导入、能生成命名密钥对、能设默认、能解绑
+已信任的目标；审计页读 `<exe>/logs/` 下的记录。
+
 ## 8. 明确不做（最终）
 
 账号体系 · 公网中转 · 手机端 · Web 端 · 批量命令执行 · 资产清单 ·

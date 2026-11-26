@@ -28,7 +28,42 @@
 2. 运维现场要能进去看日志、改配置、换证书，Program Files 的虚拟化会让人找不到文件；
 3. 卸载 = 停服务 + 删目录，不留残渣。
 
-## 被控端：安装时配置
+## 被控端：两个用户与授权（1.2.0 起）
+
+被控端上的 **control / monitor 是两个用户**，各自的公钥写在各自的文件里：
+
+```
+<exe>\state\users\control\authorized_keys   一行一把，能操作
+<exe>\state\users\monitor\authorized_keys   一行一把，只能看
+```
+
+每行是标准 OpenSSH 公钥（`ssh-ed25519 AAAAC3... controller@ws`），与 `~/.ssh/authorized_keys`
+同理：钥匙放进哪个用户的文件，它就拥有那个用户的权限。解析容忍 `#` 注释、行首选项与别家算法
+的行（跳过不报错），所以从别处整段粘进来不会让服务起不来。
+
+安装时 `state\users\{control,monitor}\authorized_keys` 会被建好，并**自动授权本次生成的控制密钥**
+（`state\control.key`，同目录有 `.pub`）——"装完就能连"靠的是这一条，不依赖手工抄指纹。
+
+加人分三步：
+
+```bat
+REM 1) 控制端生成命名密钥对（设置 → 密钥 → 输入 controller → 生成命名密钥对）
+REM    得到 keys\controller.key 与 keys\controller.pub
+REM 2) 把公钥那一行追加到被控端对应用户下
+type controller.pub >> C:\opsDesk\state\users\control\authorized_keys
+REM 3) 重启服务让它重读（或在服务管理器里重启 opsdesk-host）
+sc.exe stop opsdesk-host & net start opsdesk-host
+```
+
+同一把钥匙写进两个用户的文件会被拒绝启动（一个人不能既是控制又是监视）。命令行上的
+`--control` / `--monitor` 仍然有效，与 `authorized_keys` **合并**而不是覆盖。
+
+## 被控端：安装时配置（早期设计稿，尚未实现）
+
+> 下面这张表描述的是一页式安装向导（`opsDeskSetup-*.exe`），目前发布包里**没有**这个程序。
+> 现在安装被控端用 `install.bat`（见「一键安装」一节），字段通过参数传。
+> 表格保留是为了记录目标形态，不要照着它操作。
+
 
 被控端没有界面，所有参数在安装向导的一页里填完，装完即生效：
 

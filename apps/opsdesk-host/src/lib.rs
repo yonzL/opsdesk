@@ -62,6 +62,45 @@ impl Roles {
     pub fn is_empty(&self) -> bool {
         self.control.is_empty() && self.monitor.is_empty()
     }
+
+    /// 把 `authorized_keys` 里的指纹并进来（去重；命令行给的优先保留）。
+    ///
+    /// 合并而不是替换：`--control` 是装机时写进服务命令行的那一份，
+    /// 而 `authorized_keys` 是运维之后手工加人的地方，两者都得算数。
+    pub fn absorb(&mut self, control: Vec<String>, monitor: Vec<String>) {
+        for fp in control {
+            if !self.control.iter().any(|k| same_fp(k, &fp)) {
+                self.control.push(fp);
+            }
+        }
+        for fp in monitor {
+            if !self.monitor.iter().any(|k| same_fp(k, &fp)) {
+                self.monitor.push(fp);
+            }
+        }
+    }
+}
+
+/// 被控端上的两个用户。名字直接当目录名：`<state>/users/<name>/authorized_keys`。
+///
+/// 为什么是"用户"而不是"角色"：一把钥匙属于某个人，人只能拥有一种身份（K1），
+/// 这与 OpenSSH 的 `~/.ssh/authorized_keys` 是同一个模型——钥匙放在哪个用户的
+/// 文件里，它就拥有那个用户的权限。
+pub const USERS: [&str; 2] = ["control", "monitor"];
+
+/// 读某个用户目录下的 `authorized_keys`，返回其中的公钥指纹。
+///
+/// 文件不存在就是空授权（不是错误）：新装的机器先没有任何人，运维再把
+/// 控制端生成的 `<name>.pub` 一行行粘进去。
+pub fn read_authorized(state_dir: &std::path::Path, user: &str) -> Vec<String> {
+    let path = state_dir.join("users").join(user).join("authorized_keys");
+    let Ok(text) = std::fs::read_to_string(&path) else {
+        return Vec::new();
+    };
+    opsdesk_identity::openssh::parse_authorized_keys(&text)
+        .into_iter()
+        .map(|e| fingerprint_of(&e.key))
+        .collect()
 }
 
 /// 指纹比较：容忍大小写差异与首尾空白（安装页是手抄的）。

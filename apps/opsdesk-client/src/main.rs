@@ -262,6 +262,12 @@ fn keygen_cli(args: &[String]) -> Result<()> {
     let if_missing = args.iter().any(|a| a == "--if-missing");
     let fp_only = args.iter().any(|a| a == "--fp-only");
     let path = std::path::Path::new(&out);
+    let comment = get("--comment").unwrap_or_else(|| {
+        // 默认备注取密钥名：粘进被控端 authorized_keys 之后能看出是谁的钥匙
+        path.file_stem()
+            .map(|s| format!("{}@opsDesk", s.to_string_lossy()))
+            .unwrap_or_else(|| "opsdesk@unknown".into())
+    });
     let k = if if_missing && path.is_file() {
         opsdesk_ui::infra::keys::KeyPair::load(path).map_err(anyhow::Error::msg)?
     } else {
@@ -270,6 +276,12 @@ fn keygen_cli(args: &[String]) -> Result<()> {
             .map_err(|e| anyhow::anyhow!("保存失败: {e}"))?;
         k
     };
+    // 私钥总会在；`.pub` 缺失就补写一份（老安装脚本只生成私钥）
+    let pub_path = path.with_extension("pub");
+    if !pub_path.is_file() {
+        k.save_pair(path, &comment)
+            .map_err(|e| anyhow::anyhow!("写 .pub 失败: {e}"))?;
+    }
     if fp_only {
         use std::io::Write as _;
         let _ = writeln!(std::io::stdout(), "{}", k.fingerprint());
@@ -277,8 +289,9 @@ fn keygen_cli(args: &[String]) -> Result<()> {
     }
     // 无控制台（windows_subsystem=windows）时 println 会失败，这里容错处理
     let line = format!(
-        "{{\"private\":\"{}\",\"public_b64\":\"{}\",\"fingerprint\":\"{}\"}}",
+        "{{\"private\":\"{}\",\"public\":\"{}\",\"public_b64\":\"{}\",\"fingerprint\":\"{}\"}}",
         out,
+        pub_path.display(),
         k.public_b64(),
         k.fingerprint()
     );

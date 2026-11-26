@@ -35,9 +35,9 @@ pub struct BookWindow {
     /// 待打开推送窗口的目标（菜单/钩子设置，ticker 里真正开）
     pending_push: Option<String>,
     /// 待打开权限窗口（ticker 里开）
-    pending_perm: bool,
+
     /// 待打开审计窗口
-    pending_audit: bool,
+
     /// 待打开文件传输窗口
     pending_transfer: bool,
 }
@@ -76,8 +76,6 @@ impl BookWindow {
             tree: tree::BookTree::new(window, cx),
             pref: crate::app::ThemePreference::System,
             pending_push: None,
-            pending_perm: false,
-            pending_audit: false,
             pending_transfer: false,
             config: crate::infra::config::AppConfig::default(),
             config_path: std::path::PathBuf::new(),
@@ -104,47 +102,6 @@ impl BookWindow {
                             .map(|p| p.join("transfer-target"))
                             .unwrap_or_else(std::env::temp_dir);
                         crate::window::transfer::open(&mut *cx, base, String::new(), std::path::PathBuf::new());
-                    }
-                    if this.pending_audit {
-                        this.pending_audit = false;
-                        let log_dir = this
-                            .state
-                            .path()
-                            .parent()
-                            .map(|p| p.join("logs"))
-                            .unwrap_or_else(std::env::temp_dir);
-                        crate::window::audit::open(&mut *cx, log_dir);
-                    }
-                    if this.pending_perm {
-                        this.pending_perm = false;
-                        let data_dir = this
-                            .state
-                            .path()
-                            .parent()
-                            .map(|p| p.to_path_buf())
-                            .unwrap_or_else(std::env::temp_dir);
-                        let keys_path = data_dir.join("keys.json");
-                        let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                            Ok(f) => f.to_registry(),
-                            Err(e) => {
-                                tracing::warn!(error = %e, "读不到 keys.json，按空表打开");
-                                crate::state::perm::KeyRegistry::new()
-                            }
-                        };
-                        let targets: Vec<String> = this
-                            .state
-                            .groups()
-                            .iter()
-                            .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
-                            .collect();
-                        let used_names: Vec<String> = this
-                                    .state
-                                    .groups()
-                                    .iter()
-                                    .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
-                                    .filter(|n| !n.trim().is_empty())
-                                    .collect();
-                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names);
                     }
                     if let Some(addr) = this.pending_push.take() {
                         tracing::info!(%addr, "ticker: 打开推送窗口");
@@ -686,7 +643,13 @@ impl BookWindow {
                 let key_names = crate::infra::perm_io::PermFile::load(&keys_path)
                     .map(|f| f.to_registry().key_names())
                     .unwrap_or_default();
-                crate::window::settings::open(&mut *cx, cfg_path, key_names);
+                let log_dir = self
+                    .state
+                    .path()
+                    .parent()
+                    .map(|p| p.join("logs"))
+                    .unwrap_or_else(std::env::temp_dir);
+                crate::window::settings::open(&mut *cx, cfg_path, keys_path, log_dir, key_names);
                 return;
             }
             "host" => {
@@ -1040,53 +1003,6 @@ impl Render for BookWindow {
                     )
                     .child(div().flex_1())
                     .child(
-                        gpui_component::button::Button::new("audit")
-                            .label("审计")
-                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                let log_dir = this
-                                    .state
-                                    .path()
-                                    .parent()
-                                    .map(|p| p.join("logs"))
-                                    .unwrap_or_else(std::env::temp_dir);
-                                crate::window::audit::open(&mut *cx, log_dir);
-                            })),
-                    )
-                    .child(
-                        gpui_component::button::Button::new("perm")
-                            .label("密钥")
-                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                                let data_dir = this
-                                    .state
-                                    .path()
-                                    .parent()
-                                    .map(|p| p.to_path_buf())
-                                    .unwrap_or_else(std::env::temp_dir);
-                                let keys_path = data_dir.join("keys.json");
-                                let reg = match crate::infra::perm_io::PermFile::load(&keys_path) {
-                                    Ok(f) => f.to_registry(),
-                                    Err(e) => {
-                                        tracing::warn!(error = %e, path = %keys_path.display(), "读不到 keys.json，按空表打开");
-                                        crate::state::perm::KeyRegistry::new()
-                                    }
-                                };
-                                let targets: Vec<String> = this
-                                    .state
-                                    .groups()
-                                    .iter()
-                                    .flat_map(|g| g.hosts.iter().map(|h| h.addr.clone()))
-                                    .collect();
-                                let used_names: Vec<String> = this
-                                    .state
-                                    .groups()
-                                    .iter()
-                                    .flat_map(|g| g.hosts.iter().filter_map(|h| h.identity.clone()))
-                                    .filter(|n| !n.trim().is_empty())
-                                    .collect();
-                                crate::window::perm::open(&mut *cx, reg, keys_path, used_names);
-                            })),
-                    )
-                    .child(
                         gpui_component::button::Button::new("settings")
                             .label("设置")
                             .ghost()
@@ -1100,7 +1016,19 @@ impl Render for BookWindow {
                                 let key_names = crate::infra::perm_io::PermFile::load(&keys_path)
                                     .map(|f| f.to_registry().key_names())
                                     .unwrap_or_default();
-                                crate::window::settings::open(&mut *cx, cfg_path, key_names);
+                                let log_dir = this
+                                    .state
+                                    .path()
+                                    .parent()
+                                    .map(|p| p.join("logs"))
+                                    .unwrap_or_else(std::env::temp_dir);
+                                crate::window::settings::open(
+                                    &mut *cx,
+                                    cfg_path,
+                                    keys_path,
+                                    log_dir,
+                                    key_names,
+                                );
                             })),
                     ),
             )
@@ -1144,12 +1072,6 @@ pub fn run(book_path: std::path::PathBuf, pref: crate::app::ThemePreference) -> 
                     let _ = v.ensure_seed();
                     if let Ok(spec) = std::env::var("AERLYN_MENU_DEMO") {
                         v.demo_action(&spec, w, cx);
-                    }
-                    if std::env::var("AERLYN_PERM_DEMO").is_ok() {
-                        v.pending_perm = true;
-                    }
-                    if std::env::var("AERLYN_AUDIT_DEMO").is_ok() {
-                        v.pending_audit = true;
                     }
                     if std::env::var("AERLYN_TRANSFER_DEMO").is_ok() {
                         v.pending_transfer = true;

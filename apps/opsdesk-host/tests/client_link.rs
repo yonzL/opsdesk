@@ -119,6 +119,7 @@ fn control_link_sees_ready_displays_and_frames() {
             LinkEvent::Clipboard { .. } => {}
             // 角色探测是客户端自己发的问，测试只关心文件列表那条。
             LinkEvent::RoleKnown { .. } => {}
+            LinkEvent::Stats { .. } => {}
             LinkEvent::Control(ControlMessage::FileListing(l)) => {
                 listed = Some(l.total);
             }

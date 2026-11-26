@@ -15,6 +15,8 @@ pub struct AuditWindow {
     dir: PathBuf,
     rows: Vec<AuditRecord>,
     status: String,
+    /// 嵌在设置窗口里时不再画自己的标题栏。
+    embedded: bool,
 }
 
 impl AuditWindow {
@@ -28,7 +30,19 @@ impl AuditWindow {
         } else {
             format!("最近 {} 条（最新在上）", rows.len())
         };
-        Self { dir, rows, status }
+        Self {
+            dir,
+            rows,
+            status,
+            embedded: false,
+        }
+    }
+
+    /// 嵌进设置窗口的「审计」页：不画标题栏。
+    pub fn embedded(dir: PathBuf, w: &mut Window, cx: &mut Context<Self>) -> Self {
+        let mut me = Self::new(dir, w, cx);
+        me.embedded = true;
+        me
     }
 
     fn reload(&mut self) {
@@ -133,17 +147,19 @@ impl Render for AuditWindow {
             );
         }
 
-        gpui_component::v_flex()
+        let mut root = gpui_component::v_flex()
             .size_full()
             .min_w_0()
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
+            .text_color(cx.theme().foreground);
+        if !self.embedded {
+            root = root.child(
                 gpui_component::TitleBar::new()
                     .bg(cx.theme().title_bar)
                     .child("审计日志"),
-            )
-            .child(
+            );
+        }
+        let root = root.child(
                 gpui_component::v_flex()
                     .flex_1()
                     .min_w_0()
@@ -185,27 +201,8 @@ impl Render for AuditWindow {
                             .text_color(cx.theme().muted_foreground)
                             .child(self.status.clone()),
                     ),
-            )
+            );
+        root
     }
 }
 
-/// 打开审计日志窗口。
-pub fn open(cx: &mut App, dir: PathBuf) {
-    let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
-        None,
-        gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(560.0)),
-        cx,
-    ));
-    let opts = WindowOptions {
-        window_bounds: Some(bounds),
-        window_min_size: Some(gpui_kit::size(gpui_kit::px(760.0), gpui_kit::px(420.0))),
-        ..gpui_component::TitleBar::window_options()
-    };
-    let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| AuditWindow::new(dir.clone(), w, cx))
-    });
-    match opened {
-        Ok(_) => tracing::info!("审计窗口已打开"),
-        Err(e) => tracing::error!(error = %format!("{e:#}"), "审计窗口打开失败"),
-    }
-}

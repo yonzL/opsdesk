@@ -18,6 +18,10 @@ pub struct PermWindow {
     /// 通讯录里出现过、但这里没登记的名称（提示用）
     used_names: Vec<String>,
     status: String,
+    /// 嵌在设置窗口里时不再画自己的标题栏。
+    embedded: bool,
+    /// 「生成命名密钥对」的输入框。
+    new_name: gpui_kit::Entity<gpui_component::input::InputState>,
 }
 
 impl PermWindow {
@@ -25,14 +29,103 @@ impl PermWindow {
         reg: KeyRegistry,
         path: PathBuf,
         used_names: Vec<String>,
-        _w: &mut Window,
-        _cx: &mut Context<Self>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
     ) -> Self {
+        Self::with_embedded(reg, path, used_names, false, w, cx)
+    }
+
+    /// 嵌进设置窗口的「密钥」页：不画标题栏。
+    pub fn embedded(
+        reg: KeyRegistry,
+        path: PathBuf,
+        used_names: Vec<String>,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        Self::with_embedded(reg, path, used_names, true, w, cx)
+    }
+
+    fn with_embedded(
+        reg: KeyRegistry,
+        path: PathBuf,
+        used_names: Vec<String>,
+        embedded: bool,
+        w: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let new_name = cx.new(|cx| {
+            gpui_component::input::InputState::new(w, cx).placeholder("密钥名，如 controller")
+        });
         Self {
             reg,
             path,
             used_names,
             status: "改动即时生效；点「保存」写入 keys.json".into(),
+            embedded,
+            new_name,
+        }
+    }
+
+    /// 生成一对**命名**密钥：`keys/<name>.key` + `keys/<name>.pub`。
+    ///
+    /// 公钥文件就是被控端 `users/<user>/authorized_keys` 里要的那一行，
+    /// 与 `ssh-keygen -f keys/controller` 手感一致。
+    fn generate_named(&mut self, w: &mut Window, cx: &mut Context<Self>) {
+        let name = self
+            .new_name
+            .read(cx)
+            .value()
+            .to_string()
+            .trim()
+            .to_string();
+        if name.is_empty() {
+            self.status = "先给新密钥起个名字（如 controller）".into();
+            cx.notify();
+            return;
+        }
+        if !name
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '_' || c == '-' || c == '.')
+        {
+            self.status = "名字只能用字母、数字、下划线、连字符、点".into();
+            cx.notify();
+            return;
+        }
+        let dir = crate::infra::book_io::exe_dir()
+            .unwrap_or_else(std::env::temp_dir)
+            .join("keys");
+        let key_path = dir.join(format!("{name}.key"));
+        if key_path.exists() {
+            self.status = format!("{} 已存在，换个名字或先删掉它", key_path.display());
+            cx.notify();
+            return;
+        }
+        let pair = crate::infra::keys::KeyPair::generate();
+        let comment = format!("{name}@opsDesk");
+        match pair.save_pair(&key_path, &comment) {
+            Ok(pub_path) => {
+                let fp = pair.fingerprint();
+                self.reg.upsert(KeySpec {
+                    name: name.clone(),
+                    path: key_path.display().to_string(),
+                    note: comment,
+                });
+                if self.reg.default_key().is_none() {
+                    self.reg.set_default(Some(name.clone()));
+                }
+                self.save();
+                self.status = format!(
+                    "已生成 {name}（{fp}）；公钥在 {}，把它粘到被控端 users/<用户>/authorized_keys",
+                    pub_path.display()
+                );
+                self.new_name.update(cx, |i, cx| i.set_value("", w, cx));
+                cx.notify();
+            }
+            Err(e) => {
+                self.status = format!("生成失败: {e}");
+                cx.notify();
+            }
         }
     }
 
@@ -239,12 +332,15 @@ impl Render for PermWindow {
             .size_full()
             .min_w_0()
             .bg(cx.theme().background)
-            .text_color(cx.theme().foreground)
-            .child(
+            .text_color(cx.theme().foreground);
+        if !self.embedded {
+            root = root.child(
                 gpui_component::TitleBar::new()
                     .bg(cx.theme().title_bar)
                     .child("密钥设置"),
-            )
+            );
+        }
+        let mut root = root
             .child(
                 gpui_component::v_flex()
                     .w_full()
@@ -280,6 +376,28 @@ impl Render for PermWindow {
                                     })),
                             ),
                     )
+                    .child(
+                        gpui_component::h_flex()
+                            .gap_2()
+                            .child(
+                                div()
+                                    .flex_1()
+                                    .min_w_0()
+                                    .child(
+                                        gpui_component::input::Input::new(&self.new_name),
+                                    ),
+                            )
+                            .child(
+                                gpui_component::button::Button::new("generate")
+                                    .label("生成命名密钥对")
+                                    .on_click(cx.listener(|this: &mut Self, _e, w, cx| {
+                                        this.generate_named(w, cx);
+                                    })),
+                            ),
+                    )
+                    .child(div().text_xs().text_color(faint).child(
+                        "生成到 exe 同目录的 keys\\<名字>.key 与 keys\\<名字>.pub；把 .pub 那一行粘到被控端 state\\users\\<control|monitor>\\authorized_keys 就完成授权",
+                    ))
                     .child(list)
                     .child(div().text_xs().child("信任的目标指纹（known_hosts）"))
                     .child(
@@ -324,23 +442,3 @@ fn shorten(s: &str) -> String {
     }
 }
 
-/// 打开密钥设置窗口。
-pub fn open(cx: &mut App, reg: KeyRegistry, path: PathBuf, used_names: Vec<String>) {
-    let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
-        None,
-        gpui_kit::size(gpui_kit::px(900.0), gpui_kit::px(600.0)),
-        cx,
-    ));
-    let opts = WindowOptions {
-        window_bounds: Some(bounds),
-        window_min_size: Some(gpui_kit::size(gpui_kit::px(780.0), gpui_kit::px(480.0))),
-        ..gpui_component::TitleBar::window_options()
-    };
-    let opened = gpui_kit::open_window(opts, cx, move |w, cx| {
-        cx.new(|cx| PermWindow::new(reg.clone(), path.clone(), used_names.clone(), w, cx))
-    });
-    match opened {
-        Ok(_) => tracing::info!("密钥设置窗口已打开"),
-        Err(e) => tracing::error!(error = %format!("{e:#}"), "密钥设置窗口打开失败"),
-    }
-}
