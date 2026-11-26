@@ -291,7 +291,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | **M7** 产品化 | 三个 exe 拆开、Session 1 部署、安装包、VM 全流程 | 10–14 | VM 冷启动后 host 服务自启、client 免配连接、卸载干净 |
 | **M8** 画面打磨 | 编码搬出主线程、缓冲复用、实测帧率计数 | 3–5 | 纯 CPU、1080p ≥30 fps（1728×1080 上 48–50 sent/s）；HUD 的 `hw` 反映真实编码器 |
 | **M9** 批量自升级 ✅ | 推送新版本到被控端并自动替换服务 | 5–8 | 一次推送让 3 台被控端换到新版本；失败自动回滚；控制端能看到每台的新版本号 |
-| **M10** 画面·硬件与脏区（V2） | 硬件编码管线（D3D11 纹理直通 + NVENC/QSV/AMF）、脏区编码、自研编解码 crate 多后端 | 10–15 | 有 GPU 的被控端 `encode` < 5 ms 且 HUD 显示「编码 硬件」；无 GPU 时自动回落软编不掉帧；脏区编码让静止桌面只有几十 KB/s |
+| **M10** 画面·硬件与脏区（V2） | 硬件编码管线（D3D11 纹理直通 + NVENC/QSV/AMF）、脏区编码、自研编解码 crate 多后端、**控制端解码去掉 ffmpeg 子进程** | 12–17 | 有 GPU 的被控端 `encode` < 5 ms 且 HUD 显示「编码 硬件」；无 GPU 时自动回落软编不掉帧；脏区编码让静止桌面只有几十 KB/s；**删掉 `ffmpeg\` 目录后 1080p 仍 ≥30 fps，发布包从 78 MB 降到 15 MB 以内** |
 | **M11** 批量操作与脚本（V2） | 通用运维子命令（`--collect` / `--install <msi>`）、可选 Rhai 脚本 + 控制密钥验签 + host API 白名单、服务端审计 | 6–10 | 一次推送在整批机器上执行同一操作并逐台回收 `report.json`；未验签的脚本拒绝执行；每步在服务端留审计 |
 | | **V1 合计** | **60–81** | |
 | | **V2 合计** | **16–25** | |
@@ -357,7 +357,21 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 ## 6.4 远期：自研编解码 crate
 
-硬件路径在真实环境里不可控（NVIDIA 的 MFT 在 `ActivateObject` 就返回 `0x8000FFFF`，AMD 那条在虚拟机上没有输出），而纯 CPU 的 H.264 在当前链路上已经能覆盖 1080p 30–40 fps。所以长期方向不是继续和驱动搏斗，而是**自己维护一套编解码层**：同一份对外接口下面挂多个后端，从 NVENC/QSV/AMF 到软件实现，由被控端在启动时选最合适的一个。分层参考 RustDesk 的 hwcodec，但不套 FFmpeg 的硬件封装（那条路会把二进制体积和许可证一起带进来）。这条路线就是 M10 的主体，V1 里只做软编。等脏区编码与 `--probe` 自证做完再开工。
+硬件路径在真实环境里不可控（NVIDIA 的 MFT 在 `ActivateObject` 就返回 `0x8000FFFF`，AMD 那条在虚拟机上没有输出），而纯 CPU 的 H.264 在当前链路上已经能覆盖 1080p 30–40 fps。所以长期方向不是继续和驱动搏斗，而是**自己维护一套编解码层**：同一份对外接口下面挂多个后端，从 NVENC/QSV/AMF 到软件实现，由被控端在启动时选最合适的一个。分层参考 RustDesk 的 hwcodec，但不套 FFmpeg 的硬件封装（那条路会把二进制体积和许可证一起带进来）。这条路线就是 M10 的主体，V1 里只做软编。
+
+### 6.4.1 控制端那半：把 ffmpeg 子进程换掉
+
+被控端不需要 ffmpeg——编码走进程内的 Media Foundation。**唯一的 ffmpeg 依赖在控制端解码**，而它是发布包体积的主体（`ffmpeg.exe` 170.1 MB / 包 78 MB）。
+
+三条路已经比过：
+
+| 路线 | 体积 | 代价 | 结论 |
+|---|---|---|---|
+| **`rusty_h264`**（纯 Rust 解码，Apache-2.0，`forbid(unsafe_code)`） | 几 MB | 需要把 `FfmpegDecoder` 抽成 trait 再挂第二个实现；色彩空间与 stride 要按它自己的输出重算（我们现在假设 BGRA） | 首选 |
+| 系统解码器（MF Video Processor / D3D11VA） | 0 | 五年前那套 MFT 解码器已经证明不可靠（五种复位全失败、只肯出首帧），而 D3D11VA 要求零拷贝管线 | 不做 |
+| 保留 ffmpeg 但链接 libavcodec | 省掉子进程，不省体积 | LGPL 传染、静态 CRT 下的构建负担、170 MB 变 60 MB 仍然大 | 不做 |
+
+落地方式：`crates/opsdesk-media` 里加 `trait VideoDecoder { fn push(&mut self, au: &[u8]) -> Option<Frame> }`，`FfmpegDecoder` 与新的 `RustyDecoder` 各实现一份，UI 按 `OPSDESK_DECODER=rusty|ffmpeg|auto` 选（默认 auto：有 rusty 就用，失败回落 ffmpeg）。判据见 M10 那张表。
 
 ## 6.5 协议基座已到 1.2.1，线格式没变
 
@@ -381,7 +395,7 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 | **Session 1 投递** | 高 | VM 已复现：SSH / GA / schtasks 三条路全部落 Session 0，`CopyFromScreen` 报 `The handle is invalid`。方案是 `WTSQueryUserToken(1)` + `CreateProcessAsUser`，M0 就要做掉 |
 | GDI 抓屏性能 | 中 | 1080p `BitBlt` 约 3–4 ms，够 60 fps 抓屏；不够就上 DXGI（M7） |
 | VM 无 GPU 编码、4 GB 内存 | 中 | 软件编码实测 18–20 fps（`docs/54`）。**验收判据 ≥25 fps 必须用真工控机**，VM 只做功能验证 |
-| ffmpeg 子进程 | 中 | 现在走 CLI 子进程（`crates/opsdesk-codec/src/ffmpeg.rs`），延迟与稳定性都差；M2 先用，M7 评估换 in-process |
+| ffmpeg 子进程（**仍在**） | 中 | 控制端解码仍是 CLI 子进程（`crates/opsdesk-media/src/ffmpeg_decode.rs`，`find_ffmpeg()` 四级探测）。它现在是**发布包里最大的一块**：`ffmpeg\ffmpeg.exe` 170.1 MB，解压后总 240 MB，压缩包 78 MB。M7 交付时没做这件事，行一直没更新；已转入 M10，见 §6.4 |
 | 59 条消息分派漏项 | 中 | `FakeHost` + `match` 穷尽性（编译器保证）+ 每消息一个单测 |
 | 推倒期间双栈并存 | 中 | 新链路在 feature flag 后跑通再删旧的；`apps/opsdesk-client` 的入口分阶段切 |
 | wire 冻结后发现有缺陷 | 低 | 在 L3 适配，不改 wire；确需改的走 1.0.0 前的需求清单 |
