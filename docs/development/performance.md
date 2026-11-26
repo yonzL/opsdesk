@@ -4,11 +4,13 @@
 
 ## 当前状态
 
-被控端发送 **57.6 帧/秒**（1728×1080、H.264、画面持续变化：日志里 `video tick` 每 30 帧一条，190 条跨 99 秒）。主线程只做抓屏与缩放，`capwall 1.2–3.7 ms + fit 2.3–2.9 ms` 共 4–6 ms；编码器在独占线程上做 `yuv 1.8–2.1 ms + encode 7.4–11.8 ms`，不再占主线程的时隙。
+被控端每秒打一行 `video rate: sent=N/s skipped=N/s`，这就是链路的实测帧率。本机回环、画面持续变化、桌面同时被别的进程占着时，稳态是 **48–50 sent/s**（`skipped 0–6/s`），暖机的前两秒会低到 2–38/s——编码线程预热、会话刚建立时头几帧被丢。
 
-`--probe` 同一时段报 `fps=38.9 mbps=2.2`，这是它自己 ffmpeg 子进程软件解码的上限，不是链路的上限——判链路用被控端的发送计数，见「测量方法」。
+主线程只做抓屏与缩放（`capwall 4–7 ms + fit 5–7 ms`）；编码器在独占线程上做 `yuv 2–3 ms + encode 10–17 ms`，不占主线程的时隙。
 
-纯 CPU、1080p 口径（1920×1080）下 ≥30 fps 早已达成，实际在 1728×1080 上是 57.5 fps。
+`--probe` 报的 `fps` 是**客户端每秒收到多少个 AU**，与上面那个数不是一回事：它包含握手后的暖机段，也受网络与对端调度影响（同一轮实测 `frames=399 / fps=39.9` 对 `sent≈48.5/s`）。判链路看被控端的 `video rate`，判"对端能不能持续收到"才看 probe。
+
+早前记的 **57.6 fps 是数日志行数算错的**：`video tick` 每 30 帧一条，用它去除墙钟时间会把暖机段与静止跳过也算进去。同一批「probe 44 fps 是它自己 ffmpeg 解码上限」的说法也作废——probe 不解码，它只数到达的 AU。纯 CPU、1080p 口径（1920×1080）≥30 fps 仍然成立，1728×1080 上是 48–50 fps。
 
 ## 分段预算
 
@@ -109,13 +111,15 @@ OpenH264 在这台机器上比微软的软件 MFT 慢 3.4 倍，切片线程也�
 
 按"能省多少 / 改起来多难"排：
 
-1. **脏区编码**：`dxgi.rs` 已经算出 `dirty_rects`，但上层仍按整帧编码。要用起来得让编码器按矩形编码，MFT 这条路要重做。
-2. **让 `--probe` 能只计数不解码**：现在它用 ffmpeg 子进程软件解码，44 fps 是它自己的上限，不能自证链路。
+1. **脏区编码**：`dxgi.rs` 已经算出 `dirty_rects`，wire 也留了口子（`MediaHeader.rects` 最多 27 个 `Rect`、`frame_flags::REGION`、`MediaHeader::region_coded()`）。真正落地要两端一起动：被控端只编码变化的那块，控制端把这块贴到自己的后缓冲上再渲染。控制端现在是"解出一帧就整幅显示"，没有合成分层，所以这一条排在 V2 的 M10，不在 V1。
+2. **`--probe` 自证**：已由被控端的 `video rate` 承担（每秒实测发送速率）。probe 那侧的 fps 只代表"对端收到多少"，两者不再混着说。
 3. **硬件编码预留接口**：编码器身份探测与 `hw` 上报已经就位，硬件 MFT 卡在 `ActivateObject` 返回 `0x8000FFFF`（驱动激活阶段的内部检查），走通还需要 D3D11 纹理直通。当前不投入。
 4. **自研编解码 crate**（远期）：一套代码覆盖从独显到纯 CPU，分层思路参考 RustDesk 的 hwcodec，但不套 FFmpeg 的硬件封装。
 
 ## 测量方法
 
-被控端起一个会话跑固定时长，`opsdesk-host --probe <addr> --key <priv.key> --probe-seconds N` 输出 `result: WxH codec=N frames=N bytes=N fps=N mbps=N`；服务端同时打 `video tick:` 分段耗时。两端数字差 5% 以内才算链路没丢帧。
+被控端起一个会话跑固定时长，`opsdesk-host --probe <addr> --key <priv.key> --probe-seconds N [--probe-monitor N]` 输出 `result: WxH codec=N frames=N bytes=N fps=N mbps=N`；服务端同时打 `video rate:`（每秒发送速率，判据）与 `video tick:`（每 30 帧的分段耗时，找瓶颈）。
+
+`--probe-monitor 0` 是所有屏的包围盒，**只能走 GDI**（包围盒不对应任何 DXGI 输出，抓屏 40–66 ms，帧率掉到 13–26 fps）；要测编码链路的真实上限就用 `--probe-monitor 1` 之类的单屏，那条路走 DXGI。
 
 控制端 HUD 显示的分辨率、帧率、码率、RTT 来自 `LinkEvent::Stats`，与被控端日志同源。

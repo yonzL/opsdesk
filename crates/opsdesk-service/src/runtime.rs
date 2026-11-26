@@ -137,6 +137,13 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub pending_upgrade: Option<PathBuf>,
     /// 下一次扫收件目录的时刻（每 `UPGRADE_SCAN` 一次）。
     pub upgrade_next_check: Instant,
+    /// 速率窗口的起点。每秒把"实际推了多少帧"打一次日志：判据看这个数，
+    /// 不看探针的 fps（探针只数到达的 AU，网络与对端调度都会影响它）。
+    pub rate_start: Instant,
+    /// 本窗口内已发出的帧数。
+    pub rate_sent: u32,
+    /// 本窗口内主动丢掉的帧数（编码槽满、静止帧、抓屏失败）。
+    pub rate_skipped: u32,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 被控端权威审计。`None` 表示不记（测试与前台调试默认不落地）。
@@ -190,6 +197,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             still_last_sent: None,
             pending_upgrade: None,
             upgrade_next_check: Instant::now(),
+            rate_start: Instant::now(),
+            rate_sent: 0,
+            rate_skipped: 0,
             force_idr: false,
             audit: None,
             peer: String::new(),
@@ -1255,6 +1265,18 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
 
     pub fn on_tick(&mut self) -> Result<TickOutcome, ServiceError> {
         let now = Instant::now();
+        // 每秒一次的实测帧率。分段表说明"每帧花在哪"，这里说明"每秒真的出了几帧"。
+        if now.duration_since(self.rate_start) >= Duration::from_secs(1) {
+            let secs = now.duration_since(self.rate_start).as_secs_f32();
+            log::info!(
+                "video rate: sent={:.1}/s skipped={:.1}/s",
+                self.rate_sent as f32 / secs,
+                self.rate_skipped as f32 / secs
+            );
+            self.rate_start = now;
+            self.rate_sent = 0;
+            self.rate_skipped = 0;
+        }
         // 每两秒看一眼收件目录：`inbox/upgrade/opsdesk-host.exe` 出现就说明控制端
         // 把新版本推过来了。这里只负责发现并请求结束会话——真正拉起它、让本进程
         // 退出的是应用层，因为它才知道怎么在 Windows 上 detach。
@@ -1280,6 +1302,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             // 路径跳过，不记丢帧。
             Err(HostError::VideoStalled) => {
                 v.note_skipped(now);
+                self.rate_skipped += 1;
                 self.video = Some(v);
                 return Ok(TickOutcome::NotDue);
             }
@@ -1314,6 +1337,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 .map_or(false, |t| now.duration_since(t) < STILL_RESEND);
             if resend_due {
                 v.note_skipped(now);
+                self.rate_skipped += 1;
                 self.video = Some(v);
                 return Ok(TickOutcome::NotDue);
             }
@@ -1364,6 +1388,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 if aus.is_empty() {
                     if !accepted {
                         v.note_skipped(now);
+                self.rate_skipped += 1;
                     }
                     self.video = Some(v);
                     return Ok(TickOutcome::NotDue);
@@ -1380,6 +1405,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                         self.first_key_sent = true;
                     }
                     let bytes = self.send_video_au(&mut v, now, &au.data, au.key, fitted.capture_ms)?;
+                    self.rate_sent += 1;
                     last = Some(bytes);
                 }
                 let send_ms = send_t0.elapsed().as_secs_f32() * 1000.0;
@@ -1436,6 +1462,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         self.io
             .send_frame(CH_VIDEO, type_id::video::VIDEO_FRAME, 0, &payload)
             .map_err(ServiceError::from)?;
+        self.rate_sent += 1;
         let frame_id = v.note_sent(now, fitted.w, fitted.h);
         let bytes = payload.len();
         let (width, height) = (fitted.w, fitted.h);
