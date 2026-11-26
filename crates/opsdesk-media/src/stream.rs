@@ -560,6 +560,48 @@ fn mf_err(e: windows::core::Error) -> EncoderError {
     EncoderError::Mf(format!("{e:?}"))
 }
 
+/// 从 Annex B 码流里抠出 SPS(7) 与 PPS(8)，拼成 `CodecConfig.extradata`。
+///
+/// 微软的 H.264 encoder 通常把参数集放在输出媒体类型里（见 [`H264Encoder::sequence_header`]），
+/// 但同一台机器上换一个线程/实例去建编码器时，`GetOutputAvailableType` 可能拿不到那个
+/// blob，而码流里反而是内联的。两条路都试，谁的到算谁的。
+pub fn extract_param_sets(data: &[u8]) -> Vec<u8> {
+    fn start_code_at(d: &[u8], i: usize) -> Option<usize> {
+        if i + 3 <= d.len() && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 1 {
+            Some(3)
+        } else if i + 4 <= d.len() && d[i] == 0 && d[i + 1] == 0 && d[i + 2] == 0 && d[i + 3] == 1 {
+            Some(4)
+        } else {
+            None
+        }
+    }
+
+    let mut out = Vec::new();
+    let mut i = 0;
+    while i < data.len() {
+        let Some(sc) = start_code_at(data, i) else {
+            i += 1;
+            continue;
+        };
+        let nal_at = i + sc;
+        if nal_at >= data.len() {
+            break;
+        }
+        let ty = data[nal_at] & 0x1F;
+        // 下一个起始码的位置就是本 NAL 的结尾。
+        let mut j = nal_at + 1;
+        while j < data.len() && start_code_at(data, j).is_none() {
+            j += 1;
+        }
+        if ty == 7 || ty == 8 {
+            out.extend_from_slice(&[0, 0, 0, 1]);
+            out.extend_from_slice(&data[nal_at..j]);
+        }
+        i = j.max(nal_at + 1);
+    }
+    out
+}
+
 /// Annex B 里找 `nal_unit_type == 5`（IDR slice）。
 fn has_idr(data: &[u8]) -> bool {
     let mut i = 0;
@@ -588,6 +630,21 @@ fn has_idr(data: &[u8]) -> bool {
 ///
 /// Planar（I420）按偶数行带切给多个线程，SemiPlanar（NV12）保持单线程——后者的 UV
 /// 交错在同一块缓冲里，切不出互不重叠的可变切片。1080p 单线程约 7 ms。
+/// 让当前线程进入 MTA。
+///
+/// MFT 的激活与 `ProcessMessage` 都要求调用线程有 COM 公寓；`ensure_mf()` 是
+/// 进程级 `Once`，只保证进程初始化过一次，不会替新线程做这件事。编码跑在独立
+/// 线程时必须先调用它，否则编码器建得起来但出不了帧。
+pub fn init_thread_com() {
+    use windows::Win32::System::Com::{CoInitializeEx, COINIT_MULTITHREADED};
+    // SAFETY: 只影响本线程的公寓状态；重复调用返回 S_FALSE，已初始化其它模式返回
+    // RPC_E_CHANGED_MODE，两种情况都不影响后面的 MFT 调用。
+    let hr = unsafe { CoInitializeEx(None, COINIT_MULTITHREADED) };
+    if hr.is_err() {
+        log::debug!("CoInitializeEx 返回 {hr:?}（继续）");
+    }
+}
+
 pub fn bgra_to_yuv420(
     bgra: &[u8],
     stride: usize,

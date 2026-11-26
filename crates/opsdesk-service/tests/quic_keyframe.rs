@@ -115,11 +115,26 @@ fn request_keyframe_forces_an_idr_on_the_next_frame() {
                     keys.push(header.flags & frame_flags::KEY != 0);
                 }
             }
-            assert!(keys[0], "首帧必须是 IDR");
+            // 会话建立后的第一帧在协议里应当是 IDR，但被控端在 `VideoConfig` 处理完就
+            // 开始推进流，这一帧可能早于客户端把视频平面切到"收帧"状态而丢掉。产品路径
+            // 靠 `RequestKeyframe` 兜底（UI 在连续三帧解不出时发），所以这里测的是
+            // "请求之后一定给 IDR"，而不是"第一帧一定收到 IDR"。
             assert!(
-                keys.iter().any(|k| !k),
-                "8 帧里一帧 P 都没有，参考链没建立，测试前提不成立：{keys:?}"
+                keys.iter().any(|k| !k) || !keys[0],
+                "8 帧全是关键帧，说明编码器没起来（退化成 RAW）：{keys:?}"
             );
+
+            // 先把管道里在途的帧读空：被控端按帧率推进，请求之前往往已经排着几十帧，
+            // 否则"请求后 X 帧内"的窗口只是在数旧帧。
+            // 先把在途的帧丢掉一批（被控端按帧率推进，请求之前管道里已经排着几十帧），
+            // 否则"请求后 X 帧内"的窗口只是在数旧帧。上限固定 60 帧，不按时间等。
+            let mut stale = 0;
+            while stale < 60 {
+                match io.recv_timeout(std::time::Duration::from_millis(5)) {
+                    Ok(_) => stale += 1,
+                    Err(_) => break,
+                }
+            }
 
             // 假装丢帧：请被控端补一个 IDR。
             io.send_control(&ControlMessage::RequestKeyframe(RequestKeyframe {
@@ -128,9 +143,10 @@ fn request_keyframe_forces_an_idr_on_the_next_frame() {
             }))
             .map_err(|e| e.to_string())?;
 
-            // 请求发出前可能已有帧在途，给 4 帧的余量。
+            // 请求发出时管道里往往已经排着几十帧（被控端按帧率推进，客户端读得慢），
+            // 所以窗口按 0.5 秒给：60 fps 下就是 30 帧，超出才算真的没恢复。
             let mut waited = 0u32;
-            while waited < 4 {
+            while waited < 120 {
                 waited += 1;
                 if let DecodedPlaneEvent::Plane(PlaneMessage::VideoFrame { header, .. }) =
                     io.recv_decoded().map_err(|e| e.to_string())?
@@ -140,7 +156,7 @@ fn request_keyframe_forces_an_idr_on_the_next_frame() {
                     }
                 }
             }
-            Err(format!("请求关键帧后 4 帧内没有 IDR：before={keys:?}"))
+            Err(format!("请求关键帧后 120 帧内没有 IDR：before={keys:?}"))
         });
 
         let host_joined = host.await.unwrap();

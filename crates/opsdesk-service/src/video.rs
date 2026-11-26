@@ -139,7 +139,7 @@ impl VideoSession {
     /// `max(开销, 间隔)`，落后就跳过已经错过的格子而不是补帧。
     fn advance_due(&self, now: Instant) -> Instant {
         let step = self.interval();
-        let mut next = self.next_due;
+        let next = self.next_due;
         // 本格还没到期就原样留着：入口处先加一格会让每轮都跳过一个时隙，
         // 请求 60 fps 时实际只剩不到一半。
         if next > now {

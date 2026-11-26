@@ -114,7 +114,7 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// H.264 编码器。跟 `video` 同生命周期，但单独持有——换编码要重建它，
     /// 而 `VideoSession` 只是统计与节奏。
     #[cfg(windows)]
-    pub encoder: Option<opsdesk_media::stream::H264Encoder>,
+    pub encoder: Option<super::encoder_worker::EncoderWorker>,
     /// `CodecConfig.extradata`（SPS+PPS，Annex B）。第一帧编出来才有。
     pub extradata: Vec<u8>,
     /// 当前编码器是不是厂商硬编。`VideoReady.hw` 直接用它，HUD 也就跟着真了。
@@ -123,6 +123,9 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// `VideoReady` / `CodecConfig` 之后，所以先存着，下一次 tick 发出去。
     #[cfg(windows)]
     pub pending_au: Vec<opsdesk_media::stream::AccessUnit>,
+    /// 这一次推流有没有发过 KEY 帧。协议要求会话第一帧是 IDR；编码线程落后时
+    /// 有可能先取回 P 帧，在首个 KEY 发出去之前把非 KEY 的一律压住。
+    pub first_key_sent: bool,
     /// 上一格缩放后的像素，用来判"画面没变"。静止时跳过编码器，
     /// 单是被控端的 CPU 就从每帧 14–28 ms 降到 0。
     pub still_prev: Option<Vec<u8>>,
@@ -172,6 +175,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             encoder_hw: false,
             #[cfg(windows)]
             pending_au: Vec::new(),
+            first_key_sent: false,
             still_prev: None,
             still_last_sent: None,
             pending_upgrade: None,
@@ -494,6 +498,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 return Ok(());
             }
             ControlMessage::RequestKeyframe(rk) => {
+                eprintln!("HOST: 收到 RequestKeyframe display={}", rk.display);
                 if let Some(v) = self.video.as_mut() {
                     v.make_due_now();
                 }
@@ -1058,46 +1063,24 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         kbps: u32,
         frame: &opsdesk_host::Frame,
     ) -> Result<Vec<u8>, String> {
-        use opsdesk_media::stream::H264Encoder;
-        let mut enc = H264Encoder::new(width, height, u32::from(fps), kbps).map_err(|e| format!("{e:?}"))?;
-        self.encoder_hw = enc.is_hardware();
+        let spec = super::encoder_worker::StartSpec {
+            width,
+            height,
+            fps: u32::from(fps),
+            kbps,
+        };
+        // 编码器在独立线程里建、预热、再重建一次拿干净的 IDR；主线程只等它回报。
+        let worker = super::encoder_worker::EncoderWorker::spawn(spec, &frame.pixels, frame.stride as usize)?;
+        self.encoder_hw = worker.is_hardware();
         log::info!(
-            "H.264 编码器：{}（{}）",
-            enc.encoder_name(),
+            "H.264 编码器：{}（{}），编码跑在独立线程",
+            worker.encoder_name(),
             if self.encoder_hw { "硬件" } else { "软件" }
         );
-        // 首帧不一定立刻出货（MFT 会缓冲），所以要喂到拿全 SPS+PPS 为止；
-        // 喂出来的 AU 全部留在 pending_au 里，下一拍照发，画面不留空档。
-        let mut aus = Vec::new();
-        let mut extradata = Vec::new();
-        for attempt in 0..3 {
-            let mut batch = enc
-                .encode(
-                    &frame.pixels,
-                    frame.stride as usize,
-                    u64::from(attempt as u32) * 1_000_000 / u64::from(fps.max(1)),
-                )
-                .map_err(|e| format!("{e:?}"))?;
-            aus.append(&mut batch);
-            if let Some(h) = enc.sequence_header().filter(|h| !h.is_empty()) {
-                extradata = h;
-                break;
-            }
-            extradata = opsdesk_media::stream::extract_sps_pps(&aus);
-            if !extradata.is_empty() {
-                break;
-            }
-        }
+        let extradata = worker.extradata().to_vec();
         self.pending_au.clear();
-        // 预热的几帧只用来抠 SPS/PPS，不发给客户端：第一帧往往只有参数集、没有 IDR slice，
-        // 发出去客户端解不出图，还会让"首帧必 IDR"这个前提破产。
-        // 这里重置编码器，让下一次 encode 产出一个干净的 IDR 作为客户端的首帧。
-        // 重置失败不算致命——退回"发预热帧"，客户端会自己请求关键帧补上。
-        if let Err(e) = enc.force_keyframe() {
-            log::warn!("新建编码器时重置失败：{e}（退回发送预热帧）");
-            self.pending_au = aus;
-        }
-        self.encoder = Some(enc);
+        self.first_key_sent = false;
+        self.encoder = Some(worker);
         Ok(extradata)
     }
 
@@ -1208,7 +1191,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             (video::RAW_MAX_W, video::RAW_MAX_H)
         };
         let fit_t0 = Instant::now();
-        let fitted = video::fit(&frame, max_w, max_h);
+        let mut fitted = video::fit(&frame, max_w, max_h);
         let fit_ms = fit_t0.elapsed().as_secs_f32() * 1000.0;
 
         // 画面没变就不编码。判据是缩放后的像素整块相等（memcmp 186 万字节
@@ -1242,37 +1225,51 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 // 客户端说参考链断了：先把编码器重置，这一帧必然出 IDR。
                 if self.force_idr {
                     self.force_idr = false;
-                    match self.encoder.as_mut() {
-                        Some(enc) => {
-                            if let Err(e) = enc.force_keyframe() {
-                                log::warn!("强制关键帧失败：{e}");
-                            } else {
-                                log::info!("已按客户端请求重置编码器，本帧为 IDR");
-                            }
-                        }
-                        None => {}
+                    if let Some(enc) = self.encoder.as_ref() {
+                        enc.request_idr();
+                        log::info!("已按客户端请求重建编码器，下一帧为 IDR");
                     }
                 }
+                // 先把上一拍编好的帧取回来，再把这一帧投进去。
                 let mut aus = std::mem::take(&mut self.pending_au);
-                let mut enc_aus = match self.encoder.as_mut() {
-                    Some(enc) => enc
-                        .encode(&fitted.pixels, fitted.stride as usize, v.pts_us(now))
-                        .map_err(|e| ServiceError::Protocol(format!("h264 encode: {e:?}")))?,
-                    None => Vec::new(),
+                let (mut yuv_ms, mut enc_ms) = (0.0f32, 0.0f32);
+                if let Some(enc) = self.encoder.as_ref() {
+                    for out in enc.drain() {
+                        yuv_ms = out.yuv_ms;
+                        enc_ms = out.enc_ms;
+                        aus.extend(out.aus);
+                    }
+                }
+                let pts_us = v.pts_us(now);
+                let stride = fitted.stride as usize;
+                let accepted = match self.encoder.as_ref() {
+                    Some(enc) => enc.try_submit(super::encoder_worker::Job {
+                        pixels: std::mem::take(&mut fitted.pixels),
+                        stride,
+                        pts_us,
+                    }),
+                    None => false,
                 };
-                aus.append(&mut enc_aus);
-                // 分段耗时：抓屏 / 缩放 / YUV 转换 / MFT 编码，单位毫秒。
-                // 端到端 fps 会被客户端硬件拉偏（VM 无 GPU、软件解码），
-                // 所以看瓶颈要看这四段的绝对值，对照 60 fps 的 16.6 ms 预算。
-                let (yuv_ms, enc_ms) = self
-                    .encoder
-                    .as_ref()
-                    .map(|e| e.last_timing_ms())
-                    .unwrap_or((0.0, 0.0));
+                // 这一拍还取不到编好的帧（首帧、或编码线程落后一拍）：只推进调度，
+                // 不算丢帧，也不发空包。
+                if aus.is_empty() {
+                    if !accepted {
+                        v.note_skipped(now);
+                    }
+                    self.video = Some(v);
+                    return Ok(TickOutcome::NotDue);
+                }
                 let log_this = v.frame_id % 30 == 0;
                 let send_t0 = Instant::now();
                 let mut last = None;
                 for au in aus {
+                    if !self.first_key_sent {
+                        if !au.key {
+                            // 首个 IDR 还没发出去，P 帧没有参考帧可用，压住不浪费带宽。
+                            continue;
+                        }
+                        self.first_key_sent = true;
+                    }
                     let bytes = self.send_video_au(&mut v, now, &au.data, au.key, fitted.capture_ms)?;
                     last = Some(bytes);
                 }

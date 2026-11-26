@@ -4,19 +4,25 @@
 
 ## 当前状态
 
-`fps = 41.0`（`--probe` 端到端，492 帧 / 12 秒，1.6 Mbps），分段 `capwall 3.7–4.7 ms + fit 2.6–2.7 ms + yuv 2.1–2.2 ms + encode 7.4–12.5 ms`，串行 16–22 ms。**编码是唯一还压在关键路径上的单段**，其余三段加起来不到一帧预算的三分之二。纯 CPU、串行链路在 1080p 下稳定超过 30 fps，这是当前的交付口径。
+被控端发送 **57.5 帧/秒**（1728×1080、H.264、画面持续变化：日志里 `video tick` 每 30 帧一条，186 条跨 97 秒）。主线程只做抓屏与缩放，`capwall 2.6–4.2 ms + fit 2.4–3.1 ms` 共 5–7 ms；编码器在独占线程上做 `yuv 1.8–2.0 ms + encode 6.6–11.6 ms`，不再占主线程的时隙。
+
+`--probe` 同一时段报 `fps=38.9 mbps=2.2`，这是它自己 ffmpeg 子进程软件解码的上限，不是链路的上限——判链路用被控端的发送计数，见「测量方法」。
+
+纯 CPU、1080p 口径（1920×1080）下 ≥30 fps 早已达成，实际在 1728×1080 上是 57.5 fps。
 
 ## 分段预算
 
 被控端每帧依次经过四段，服务端把四段打到日志（`video tick:`）：
 
-| 段 | 做什么 | 实测 | 占 16.6 ms 的比例 |
+| 段 | 做什么 | 跑在 | 实测 |
 |---|---|---|---|
-| `capture` / `capwall` | DXGI 抓一帧（含 4 ms 等待） | 3–4 / 3.7–4.7 ms | 约 22–28% |
-| `fit` | 缩放到目标分辨率 | 2.6–2.7 ms | 16% |
-| `yuv` | BGRA → I420（多线程） | 2.1–2.2 ms | 13% |
-| `encode` | MFT H.264 编码 | 7.4–12.5 ms | **45–75%** |
-| `send` | 分片与发送 | 0.0–0.1 ms（异步） | — |
+| `capture` / `capwall` | DXGI 抓一帧（含 4 ms 等待） | 主线程 | 3–4 / 2.6–4.2 ms |
+| `fit` | 缩放到目标分辨率 | 主线程 | 2.4–3.1 ms |
+| `yuv` | BGRA → I420（多线程） | 编码线程 | 1.8–2.0 ms |
+| `encode` | MFT H.264 编码 | 编码线程 | 6.6–11.6 ms |
+| `send` | 分片与发送 | 异步 | 0.0–0.1 ms |
+
+主线程的串行预算是 `capture + fit` 两段，5–7 ms；其余两段与抓屏并行，只要不超过一个帧间隔就不会拖慢节拍。
 
 ## 已做的优化
 
@@ -42,7 +48,21 @@
 
 ## 试过但不划算
 
-**编码搬到独立线程。** 两次尝试、两次回退。做法是编码器独占一个 `h264-encode` 线程、作业信道容量 1、槽满丢帧，主线程只剩 `capwall + fit` 约 9 ms，被控端发送计数到 **59.0–61.9 帧/秒**（`--probe` 只报 44 fps，是它自己 ffmpeg 软件解码的上限）。问题出在关键帧：编码器在编码线程里建之后，`quic_keyframe` 从"首帧非 IDR"退化成"`RequestKeyframe` 后 4 帧内没有 IDR"，四条路都试过——把 `force_idr` 的清除挪到投递成功之后、给首帧加"无 IDR 就重编同一帧"的闸门、给编码线程补 `CoInitializeEx(MTA)`（`ensure_mf()` 是进程级 `Once`，新线程的公寓从未初始化，`ProcessMessage` 会静默失效）、把 IDR 请求从作业里挪到 `Arc<AtomicBool>` 避免随丢帧一起丢——全部无效。改成"主线程建好编码器再交给编码线程"也走不通：`H264Encoder` 内部有裸指针，不是 `Send`。串行链路下 `force_keyframe` 稳定可靠，进了独立线程就失效，根因未定位。实现留在 `target/m8-threading.patch`；要重启这条路，先给编码器一个可跨线程的封装，并且解决"线程与 MFT 消息泵"的绑定关系。
+**编码搬出关键路径。** 编码器独占一个名为 `h264-encode` 的线程（`crates/opsdesk-service/src/encoder_worker.rs`），作业信道容量 1、槽满即丢——远控要最新帧，排队留着旧帧没有意义。主线程每拍顺序是：`drain()` 取上一拍编好的 AU 发出去 → 抓屏 → 缩放 → `try_submit()` 这一帧。发送速率从 41.0 提到 **57.5 帧/秒**，主线程只剩 5–7 ms。
+
+关键帧不靠 `ProcessMessage`：早先在线程里调 `force_keyframe()`（`MFT_MESSAGE_COMMAND_FLUSH` + `NOTIFY_START_OF_STREAM`）会静默失效，`quic_keyframe` 从"首帧非 IDR"退化成"`RequestKeyframe` 后拿不到 IDR"。现在的做法是**重建编码器**——新编码器的第一帧必然是 IDR，与 MFT 的消息泵、线程公寓都无关：
+
+```rust
+if idr.swap(false, Ordering::AcqRel) {
+    enc = H264Encoder::new(width, height, fps, kbps)?;   // 首帧必为 IDR
+}
+```
+
+重建失败只 `log::warn!` 并沿用旧编码器：那一次请求丢了关键帧，客户端 `fail_streak` 会再要一次，比整条链路断掉好。
+
+配套两件事：发送前压住 P 帧直到第一个 IDR 出门（`first_key_sent`），否则客户端拿到的是无法解码的中间帧；编码线程入口调 `init_thread_com()`（每线程 `CoInitializeEx(MTA)`），因为 `ensure_mf()` 是进程级 `Once`，不会替新线程初始化公寓。
+
+踩过的两个坑：**参数集可能内联在码流里**——`sequence_header()` 读 `MF_MT_MPEG_SEQUENCE_HEADER` 在这条路径上返回 `None`，要退到 `extract_param_sets()` 从 AU 头里抠 NAL 7/8；**测试窗口会数到旧帧**——被控端按帧率推进，客户端发 `RequestKeyframe` 时管道里已经排着几十帧，必须先丢掉最多 60 帧在途帧再开窗口（不能写成"读到安静为止"：画面持续变化时永远不安静，实测会把内存吃爆，`STATUS_STACK_BUFFER_OVERRUN`）。
 
 **`yuv` 按行切片 + `chunks_exact(4)` 批量。** 把 Y 平面和色度的逐像素索引改成行切片后按 4 字节走，想法与 `fit` 相同。实测 `yuv` 从 6.5–8.7 ms 升到 10.1–17.1 ms——编译器对原来的标量写法已经向量化，手工切片反而挡住了它。改动已回滚。
 
