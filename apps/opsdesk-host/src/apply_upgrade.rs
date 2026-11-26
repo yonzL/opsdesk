@@ -147,7 +147,9 @@ fn cleanup_entry(log: &mut Log, me: &Path) {
         Some(d) => d.to_path_buf(),
         None => return,
     };
-    for name in ["upgrade.bat", "upgrade.ps1"] {
+    // 收件目录里的那份新版本已经装到 dest 了。留着它会让两秒一次的探测反复
+    // 认领同一个包，把整台机器拖进"每半分钟自我升级一次"的循环。
+    for name in ["upgrade.bat", "upgrade.ps1", "opsdesk-host.exe", "opsdesk-host.pending.exe"] {
         let p = dir.join(name);
         if p.is_file() && std::fs::remove_file(&p).is_ok() {
             log.line(&format!("已删除 {name}"));

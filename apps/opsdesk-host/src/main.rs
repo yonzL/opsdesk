@@ -302,7 +302,22 @@ fn launch_apply_upgrade(new_exe: &std::path::Path) {
     }
 
     let dir = new_exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    // 先把它挪开：巡检每两秒一次，如果包还在原地，新版本写出标记之前就会被
+    // 反复认领，几个 apply-upgrade 进程会互相杀对方刚拉起来的服务。
+    let pending = dir.join("opsdesk-host.pending.exe");
+    let _ = std::fs::remove_file(&pending);
+    let new_exe = match std::fs::rename(new_exe, &pending) {
+        Ok(()) => pending.clone(),
+        Err(err) => {
+            log::error!("无法把升级包挪到 {}：{err}", pending.display());
+            return;
+        }
+    };
+    let new_exe = new_exe.as_path();
     let bat = dir.join("upgrade.bat");
+    // 上一轮留下的标记会让看门狗在第一秒就以为"已经有结论了"直接退场，
+    // 于是这一轮实际上没有任何人守着。每轮开始前把日志清空。
+    let _ = std::fs::remove_file(dir.join("upgrade.log"));
     if bat.is_file() {
         if let Err(err) = std::process::Command::new("cmd.exe")
             .raw_arg(format!("/c \"{}\"", bat.display()))

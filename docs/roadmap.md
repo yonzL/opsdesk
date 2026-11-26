@@ -320,6 +320,8 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 2. **双屏切换的真机取证**（M5 剩余一半）。采集与切换的代码都在，只是没在双屏机器上跑过一遍。约 0.5 人日。
 3. **服务端权威审计**（M6 剩余一半）。`HostRuntime` 里 `AuditSink` 是设计稿，控制端的 `audit_log.rs` 只记自己这一侧。要在被控端把"谁连的、用了哪个角色、做了什么、结果如何"写进 `state/audit-<date>.jsonl`。约 2 人日，也是 V2 脚本执行的前置。
 4. ✅ **自升级的可靠性加固**。接力已从 `host → cmd → powershell → ps1` 换成「新版本自己干活」：`opsdesk-host.exe --apply-upgrade` 用 `sc.exe` 绝对路径启停服务、按**映像路径**判活（不解析本地化文本）、`rename`+`copy` 换文件、失败自己回滚；`upgrade.bat` 退化为看门狗——90 秒内没看到 `UPGRADE OK` / `UPGRADE FAILED` 就把 `.old` 换回现役并拉起服务。`install.bat` 补了给 `LocalSystem` 的 `icacls` 授权，并记录系统版本与 PowerShell 可用性。
+
+   实测三条：成功路径（Windows 11 虚拟机，包 = 当前构建追加 12 字节标记）从发现到 `UPGRADE OK` 用 28 秒，现役哈希变成推送包的哈希、服务 `RUNNING`；救援路径（只留 `.old` 与 `upgrade.bat`、删掉日志）90 秒后写下 `[watchdog] 换回旧版本`、`1 file(s) moved.`、`已换回旧版本` 并把服务拉回 `RUNNING`，现役哈希等于 `.old` 的哈希；单次触发（改名加清日志之后）日志里只有一个 `=== 开始升级 ===`，`UPGRADE OK` 在起服务后 24 秒出现，收件目录不再残留可被再认领的包。起服务到进程真正出现可能要 20 秒以上，`--wait-seconds` 的 15 秒单次预算因此在慢机上是紧的，两次重试才够。
 5. **服务模式日志落文件**（已知限制第 1 条）。`paths::default_log_dir()` 已就位，服务分支把 `log::info!` 同时写 `logs/host-<date>.log`。约 0.5 人日。装机后排障全靠它。
 6. **客户端免配连接**（M7 剩余项）。现在要手工建通讯录、贴指纹。最小形态是安装时把控制端地址与指纹写进 `book.json` + `known_hosts.json`，客户端启动即连。约 1–2 人日。
 
