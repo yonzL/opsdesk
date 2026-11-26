@@ -2440,3 +2440,41 @@ typed: opsdesk 测试
 - `pan` / `scan` / `chr` / `mods` 四个字段没进 OS 层（见 47.3）。
 - `InputBatch.monitor` 字段没参与坐标映射。当前客户端在**发之前**就把坐标换算到目标屏的像素了，多屏时依赖客户端选对 `DisplayInfo`；host 侧没有二次校验。
 - 没有回环抑制：控制端和被控端若是同一台机器（本机回环测试），注入的鼠标事件会再被抓屏抓进去。
+
+## 48. 被控端权威审计（2026-11-26）
+
+### 48.1 为什么这事必须在被控端做
+
+控制端有一份审计（`crates/opsdesk-ui/src/infra/audit_log.rs`），记的是"我这台机器尝试连了谁、结果如何"。它由**被审计方自己**写：连不上、被拒、中途掉线都记不全，而且"我没错"这句话由当事人来说不成立。被控端不同——会话是它接受的、权限是它裁决的、文件是它写的，它记的是事实。两份对不上时以被控端这份为准。
+
+### 48.2 记什么
+
+`crates/opsdesk-service/src/audit.rs` 写 `<exe>\audit\audit-YYYY-MM-DD.log`，一行一条 JSON（`Record{ts,peer,key_fp,role,action,target,result,note}`）。`peer` 与 `key_fp` 是被控端独有的两列：控制端记"我要连谁"，被控端记"谁连进来了"。
+
+| 动作 | 触发点 | `target` |
+|---|---|---|
+| `session.open` / `session.close` | `apps/opsdesk-host/src/lib.rs` 的 `serve_conn_inner` | 会话号 / 结束原因 |
+| `video.start` / `video.stop` | `on_control` 的 `VideoConfig` / `VideoStop` | 显示器、编码偏好、帧率上限 |
+| `file.upload` / `file.download` | `FileOffer` / `FileGet` | 相对路径 |
+| `file.mkdir` / `file.delete` / `file.rename` | 对应三条 | 相对路径 / `旧 -> 新` |
+| `clipboard.push` / `clipboard.pull` | `ClipOffer` / `ClipPull` | 方向与字节数 |
+| `screenshot` / `sas` | `Screenshot` / `SendCad` | 显示器 / `ctrl-alt-del` |
+| `input.first` | 会话里第一条 `InputBatch` | 显示器 |
+| 写请求被拒 | `role.can_write() == false` 的统一闸门 | 动作名，`result=denied` |
+
+不记 `Ping`/`Pong`/`PlanePriorities` 这类心跳，也不记每个输入事件——鼠标一秒几十条会把有用的行淹掉。输入只记第一条，回答"这个会话到底动过键鼠没有"。
+
+### 48.3 三条实现约束
+
+- **写不进去不能拦会话**。`Audit::open` 失败时 `serve_conn` 只 `warn`，运行时拿 `None` 就静默跳过；`record` 内部再兜一层 `warn`。审计是旁路，不是前置条件。
+- **`Record` 由运行时自己填 `role`**，调用方只给动作、目标、结果。角色是权限裁决的依据，不能让调用点各自拼。
+- **滚动与日志一致**：跨天换文件、单文件超 8 MiB 滚成 `.1`，只留一代。工控机常年不重启，不滚就会撑爆。
+
+### 48.4 验证
+
+`crates/opsdesk-service/tests/quic_audit.rs` 在真 QUIC 上组一个 `Role::Monitor` 的运行时，客户端发 `FileOffer`：
+
+- 客户端收到 `ErrorReply{ code: 4 }`（= `PolicyDenied`；`33` 是 `PathInvalid`，别混）；
+- 被控端审计文件里同时有 `session.open`（`role=monitor`、`peer=127.0.0.1:5555`、`key_fp=SHA256:test-fp`）与 `file.upload`/`result=denied`/`note=监视角色只读`。
+
+`crates/opsdesk-service/src/audit.rs` 的三条单测守格式：一条记录只占一行、追加顺序、跨天换文件。

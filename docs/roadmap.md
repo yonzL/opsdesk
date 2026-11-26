@@ -320,7 +320,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
    两个坑都已写成注释：状态机必须看到自己发出的 offer（否则对端回的 `ClipAccept` 被判越界，下行那次就是这么坏的）；第一块必须在等 ack 之前就发出去，被控端只会准备接收、不会主动索要。
 2. **双屏切换的真机取证**（M5 剩余一半）。采集与切换的代码都在，只是没在双屏机器上跑过一遍。约 0.5 人日。
-3. **服务端权威审计**（M6 剩余一半）。`HostRuntime` 里 `AuditSink` 是设计稿，控制端的 `audit_log.rs` 只记自己这一侧。要在被控端把"谁连的、用了哪个角色、做了什么、结果如何"写进 `state/audit-<date>.jsonl`。约 2 人日，也是 V2 脚本执行的前置。
+3. ✅ **服务端权威审计**（M6 剩余一半）。被控端自己写 `<exe>\audit\audit-<日期>.log`，一行一条 JSON：`session.open`/`session.close`、`video.start`/`video.stop`、`file.upload`/`download`/`mkdir`/`delete`/`rename`、`clipboard.push`/`pull`、`screenshot`、`sas`、`input.first`，以及**写请求被拒**（`result=denied`，原因是角色只读）。不记心跳与每个输入事件——鼠标一秒几十条会把有用的行淹掉。集成测试 `crates/opsdesk-service/tests/quic_audit.rs` 在真 QUIC 上组一个监视角色，客户端发 `FileOffer`，断言收到 `PolicyDenied`（协议编号 4）且被控端审计里同时有 `session.open`（`role=monitor`、带对端地址与公钥指纹）与 `file.upload`/`denied`。
 4. ✅ **自升级的可靠性加固**。接力已从 `host → cmd → powershell → ps1` 换成「新版本自己干活」：`opsdesk-host.exe --apply-upgrade` 用 `sc.exe` 绝对路径启停服务、按**映像路径**判活（不解析本地化文本）、`rename`+`copy` 换文件、失败自己回滚；`upgrade.bat` 退化为看门狗——90 秒内没看到 `UPGRADE OK` / `UPGRADE FAILED` 就把 `.old` 换回现役并拉起服务。`install.bat` 补了给 `LocalSystem` 的 `icacls` 授权，并记录系统版本与 PowerShell 可用性。
 
    实测三条：成功路径（Windows 11 虚拟机，包 = 当前构建追加 12 字节标记）从发现到 `UPGRADE OK` 用 28 秒，现役哈希变成推送包的哈希、服务 `RUNNING`；救援路径（只留 `.old` 与 `upgrade.bat`、删掉日志）90 秒后写下 `[watchdog] 换回旧版本`、`1 file(s) moved.`、`已换回旧版本` 并把服务拉回 `RUNNING`，现役哈希等于 `.old` 的哈希；单次触发（改名加清日志之后）日志里只有一个 `=== 开始升级 ===`，`UPGRADE OK` 在起服务后 24 秒出现，收件目录不再残留可被再认领的包。起服务到进程真正出现可能要 20 秒以上，`--wait-seconds` 的 15 秒单次预算因此在慢机上是紧的，两次重试才够。
@@ -329,7 +329,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 明确不在 V1：多屏同时看、音频回传、断线会话恢复、硬件编解码、通用命令/脚本执行——前四条见[已知限制](known-issues.md)第三节，后两条是 M10/M11。
 
-**离目标最近的两个缺口**：M5 的双屏切换（一轮操作能验）与 M5 的剪贴板上行（host 侧 `serve_clip_pull` 只处理下行，上行要新增 client→host 的 `ClipOffer{owner:1}` 通道，服务端 `serve_clip_offer` 已经收，缺的是 client 侧的发起入口）。
+**V1 剩下的两条**：M5 的双屏切换真机取证（虚拟机已配 3 台显示器，一轮操作能验）与 M7 的客户端免配连接（安装时写 `book.json` + `known_hosts.json`，启动即连）。
 
 `git log --oneline | wc -l` = **104**（截至本轮改动前），远端仍停在 `c5b13a7`，**全部未 push**。
 

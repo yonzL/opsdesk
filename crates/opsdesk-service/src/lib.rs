@@ -3,6 +3,7 @@
 //! 真实抓屏/编码/QUIC 不在本 crate 范围。
 
 pub mod abr;
+pub mod audit;
 pub mod admission;
 pub mod bandwidth;
 pub mod broadcast;

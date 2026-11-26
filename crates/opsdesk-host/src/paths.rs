@@ -60,3 +60,57 @@ mod tests {
         }
     }
 }
+
+/// 本地时间 `YYYY-MM-DDTHH:MM:SS`。
+///
+/// 审计与日志都要"这台机器的钟",而 `SystemTime` 给的是 UTC。跨时区时 UTC 会把
+/// "今天"写错，运维对时间也会费劲，所以这里走 `GetLocalTime`。
+pub fn local_stamp() -> String {
+    let (y, m, d, hh, mm, ss) = now_parts();
+    format!("{y:04}-{m:02}-{d:02}T{hh:02}:{mm:02}:{ss:02}")
+}
+
+/// 本地日期 `YYYY-MM-DD`（日志按天切文件用）。
+pub fn local_day() -> String {
+    let (y, m, d, _, _, _) = now_parts();
+    format!("{y:04}-{m:02}-{d:02}")
+}
+
+#[cfg(windows)]
+fn now_parts() -> (u16, u16, u16, u16, u16, u16) {
+    use windows::Win32::Foundation::SYSTEMTIME;
+    use windows::Win32::System::SystemInformation::GetLocalTime;
+    let st: SYSTEMTIME = unsafe { GetLocalTime() };
+    (
+        st.wYear, st.wMonth, st.wDay, st.wHour, st.wMinute, st.wSecond,
+    )
+}
+
+#[cfg(not(windows))]
+fn now_parts() -> (u16, u16, u16, u16, u16, u16) {
+    // 非 Windows 只用来跑单元测试，UTC 秒级精度够用。
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let days = (secs / 86_400) as i64;
+    let rem = secs % 86_400;
+    let z = days + 719_468;
+    let era = if z >= 0 { z } else { z - 146_096 } / 146_097;
+    let doe = (z - era * 146_097) as u64;
+    let yoe = (doe - doe / 1460 + doe / 36_524 - doe / 146_096) / 365;
+    let y = yoe as i64 + era * 400;
+    let doy = doe - (365 * yoe + yoe / 4 - yoe / 100);
+    let mp = (5 * doy + 2) / 153;
+    let d = doy - (153 * mp + 2) / 5 + 1;
+    let m = if mp < 10 { mp + 3 } else { mp - 9 };
+    let y = y + if m <= 2 { 1 } else { 0 };
+    (
+        y as u16,
+        m as u16,
+        d as u16,
+        (rem / 3600) as u16,
+        ((rem % 3600) / 60) as u16,
+        (rem % 60) as u16,
+    )
+}

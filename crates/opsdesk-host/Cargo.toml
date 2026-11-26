@@ -23,6 +23,7 @@ windows = { version = "0.62.2", features = [
     "Win32_System_Ole",
     "Win32_System_RemoteDesktop",
     "Win32_System_StationsAndDesktops",
+    "Win32_System_SystemInformation",
     "Win32_System_Threading",
     # DXGI Desktop Duplication：抓屏主路径（GDI BitBlt 只作回退）
     "Win32_Graphics_Direct3D",

@@ -189,7 +189,25 @@ pub fn serve_conn(
     inbox: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
     let backend = Win32Host::new(inbox);
-    serve_conn_with(conn, handle, cfg, roles, backend, inbox)
+    // 权威审计写在被控端自己的 `<exe>\audit\` 下：会话是它接受的、权限是它裁决的，
+    // 所以它记的是事实（`docs/known-issues.md` 第 3 条）。打不开就不记，不拦会话。
+    let audit = open_audit();
+    serve_conn_inner(conn, handle, cfg, roles, backend, inbox, audit)
+}
+
+/// 被控端审计目录：`<exe>\audit`。与日志（`<exe>\logs`）、状态（`<exe>\state`）并列。
+pub fn audit_dir() -> PathBuf {
+    opsdesk_host_core::paths::exe_dir().join("audit")
+}
+
+fn open_audit() -> Option<opsdesk_service::audit::Audit> {
+    match opsdesk_service::audit::Audit::open(audit_dir()) {
+        Ok(a) => Some(a),
+        Err(e) => {
+            log::warn!("审计目录打不开，本进程不记审计：{e}");
+            None
+        }
+    }
 }
 
 /// 同上，但后端由调用方给（测试用 `FakeHost`）。
@@ -201,6 +219,20 @@ pub fn serve_conn_with<B: HostBackend>(
     backend: B,
     root: &Path,
 ) -> anyhow::Result<Option<PathBuf>> {
+    // 测试走这条：不写审计（测试不得有副作用）。
+    serve_conn_inner(conn, handle, cfg, roles, backend, root, None)
+}
+
+fn serve_conn_inner<B: HostBackend>(
+    conn: quinn::Connection,
+    handle: tokio::runtime::Handle,
+    cfg: &ServerConfig,
+    roles: &Roles,
+    backend: B,
+    root: &Path,
+    audit: Option<opsdesk_service::audit::Audit>,
+) -> anyhow::Result<Option<PathBuf>> {
+    let peer = conn.remote_address().to_string();
     let mut plane = PlaneConnection::accept(conn, handle)?;
     let verifier = KeyVerifier::new(roles);
     let session = aerlyn_wire::server_handshake(&mut plane, cfg, &verifier)
@@ -221,13 +253,34 @@ pub fn serve_conn_with<B: HostBackend>(
     io.machine_mut()
         .set_channel_token_at(session.token.clone(), session.token_issued_ms);
 
-    let mut runtime = HostRuntime::new(io, backend, PathBuf::from(root)).with_role(role);
+    let key_fp = fingerprint_of_bytes(&session.public_key);
+    let mut runtime = HostRuntime::new(io, backend, PathBuf::from(root))
+        .with_role(role)
+        .with_peer(peer, key_fp);
+    if let Some(audit) = audit {
+        runtime = runtime.with_audit(audit);
+    }
+    runtime.note(
+        "session.open",
+        format!("session {}", session.session_id),
+        "ok",
+        if role.can_write() {
+            "控制"
+        } else {
+            "监视（只读）"
+        },
+    );
     // 显示器列表只能由 host 主动推（客户端没有"请求刷新"这条消息）。
     // 失败不致命：客户端后续可以用 `DisplayChanged` 拿到更新的列表，这里只是省一次往返。
     if let Err(code) = runtime.push_display_list() {
         log::warn!("push DisplayList failed: {code:?}");
     }
-    serve_loop(&mut runtime).map_err(|e| anyhow::anyhow!("{e:?}"))?;
+    let outcome = serve_loop(&mut runtime);
+    match &outcome {
+        Ok(()) => runtime.note("session.close", "", "ok", "对端断开或正常结束"),
+        Err(code) => runtime.note("session.close", "", "failed", &format!("{code:?}")),
+    }
+    outcome.map_err(|e| anyhow::anyhow!("{e:?}"))?;
     Ok(runtime.take_upgrade())
 }
 

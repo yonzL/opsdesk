@@ -23,6 +23,7 @@ use opsdesk_host::{
 };
 use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
 
+use crate::audit::{Audit, Record as AuditRecord};
 use crate::video::{self, VideoSession};
 use crate::ServiceError;
 
@@ -138,6 +139,14 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub upgrade_next_check: Instant,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
+    /// 被控端权威审计。`None` 表示不记（测试与前台调试默认不落地）。
+    pub audit: Option<Audit>,
+    /// 对端地址 `ip:port`。只有 `serve_conn` 知道，测试里是空串。
+    pub peer: String,
+    /// 本次会话的控制公钥指纹。同样是 `serve_conn` 填的。
+    pub key_fp: String,
+    /// 这个会话记过 `input.first` 没有——输入事件一秒几十条，只记第一条。
+    pub input_logged: bool,
     /// 这条会话按公钥换来的角色。
     ///
     /// 协议只约束**方向**（`machine::direction_allowed`），不约束角色；
@@ -182,6 +191,10 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             pending_upgrade: None,
             upgrade_next_check: Instant::now(),
             force_idr: false,
+            audit: None,
+            peer: String::new(),
+            key_fp: String::new(),
+            input_logged: false,
             role: Role::Control,
         }
     }
@@ -190,6 +203,45 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     pub fn with_role(mut self, role: Role) -> Self {
         self.role = role;
         self
+    }
+
+    /// 挂上审计写入器。写不进去时由 [`Audit::record`] 自己 `warn`，不影响会话。
+    pub fn with_audit(mut self, audit: Audit) -> Self {
+        self.audit = Some(audit);
+        self
+    }
+
+    /// 记录对端身份（地址 + 公钥指纹）。会话开始时由 `serve_conn` 调。
+    pub fn with_peer(mut self, peer: impl Into<String>, key_fp: impl Into<String>) -> Self {
+        self.peer = peer.into();
+        self.key_fp = key_fp.into();
+        self
+    }
+
+    /// 记一条审计。`role` 由运行时自己填，调用方只关心动作、目标与结果。
+    ///
+    /// 公开是为了让应用层也能记会话级的行（`session.open` / `session.close`）——
+    /// 那两条发生在 `HostRuntime` 之外。
+    pub fn note(&mut self, action: &str, target: impl AsRef<str>, result: &str, note: &str) {
+        let Some(audit) = self.audit.as_mut() else {
+            return;
+        };
+        let role = if self.role.can_write() {
+            "control"
+        } else {
+            "monitor"
+        };
+        let rec = AuditRecord {
+            ts: crate::audit::now_stamp(),
+            peer: self.peer.clone(),
+            key_fp: self.key_fp.clone(),
+            role: role.to_string(),
+            action: action.to_string(),
+            target: target.as_ref().to_string(),
+            result: result.to_string(),
+            note: note.to_string(),
+        };
+        audit.record(&rec);
     }
 
     /// 文件根目录。
@@ -226,7 +278,13 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             PlaneMessage::FileEnd(end) => return self.on_file_end(&end),
             PlaneMessage::ClipData(clip) => return self.on_clip_data(clip),
             PlaneMessage::ClipAck(ack) => return self.on_clip_ack(&ack),
-            PlaneMessage::Input(batch) => return self.on_input(&batch),
+            PlaneMessage::Input(batch) => {
+                if !self.input_logged && !batch.events.is_empty() {
+                    self.input_logged = true;
+                    self.note("input.first", format!("display={}", batch.monitor), "ok", "");
+                }
+                return self.on_input(&batch);
+            }
             _ => return Ok(()),
         }
     }
@@ -393,6 +451,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         if !self.role.can_write() {
             if let Some(id) = write_request_id(&msg) {
                 log::info!("监视会话拒绝写请求：{msg:?}");
+                let what = write_request_name(&msg);
+                self.note(what, "", "denied", "监视角色只读");
                 return self.reply_code(id, ErrorCode::PolicyDenied);
             }
         }
@@ -441,17 +501,40 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
                 return self.serve_file_list(l.task_id, &l.dir, l.offset, l.limit, l.show_hidden)
             }
             ControlMessage::FileGet(g) => {
-                return self.serve_file_get(g.task_id, &g.dir, &g.name, g.offset)
+                self.note("file.download", format!("{}/{}", g.dir, g.name), "ok", "");
+                return self.serve_file_get(g.task_id, &g.dir, &g.name, g.offset);
             }
-            ControlMessage::FileOffer(o) => return self.serve_file_offer(&o),
+            ControlMessage::FileOffer(o) => {
+                self.note(
+                    "file.upload",
+                    format!("{}/{}", o.dir, o.name),
+                    "ok",
+                    &format!("{} 字节", o.size),
+                );
+                return self.serve_file_offer(&o);
+            }
             ControlMessage::FileCancel(c) => {
                 self.tasks.remove(&c.task_id);
                 log::debug!("file task {} cancelled: {}", c.task_id, c.reason);
                 return Ok(());
             }
-            ControlMessage::FileMkdir(m) => return self.serve_mkdir(&m),
-            ControlMessage::FileDelete(d) => return self.serve_delete(&d),
-            ControlMessage::FileRename(r) => return self.serve_rename(&r),
+            ControlMessage::FileMkdir(m) => {
+                self.note("file.mkdir", &m.dir, "ok", "");
+                return self.serve_mkdir(&m);
+            }
+            ControlMessage::FileDelete(d) => {
+                self.note("file.delete", format!("{}/{}", d.dir, d.name), "ok", "");
+                return self.serve_delete(&d);
+            }
+            ControlMessage::FileRename(r) => {
+                self.note(
+                    "file.rename",
+                    format!("{}/{} -> {}", r.dir, r.from, r.to),
+                    "ok",
+                    "",
+                );
+                return self.serve_rename(&r);
+            }
             ControlMessage::FileAccept(_)
             | ControlMessage::FileMeta(_)
             | ControlMessage::FileListing(_)
@@ -463,14 +546,25 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             }
 
             // —— F 组：剪贴板（4 条）——
-            ControlMessage::ClipPull(_) => return self.serve_clip_pull(),
-            ControlMessage::ClipOffer(o) => return self.serve_clip_offer(&o),
+            ControlMessage::ClipPull(_) => {
+                self.note("clipboard.pull", "host->client", "ok", "");
+                return self.serve_clip_pull();
+            }
+            ControlMessage::ClipOffer(o) => {
+                let n: usize = o.items.iter().map(|i| i.size as usize).sum();
+                self.note("clipboard.push", "client->host", "ok", &format!("{n} 字节"));
+                return self.serve_clip_offer(&o);
+            }
             ControlMessage::ClipAccept(a) => return self.serve_clip_accept(a),
             ControlMessage::ClipDone(_) => return Ok(()),
 
             // —— H 组：桌面/会话（7 条）——
-            ControlMessage::Screenshot(s) => return self.serve_screenshot(&s),
+            ControlMessage::Screenshot(s) => {
+                self.note("screenshot", format!("display={}", s.display), "ok", "");
+                return self.serve_screenshot(&s);
+            }
             ControlMessage::SendCad(_) => {
+                self.note("sas", "ctrl-alt-del", "ok", "");
                 return match self.backend.send_sas() {
                     Ok(()) => self.reply(ControlMessage::Ok(OkReply { req_id: 0 })),
                     Err(e) => self.reply_error(0, &e),
@@ -493,13 +587,25 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             | ControlMessage::ShareRequest(_) => return Ok(()),
 
             // —— B 组：视频（7 条）。推流循环在 `on_tick`，这里只建立/调参/记账 ——
-            ControlMessage::VideoConfig(cfg) => return self.start_video(cfg),
+            ControlMessage::VideoConfig(cfg) => {
+                if cfg.active {
+                    self.note(
+                        "video.start",
+                        format!("display={} codec={:?}", cfg.display, cfg.codec_pref),
+                        "ok",
+                        &format!("{} fps / {} kbps", cfg.max_fps, cfg.max_kbps),
+                    );
+                } else {
+                    self.note("video.stop", "", "ok", "");
+                }
+                return self.start_video(cfg);
+            }
             ControlMessage::VideoStop(_) => {
+                self.note("video.stop", "", "ok", "");
                 self.video = None;
                 return Ok(());
             }
             ControlMessage::RequestKeyframe(rk) => {
-                eprintln!("HOST: 收到 RequestKeyframe display={}", rk.display);
                 if let Some(v) = self.video.as_mut() {
                     v.make_due_now();
                 }
@@ -1486,6 +1592,24 @@ pub fn write_request_id(msg: &ControlMessage) -> Option<u32> {
     }
 }
 
+/// 写请求的动作名，给审计用（与 [`write_request_id`] 一一对应）。
+pub fn write_request_name(msg: &ControlMessage) -> &'static str {
+    match msg {
+        ControlMessage::FileList(_) => "file.list",
+        ControlMessage::FileGet(_) => "file.download",
+        ControlMessage::FileOffer(_) => "file.upload",
+        ControlMessage::FileCancel(_) => "file.cancel",
+        ControlMessage::FileMkdir(_) => "file.mkdir",
+        ControlMessage::FileDelete(_) => "file.delete",
+        ControlMessage::FileRename(_) => "file.rename",
+        ControlMessage::Screenshot(_) => "screenshot",
+        ControlMessage::SendCad(_) => "sas",
+        ControlMessage::InputConfig(_) => "input.config",
+        ControlMessage::ClipOffer(_) => "clipboard.push",
+        _ => "unknown",
+    }
+}
+
 /// 把 [`PlaneIo`] 的一轮读取结果喂给运行时。
 ///
 /// 返回 `Ok(true)` 表示处理了一条控制消息；`Ok(false)` 表示这一轮是帧或数据报，
@@ -1557,15 +1681,32 @@ pub fn serve_loop<C: Transport, B: HostBackend>(
 /// `HostRuntime`（53 条控制消息穷尽分派）。两者共用同一套握手，差别在握手之后。
 /// 会话令牌会灌进运行时的状态机，后续 `ChannelHello` 才通得过。
 pub fn serve_session<C: Transport, B: HostBackend>(
-    mut conn: C,
+    conn: C,
     cfg: &aerlyn_wire::ServerConfig,
     verifier: &dyn aerlyn_wire::Verifier,
     backend: B,
     root: impl Into<PathBuf>,
 ) -> Result<(), ServiceError> {
+    serve_session_with_audit(conn, cfg, verifier, backend, root, None, "")
+}
+
+/// 同上，但把审计挂上（集成测试用；生产的接线在 `apps/opsdesk-host`）。
+pub fn serve_session_with_audit<C: Transport, B: HostBackend>(
+    mut conn: C,
+    cfg: &aerlyn_wire::ServerConfig,
+    verifier: &dyn aerlyn_wire::Verifier,
+    backend: B,
+    root: impl Into<PathBuf>,
+    audit: Option<Audit>,
+    peer: &str,
+) -> Result<(), ServiceError> {
     let session = aerlyn_wire::server_handshake(&mut conn, cfg, verifier)?;
     let io = PlaneIo::new(conn, aerlyn_wire::Side::Host, aerlyn_wire::Role::Control);
-    let mut rt = HostRuntime::new(io, backend, root);
+    let mut rt = HostRuntime::new(io, backend, root).with_peer(peer, "");
+    if let Some(audit) = audit {
+        rt = rt.with_audit(audit);
+    }
+    rt.note("session.open", format!("session {}", session.session_id), "ok", "");
     rt.io
         .machine_mut()
         .set_channel_token_at(session.token.clone(), session.token_issued_ms);
