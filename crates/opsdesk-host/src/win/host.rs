@@ -194,7 +194,11 @@ impl HostBackend for Win32Host {
         // 匹配不到输出会失败，自然回退 GDI。之前为了排除 All 还多调了一次
         // `displays::monitors()`，那一次调用在 150% DPI 下要 400–500 ms，
         // 全被算进 capture 的墙钟里（见 docs/68 §39）。
-        let want_dxgi = self.force_dxgi || std::env::var_os("OPSDESK_GDI").is_none();
+        // `All` 的 id 是 0（`target()` 里拼出来的包围盒，`name = "all"`）：它不对应任何
+        // DXGI 输出，`Duplicator::new_for` 每帧都会失败、每帧重建一次 D3D11 设备，
+        // 实测在 3 屏 3072×768 的机器上 4 秒一帧都出不来。这里直接把 All 交给 GDI。
+        let want_dxgi = self.force_dxgi
+            || (std::env::var_os("OPSDESK_GDI").is_none() && d.id != 0);
         if want_dxgi {
             let t_dxgi = std::time::Instant::now();
             let got = self.capture_dxgi(&d);

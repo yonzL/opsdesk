@@ -19,5 +19,5 @@ pub use link::{ConnectError, DirectSession, Link, LinkCommand, LinkEvent, LinkOp
 pub use aerlyn_wire::{
     ClipPull,
     RequestKeyframe,
-    ControlMessage, InputBatch, InputEvent, Ping, Pong, Screenshot, SendCad,
+    ControlMessage, InputBatch, InputEvent, Ping, Pong, Screenshot, SendCad, VideoConfig,
 };

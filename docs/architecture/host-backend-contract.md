@@ -2478,3 +2478,36 @@ typed: opsdesk 测试
 - 被控端审计文件里同时有 `session.open`（`role=monitor`、`peer=127.0.0.1:5555`、`key_fp=SHA256:test-fp`）与 `file.upload`/`result=denied`/`note=监视角色只读`。
 
 `crates/opsdesk-service/src/audit.rs` 的三条单测守格式：一条记录只占一行、追加顺序、跨天换文件。
+
+## 49. 多屏采集与切换
+
+`VideoConfig.display` 是一个编号，不是索引：`0` 表示所有屏的包围盒，`n` 表示 `DisplayList` 里 `id == n` 的那块。`DisplayList` 的 `id` 从 1 开始，顺序与 `MonitorFromPoint` 枚举一致；`DisplaySelector`（`crates/opsdesk-host/src/types.rs`）把这三个语义写成 `All` / `Primary` / `Index(u8)`，`Win32Host::target()` 负责翻译。
+
+### 49.1 每块屏各抓各的
+
+`capture_dxgi` 按 `Display.id` 判断要不要重建 `Duplicator`：换了屏就 `Duplicator::new_for(x, y, w, h, id)`，抓到帧后再校验 `frame.w == d.w && frame.h == d.h`，对不上就丢掉复制器等下次重建（显示器分辨率刚变的路径）。这三屏虚拟机上 `display=1/2/3` 的 `ready` 都是 `1024x768`，帧字节数 70468 / 76035 / 495659，说明抓的确实是不同的屏。
+
+### 49.2 `All` 不能走 DXGI
+
+所有屏的包围盒（`id: 0`、`name: "all"`）不对应任何 DXGI 输出：`Duplicator::new_for` 每次都会失败，而失败之后 `guard` 又被清空，下一帧继续尝试重建 D3D11 设备。三屏 3072×768 的机器上实测 4 秒一帧都出不来（`frames=0`），单屏机器上因为包围盒恰好等于那块屏所以看不出来。
+
+现在 `capture()` 里 `All` 直接交给 GDI（判据是 `d.id != 0`，不额外调 `displays::monitors()`——那一次调用在 150% DPI 下要 400–500 ms）。改后同一轮 `frames=3`。
+
+### 49.3 切换是热切换
+
+会话窗的「单屏 / 所有屏」按钮改完选择后立刻发一条新的 `VideoConfig`；被控端 `on_control` 收到第二条 `VideoConfig` 会替换推流会话（`start_video`），不需要断开重连。发不出去（还没连上）时只更新状态文本，重连时按选择建会话。
+
+一个与切换相关的约束：`RequestKeyframe` 的 `display` 必须与会话建立时一致，否则被控端回 `Protocol("RequestKeyframe for inactive display")` 并结束 `serve_loop`。所以 `monitor_selector()` 是唯一的取值来源，UI 的切屏与请求关键帧都走它。
+
+### 49.4 验证
+
+`opsdesk-host --probe ADDR --probe-monitor N` 让探针把 `VideoConfig.display` 设成 N，一轮下来四块屏各一条会话。三屏 Windows 11 虚拟机上：
+
+| `--probe-monitor` | `ready` | 帧数 / 字节 |
+|---|---|---|
+| 0（所有屏） | 1920x480 | 3 / 98065 |
+| 1 | 1024x768 | 2 / 70468 |
+| 2 | 1024x768 | 2 / 76035 |
+| 3 | 1024x768 | 23 / 495659 |
+
+被控端审计里对应四条 `video.start`，`target` 分别是 `display=0`、`display=1`、`display=2`、`display=3`。

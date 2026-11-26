@@ -1,6 +1,6 @@
 # 路线图
 
-> 状态：M0–M4、M7、M8、M9 已交付；M5 差双屏切换与剪贴板上行；M6 差服务端权威审计。
+> 状态：M0–M4、M8、M9 已交付；M5 与 M6 剩余项见 §6.2，V1 只差客户端免配连接（M7）。
 > 版本范围见 §6.0（V1 = 文件推送 + 软解 + 自升级，V2 = 命令/脚本执行 + 硬件编解码），逐步判据见 §6，进度快照见 §6.1，V1 剩余六条见 §6.2。
 
 opsDesk 从"能连上"走到"可批量部署"的分段计划。每一段的判据都是能在真机上跑出来的具体现象，不是"功能完成"这类说法。
@@ -307,7 +307,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 | M2 | ≥25 fps；HUD 与 host 日志误差 <5% | ✅ | 本机回环 **32.6 fps**（capture 3–4 ms / fit 2.7–2.9 / yuv 1.7–2.1 / encode 9.1–14.8 / send 0.0）；VM 21.2 fps / 0.6 Mbps |
 | M3 | 记事本打「opsdesk 测试」逐字正确 | ✅ | `tests/quic_input.rs` 6 条事件全落地；真机截图 `target/m3-notepad.png`，记事本 `14 字节`。详见 `docs/68 §47` |
 | M4 | 双向 100 MB SHA-256 一致；× 能停；断线续传 | ✅ | `quic_upload_lands_on_disk` 三层断言；`--push` 真协议两侧 SHA-256 相同；两栏窗六方法 |
-| M5 | 文本双向粘贴、截图、SAS、双屏 | ⚠️ 3.5/4 | 下行 ✅（`tests/quic_clipboard.rs` 204813 字节逐块一致）、截图 ✅（`runtime.rs::serve_screenshot`）、SAS ✅（`runtime.rs` 的 `send_sas`）；**双屏切换没验过**，**上行未实现**（UI 按钮叫「拉取剪贴板」，只拉不推） |
+| M5 | 文本双向粘贴、截图、SAS、双屏 | ✅ 4/4 | 下行 ✅（`tests/quic_clipboard.rs` 204813 字节逐块一致）、上行 ✅（`tests/quic_clip_uplink.rs` 153611 字节）、截图 ✅（`serve_screenshot`）、SAS ✅；多屏 ✅（三屏虚拟机上 `display=1/2/3` 各出 `1024x768`，见 §6.2 第 2 条） |
 | M6 | 监视角色无工具条；两 client ≥20 fps；审计 6 类事件 | ⚠️ 2.5/3 | 监视态 ✅（工具条置灰 + 服务端 `PolicyDenied` 让客户端自降）、多 viewer ✅（`broadcast.rs::ViewerSet` + `tests/multi_session.rs` 四并发共享带宽预算）；**审计只在客户端**（`opsdesk-ui/src/infra/audit_log.rs` 一行一 JSON），`HostRuntime` 里设计上的 `audit: AuditSink` 没实现 |
 | M7 | 冷启动服务自启、client 免配、卸载干净 | ✅（一处偏差） | `install.bat` / `uninstall.bat` 在干净 VM 上装-用-卸跑了三轮；服务 PID Session 0 + 代理 Session 1；`--probe` 得 `1024x768 / 21.2 fps / 0.6 Mbps`。偏差：**重启后要有人登录**才有代理（§68.46.7），"client 免配连接"未做（现在要点主机行） |
 | M8 | 纯 CPU、1080p ≥30 fps；HUD 的 `hw` 反映真实编码器 | ✅ | 1728×1080 发送 **57.6 帧/秒**（worker 线程编码，主线程只剩 `capwall 1.2–3.7 ms + fit 2.4–3.1 ms`）；`ready : 1728x1080 codec=0 hw=false` 且 HUD 显示「编码 软件」。硬件 MFT 仍卡在 `0x8000FFFF`，按 V1/V2 划分转入 M10 |
@@ -319,7 +319,9 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 1. ✅ **剪贴板上行**（M5 剩余一半）。会话窗新增「推送剪贴板」：读本机文本剪贴板 → `LinkCommand::Clipboard` → `ClipOffer{owner:1}` → 被控端回 `ClipAccept` → 按 credit 分块送 `ClipData` → `ClipDone`。集成测试 `crates/opsdesk-service/tests/quic_clip_uplink.rs` 在真 QUIC 上把 153,611 字节推到 `FakeHost` 的剪贴板并逐字节比对一致。
 
    两个坑都已写成注释：状态机必须看到自己发出的 offer（否则对端回的 `ClipAccept` 被判越界，下行那次就是这么坏的）；第一块必须在等 ack 之前就发出去，被控端只会准备接收、不会主动索要。
-2. **双屏切换的真机取证**（M5 剩余一半）。采集与切换的代码都在，只是没在双屏机器上跑过一遍。约 0.5 人日。
+2. ✅ **多屏采集与切换**（M5 剩余一半）。虚拟机上接三台 1024×768 显示器，用 `--probe-monitor N` 逐块取证：`display=1/2/3` 的 `ready` 都是 `1024x768`、帧字节数各不相同（70468 / 76035 / 495659），`display=0` 是所有屏包围盒 `1920x480`，被控端审计里四条 `video.start` 分别记着 `display=0/1/2/3`。
+
+   顺带修掉一个真缺陷：`All` 的 id 是 0、不对应任何 DXGI 输出，`Duplicator::new_for` 每帧都失败并重建 D3D11 设备，多屏机器上 4 秒一帧都出不来（`frames=0`）；现在 `All` 直接走 GDI，改后同一轮 `frames=3`。会话窗的「单屏/所有屏」按钮以前只改本地状态、不发 `VideoConfig`，现在切完立刻重发一条，被控端替换流会话，是热切换。
 3. ✅ **服务端权威审计**（M6 剩余一半）。被控端自己写 `<exe>\audit\audit-<日期>.log`，一行一条 JSON：`session.open`/`session.close`、`video.start`/`video.stop`、`file.upload`/`download`/`mkdir`/`delete`/`rename`、`clipboard.push`/`pull`、`screenshot`、`sas`、`input.first`，以及**写请求被拒**（`result=denied`，原因是角色只读）。不记心跳与每个输入事件——鼠标一秒几十条会把有用的行淹掉。集成测试 `crates/opsdesk-service/tests/quic_audit.rs` 在真 QUIC 上组一个监视角色，客户端发 `FileOffer`，断言收到 `PolicyDenied`（协议编号 4）且被控端审计里同时有 `session.open`（`role=monitor`、带对端地址与公钥指纹）与 `file.upload`/`denied`。
 4. ✅ **自升级的可靠性加固**。接力已从 `host → cmd → powershell → ps1` 换成「新版本自己干活」：`opsdesk-host.exe --apply-upgrade` 用 `sc.exe` 绝对路径启停服务、按**映像路径**判活（不解析本地化文本）、`rename`+`copy` 换文件、失败自己回滚；`upgrade.bat` 退化为看门狗——90 秒内没看到 `UPGRADE OK` / `UPGRADE FAILED` 就把 `.old` 换回现役并拉起服务。`install.bat` 补了给 `LocalSystem` 的 `icacls` 授权，并记录系统版本与 PowerShell 可用性。
 
@@ -329,7 +331,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 
 明确不在 V1：多屏同时看、音频回传、断线会话恢复、硬件编解码、通用命令/脚本执行——前四条见[已知限制](known-issues.md)第三节，后两条是 M10/M11。
 
-**V1 剩下的两条**：M5 的双屏切换真机取证（虚拟机已配 3 台显示器，一轮操作能验）与 M7 的客户端免配连接（安装时写 `book.json` + `known_hosts.json`，启动即连）。
+**V1 剩下的一条**：M7 的客户端免配连接（安装时写 `book.json` + `known_hosts.json`，启动即连）。
 
 `git log --oneline | wc -l` = **104**（截至本轮改动前），远端仍停在 `c5b13a7`，**全部未 push**。
 

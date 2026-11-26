@@ -681,6 +681,26 @@ impl SessionWindow {
         let ry = (ly / scale).clamp(0.0, rh as f32 - 1.0) as i32;
         Some((rx, ry))
     }
+    /// 切屏：把当前选中的屏用一条新的 `VideoConfig` 发给被控端。
+    ///
+    /// 被控端收到第二条 `VideoConfig` 会替换推流会话（`start_video`），所以这是
+    /// 热切换，不用断开重连。发不出去（还没连上）就只记状态，重连时按选择建会话。
+    fn request_display(&mut self) {
+        let cfg = opsdesk_client::VideoConfig {
+            active: true,
+            display: self.monitor_selector(),
+            codec_pref: vec![0, 5],
+            max_fps: 60,
+            max_kbps: 8000,
+            ..Default::default()
+        };
+        if self.send_control(opsdesk_client::ControlMessage::VideoConfig(cfg)) {
+            self.status = format!("已切到{}", self.monitors.label());
+        } else {
+            self.status = format!("切到{}（重连后生效）", self.monitors.label());
+        }
+    }
+
     /// 协议里的显示器选择：0 = 所有屏拼接，1 = 单屏（第一台）。
     fn monitor_selector(&self) -> u8 {
         match self.monitors {
@@ -1229,8 +1249,10 @@ impl Render for SessionWindow {
             .child(
                 gpui_component::button::Button::new("monitors")
                     .label(self.monitors.label())
+                    .tooltip("切换被控端的屏：所有屏拼接 / 单屏。切完立刻重发 VideoConfig，被控端换流源")
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
                         this.monitors = this.monitors.next();
+                        this.request_display();
                         cx.notify();
                     })),
             )

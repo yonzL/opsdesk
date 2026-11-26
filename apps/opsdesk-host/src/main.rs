@@ -44,7 +44,13 @@ fn main() -> anyhow::Result<()> {
     // 诊断模式：把自己当客户端连一台被控端，打印握手与画面统计。
     // 跨机验证时用它——GUI 客户端要交互式桌面，命令行探针只要能连就行。
     if let Some(target) = args.probe.clone() {
-        return probe_cli(&target, args.probe_seconds, args.key.as_deref(), &state_dir);
+        return probe_cli(
+            &target,
+            args.probe_seconds,
+            args.key.as_deref(),
+            &state_dir,
+            args.probe_monitor,
+        );
     }
     // 安装脚本用：给控制端/监视端生成一把角色密钥，指纹直接拿去配 `--control` / `--monitor`。
     // 已经存在就原样读回，重复安装不会换掉控制端的身份。
@@ -411,6 +417,8 @@ struct Args {
     /// 诊断模式：连到 ADDR 跑客户端链路，打印握手/画面统计后退出。
     probe: Option<String>,
     probe_seconds: u64,
+    /// `--probe` 只看哪一块屏：0 表示所有屏的包围盒。
+    probe_monitor: u8,
     key: Option<PathBuf>,
     /// 由 SCM 启动（`sc create ... binPath= "... --service"`）。
     service: bool,
@@ -444,6 +452,7 @@ impl Args {
             print_only: false,
             probe: None,
             probe_seconds: 5,
+            probe_monitor: 0,
             key: None,
             service: false,
             session_agent: false,
@@ -479,6 +488,7 @@ impl Args {
                 "--wait-seconds" => args.upgrade_wait = value()?.parse()?,
                 "--probe" => args.probe = Some(value()?),
                 "--probe-seconds" => args.probe_seconds = value()?.parse()?,
+                "--probe-monitor" => args.probe_monitor = value()?.parse()?,
                 "--key" => args.key = Some(PathBuf::from(value()?)),
                 "-h" | "--help" => {
                     print_help();
@@ -522,6 +532,7 @@ fn print_help() {
          \x20 --wait-seconds N       配合 --apply-upgrade：起服务后判活上限，默认 15\n\
          \x20 --probe ADDR           连一台被控端跑 N 秒，打印握手与画面统计（跨机验证用）\n\
          \x20 --probe-seconds N      配合 --probe：跑多久，默认 10\n\
+         \x20 --probe-monitor N      配合 --probe：只看第 N 块屏，默认 0（所有屏）\n\
          \x20 --key PATH             配合 --probe：控制角色私钥，默认 <state>\\host.key"
     );
 }
@@ -536,6 +547,7 @@ fn probe_cli(
     seconds: u64,
     key: Option<&std::path::Path>,
     state_dir: &std::path::Path,
+    monitor: u8,
 ) -> anyhow::Result<()> {
     use std::time::{Duration, Instant};
 
@@ -551,7 +563,10 @@ fn probe_cli(
     let addr: SocketAddr = target
         .parse()
         .map_err(|e| anyhow::anyhow!("bad --probe address {target}: {e}"))?;
-    let opts = opsdesk_client::LinkOptions::new(addr);
+    let mut opts = opsdesk_client::LinkOptions::new(addr);
+    // `display` 选屏：0 = 所有屏的包围盒，n = `DisplayList` 里 id 为 n 的那块。
+    opts.video.display = monitor;
+    println!("monitor : {monitor} (0 = all displays)");
 
     let probe = opsdesk_client::Probe::open(&opts, Duration::from_secs(5))
         .map_err(|e| anyhow::anyhow!("open: {e}"))?;
