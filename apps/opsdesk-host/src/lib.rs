@@ -170,7 +170,7 @@ pub fn server_config(cert_der: &[u8]) -> ServerConfig {
         version: PROTO_VERSION,
         host_fp: sha256(cert_der),
         nonce: random_32().to_vec(),
-        caps: u64::MAX,
+        caps: opsdesk_net::CAPS,
         session_id: now_ms(),
         token: random_32().to_vec(),
         resume_ticket: None,

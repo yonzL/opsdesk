@@ -21,6 +21,18 @@ use rustls::{DigitallySignedStruct, RootCertStore, SignatureScheme};
 
 pub const ALPN: &[u8] = b"aerlyn/4";
 
+/// 本端在 `Hello.caps` / `Welcome.caps` 里声明的能力位。
+///
+/// 只声明**实现过并有测试**的位：视频 H.264 与未压缩回退、长文本注入、文件浏览。
+/// 位名来自 `aerlyn_wire::caps`（1.2.x 起提供命名常量）。没实现的位一律不声明——
+/// 对端按位决定要不要发对应消息，虚报比不报更坏：它会把 `PrivacyState`、
+/// `PreviewSubscription` 这类我们处理不了的消息真的发过来。
+pub const CAPS: u64 = aerlyn_wire::caps::VIDEO_H264
+    | aerlyn_wire::caps::VIDEO_RAW
+    | aerlyn_wire::caps::FEATURE_TEXT_INPUT
+    | aerlyn_wire::caps::FEATURE_FILE_BROWSER;
+
+
 pub use backpressure::{
     BackpressureQueue, PlaneQueues, PushOutcome, QueueKind, QueuePolicy, QueueStats,
 };
@@ -294,7 +306,7 @@ pub async fn client_handshake(conn: &Connection) -> Result<aerlyn_wire::ControlM
     let hello = aerlyn_wire::ControlMessage::Hello(aerlyn_wire::Hello {
         version: 400,
         public_key: vec![7; 32],
-        caps: 0x3,
+        caps: CAPS,
         caps_required: 0,
         codec_caps: vec![aerlyn_wire::CodecCap::new(aerlyn_wire::Codec::H264)],
         caps_ext: Vec::new(),
@@ -323,7 +335,7 @@ pub async fn server_handshake(conn: &Connection) -> Result<aerlyn_wire::ControlM
     }
     let welcome = aerlyn_wire::ControlMessage::Welcome(aerlyn_wire::Welcome {
         version: 400,
-        caps: 0x3,
+        caps: CAPS,
         session_id: 42,
         token: vec![3; 32],
         host_fp: vec![9; 32],

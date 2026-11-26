@@ -76,7 +76,7 @@ impl LinkOptions {
             addr,
             server_name: "opsdesk.local".into(),
             video,
-            caps: 0,
+            caps: opsdesk_net::CAPS,
         }
     }
 }
