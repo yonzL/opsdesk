@@ -113,6 +113,8 @@ pub struct SessionWindow {
     target: String,
     /// 本次用的密钥名称（空 = 默认密钥）
     key_name: String,
+    /// 被控端判定的角色：`Some(true)` 控制、`Some(false)` 监视、`None` 还不知道。
+    server_role: Option<bool>,
     /// 界面意图：控制 / 监视
     intent: Intent,
     /// 默认所有屏（决策 S4：默认所有屏）
@@ -304,6 +306,7 @@ impl SessionWindow {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            server_role: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -965,6 +968,16 @@ impl SessionWindow {
         };
         for ev in events {
             match ev {
+                opsdesk_client::LinkEvent::RoleKnown { can_write } => {
+                    // 被控端说了算：本地意图是"控制"但它只授权了监视，就得按监视走。
+                    self.server_role = Some(can_write);
+                    self.status = if can_write {
+                        "被控端判定：控制（可操作）".into()
+                    } else {
+                        "被控端判定：监视（只读，控制类操作已禁用）".into()
+                    };
+                    changed = true;
+                }
                 opsdesk_client::LinkEvent::Ready {
                     width,
                     height,
@@ -1249,7 +1262,8 @@ impl SessionWindow {
     }
     /// 监视意图下控制类动作不可用（真正的拦截仍在服务端）。
     fn can_control(&self) -> bool {
-        self.intent == Intent::Control
+        // 本地意图说"控制"还不够：被控端可能只授权了监视，它说了才算。
+        self.intent == Intent::Control && self.server_role != Some(false)
     }
 }
 
@@ -1356,6 +1370,18 @@ impl Render for SessionWindow {
                     .text_xs()
                     .text_color(faint)
                     .child(format!("意图 {}", self.intent.label())),
+            )
+            .child(
+                div()
+                    .text_xs()
+                    .text_color(faint)
+                    .child(match self.server_role {
+                        // 被控端自己的判定，与本地意图并列显示：两者不一致时
+                        // 以被控端为准，用户一眼能看出"我选了控制但只拿到只读"。
+                        Some(true) => "服务端判定 控制".to_string(),
+                        Some(false) => "服务端判定 监视".to_string(),
+                        None => "服务端判定 —".to_string(),
+                    }),
             )
             .child(
                 div()
@@ -1778,6 +1804,7 @@ mod tests {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            server_role: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
@@ -1828,6 +1855,7 @@ mod tests {
             last_render_ms: 0,
             frame_size: None,
             encoder_hw: None,
+            server_role: None,
             clip_watch: None,
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),

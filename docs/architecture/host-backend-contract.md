@@ -2534,3 +2534,21 @@ typed: opsdesk 测试
 - **`ClipPull` 不再应答**：被控端主动推之后，`serve_clip_pull` 只记一行 debug 就返回。它若真的再发一条 `ClipOffer`，就会与刚推出去的那条抢 `clip_seq`——客户端接受先到的，后一条的 `ClipAccept` 会被状态机判 `ClipSequenceMismatch` 并断连。序号只能有一个权威来源。
 
 验证：`crates/opsdesk-service/tests/quic_clip_autosync.rs` 在真 QUIC 上让被控端"复制"150 KiB 文本，控制端**不发任何请求**就收到 `ClipOffer{owner:2}`、接受后逐块校验一致；同一份内容再"复制"一次不会重复 offer。
+
+## 51. 受控端告诉控制端"你拿到的是哪种服务"
+
+`Role` 是纯本地类型（`aerlyn-wire` 的 `session.rs`），**不上线**；`Hello` / `Auth` / `Welcome` 三个消息里都没有角色字段，`ServerConfig` 也没有 extensions 位置（`Welcome.extensions` 只是把客户端 `Hello.extensions` 回显）。所以受控端"知道"却无法在握手里"告知"。
+
+做法：会话就绪后，控制端发一条**写类请求**去问，受控端用已有的角色闸门回答。
+
+```
+客户端 → FileList{task_id: 0xFFFF_FFF0, dir: "", limit: 1}   ← 写类，被闸门管
+控制端 → FileListing{task_id: 同}                             ← 有写权
+监视端 → Error{req_id: 同, code: 4}                           ← PolicyDenied
+```
+
+链路：`crates/opsdesk-client/src/link.rs` 的 `ROLE_PROBE_TASK` 常量 + `LinkEvent::RoleKnown { can_write }`；UI 收下后存 `server_role`，HUD 在「意图」右侧显示「服务端判定 控制 / 监视 / —」，并且 `can_control()` 收紧成 `intent == Control && server_role != Some(false)`——本地意图说"控制"不再算数，被控端说了才算。
+
+为什么选 `FileList` 而不是 `InputConfig`：`InputConfig` 在被控端是**忽略**的（不回复），拿不到应答；`FileList` 是唯一"控制端拿到 `FileListing`、监视端拿到 `PolicyDenied`"且**无副作用**的请求（只列收件目录，`limit: 1`）。
+
+验证：`crates/opsdesk-service/tests/quic_role_probe.rs` 两条——控制角色返回 `FileListing`、监视角色返回 `code: 4`。

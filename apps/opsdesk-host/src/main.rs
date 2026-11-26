@@ -598,6 +598,9 @@ fn probe_cli(
                     println!("control: {msg:?}");
                 }
             }
+            Some(opsdesk_client::LinkEvent::RoleKnown { can_write }) => {
+                println!("role   : {}", if can_write { "control" } else { "monitor" });
+            }
             Some(opsdesk_client::LinkEvent::Clipboard { format, bytes }) => {
                 println!("clipboard: format={format} bytes={}", bytes.len());
             }

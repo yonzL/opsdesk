@@ -117,6 +117,8 @@ fn control_link_sees_ready_displays_and_frames() {
             }
             // 端到端只关心画面与文件清单；剪贴板下行另有专门的 `quic_clipboard`。
             LinkEvent::Clipboard { .. } => {}
+            // 角色探测是客户端自己发的问，测试只关心文件列表那条。
+            LinkEvent::RoleKnown { .. } => {}
             LinkEvent::Control(ControlMessage::FileListing(l)) => {
                 listed = Some(l.total);
             }

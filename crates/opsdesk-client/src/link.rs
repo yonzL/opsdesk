@@ -238,6 +238,9 @@ impl Probe {
     }
 }
 
+/// 角色探针用的 task_id。取一个高位值，正常业务不会用到。
+const ROLE_PROBE_TASK: u32 = 0xFFFF_FFF0;
+
 /// 事件流里能出现的东西。
 #[derive(Debug)]
 pub enum LinkEvent {
@@ -272,6 +275,12 @@ pub enum LinkEvent {
         format: u16,
         bytes: Vec<u8>,
     },
+    /// 被控端告诉我们这次会话拿到的是哪种服务。
+    ///
+    /// 协议里 `Role` 不上线、`Welcome` 也没有这个字段，所以只能问一次：
+    /// 发一条 `FileList`（写类请求，会被角色闸门拦），回 `FileListing`
+    /// 就是控制权，回 `Error{code = PolicyDenied}` 就是只读。
+    RoleKnown { can_write: bool },
     /// 其它控制消息（显示器列表、文件列表、错误……）。
     Control(ControlMessage),
     /// 会话结束。之后不会再有事件。
@@ -573,6 +582,18 @@ fn run_session(
         cert_fp,
     });
 
+    // 握手不带角色，问一次才知道这次拿到的是控制还是只读。
+    let probe = aerlyn_wire::FileList {
+        task_id: ROLE_PROBE_TASK,
+        dir: String::new(),
+        offset: 0,
+        limit: 1,
+        show_hidden: false,
+    };
+    if let Err(e) = session.send_control(&ControlMessage::FileList(probe)) {
+        log::warn!("角色探测发送失败：{e:?}");
+    }
+
     // 事件循环：先收命令（不阻塞），再用剩余时间收网络。16 ms 大致是 60 Hz。
     let slice = Duration::from_millis(16);
     // 剪贴板下行的接收状态：(seq, format, 期望字节数, 已收字节)。
@@ -682,6 +703,21 @@ fn run_session(
                             );
                         }
                     }
+                }
+                match &msg {
+                    ControlMessage::FileListing(list) if list.task_id == ROLE_PROBE_TASK => {
+                        log::info!("角色探测：被控端判定为控制（可写）");
+                        if evt_tx.send(LinkEvent::RoleKnown { can_write: true }).is_err() {
+                            return;
+                        }
+                    }
+                    ControlMessage::Error(err) if err.req_id == ROLE_PROBE_TASK => {
+                        log::info!("角色探测：被控端判定为监视（只读），code={}", err.code);
+                        if evt_tx.send(LinkEvent::RoleKnown { can_write: false }).is_err() {
+                            return;
+                        }
+                    }
+                    _ => {}
                 }
                 if evt_tx.send(LinkEvent::Control(msg)).is_err() {
                     return; // 接收端没了
