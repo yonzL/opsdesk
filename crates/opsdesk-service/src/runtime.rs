@@ -146,13 +146,14 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub role: Role,
 }
 
-/// 收件目录里有没有待应用的升级脚本。
+/// 收件目录里有没有待应用的新版本。
 ///
-/// 只看 `inbox/upgrade/upgrade.bat` 这**一个**位置：路径是控制端推送时定死的，
-/// 不让被控端从别处捡脚本执行。
+/// 只看 `inbox/upgrade/opsdesk-host.exe` 这**一个**位置：路径是控制端推送时定死
+/// 的，不让被控端从别处捡可执行文件。`upgrade.bat` 不再是入口——它降级成看门狗，
+/// 由新版本自己拉起（`docs/design/decisions.md` §7.5）。
 pub fn find_upgrade(root: &std::path::Path) -> Option<PathBuf> {
-    let bat = root.join("upgrade").join("upgrade.bat");
-    bat.is_file().then_some(bat)
+    let exe = root.join("upgrade").join("opsdesk-host.exe");
+    exe.is_file().then_some(exe)
 }
 
 impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
@@ -1148,14 +1149,14 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
 
     pub fn on_tick(&mut self) -> Result<TickOutcome, ServiceError> {
         let now = Instant::now();
-        // 每两秒看一眼收件目录：`inbox/upgrade/upgrade.bat` 出现就说明控制端
-        // 把新版本推过来了。这里只负责发现并请求结束会话——真正拉起脚本、
-        // 让本进程退出的是应用层，因为它才知道怎么在 Windows 上 detach。
+        // 每两秒看一眼收件目录：`inbox/upgrade/opsdesk-host.exe` 出现就说明控制端
+        // 把新版本推过来了。这里只负责发现并请求结束会话——真正拉起它、让本进程
+        // 退出的是应用层，因为它才知道怎么在 Windows 上 detach。
         if now >= self.upgrade_next_check {
             self.upgrade_next_check = now + UPGRADE_SCAN;
-            if let Some(bat) = find_upgrade(&self.root) {
-                log::warn!("收件目录里有 upgrade.bat，准备升级：{}", bat.display());
-                self.pending_upgrade = Some(bat);
+            if let Some(exe) = find_upgrade(&self.root) {
+                log::warn!("收件目录里有新版本，准备升级：{}", exe.display());
+                self.pending_upgrade = Some(exe);
                 return Ok(TickOutcome::Reboot);
             }
         }

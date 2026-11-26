@@ -12,6 +12,8 @@ use opsdesk_host_app::{bind_with_state, serve_conn, Roles, DEFAULT_PORT};
 use opsdesk_identity::KeyPair;
 
 #[cfg(windows)]
+mod apply_upgrade;
+#[cfg(windows)]
 mod service;
 
 /// 默认收件目录（部署文档里写死的那一个）。
@@ -51,6 +53,34 @@ fn main() -> anyhow::Result<()> {
             path.display()
         );
         return Ok(());
+    }
+
+    // 自升级：把自己让开，把收件目录里的新版本换上去。放在 bind 端口、读身份
+    // 密钥之前——升级窗口里这台机器除了换文件什么都不该做。
+    if args.apply_upgrade {
+        #[cfg(windows)]
+        {
+            let dest = args
+                .upgrade_dest
+                .clone()
+                .ok_or_else(|| anyhow::anyhow!("--apply-upgrade 需要 --dest <现役 exe>"))?;
+            let log = args
+                .upgrade_log
+                .clone()
+                .unwrap_or_else(|| dest.with_file_name("upgrade.log"));
+            let spec = apply_upgrade::Spec {
+                dest,
+                log,
+                service: args
+                    .upgrade_service
+                    .clone()
+                    .unwrap_or_else(|| "opsdesk-host".to_string()),
+                wait_seconds: args.upgrade_wait.max(5),
+            };
+            std::process::exit(apply_upgrade::run(&spec));
+        }
+        #[cfg(not(windows))]
+        anyhow::bail!("--apply-upgrade 只在 Windows 上可用");
     }
 
     std::fs::create_dir_all(&state_dir)?;
@@ -189,9 +219,9 @@ async fn accept_loop<F>(
         }
         if std::time::Instant::now() >= next_upgrade_scan {
             next_upgrade_scan = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            if let Some(script) = opsdesk_service::runtime::find_upgrade(&inbox) {
-                log::warn!("收件目录里有升级包，拉起 {} 并退出", script.display());
-                launch_upgrade(&script);
+            if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {
+                log::warn!("收件目录里有升级包，拉起 {} 并退出", new_exe.display());
+                launch_apply_upgrade(&new_exe);
                 std::process::exit(0);
             }
         }
@@ -222,9 +252,9 @@ async fn accept_loop<F>(
             let joined = tokio::task::spawn_blocking(move || {
                 match serve_conn(conn, handle, &cfg, &roles, &inbox) {
                     Ok(None) => log::info!("connection from {peer} closed"),
-                    Ok(Some(script)) => {
-                        log::warn!("升级包已就位，拉起 {} 并退出", script.display());
-                        launch_upgrade(&script);
+                    Ok(Some(new_exe)) => {
+                        log::warn!("升级包已就位，拉起 {} 并退出", new_exe.display());
+                        launch_apply_upgrade(&new_exe);
                         std::process::exit(0);
                     }
                     Err(err) => log::warn!("connection from {peer} failed: {err}"),
@@ -235,31 +265,92 @@ async fn accept_loop<F>(
     }
 }
 
-/// 拉起升级脚本后立刻脱离：脚本会 `sc stop`、替换 exe、再 `sc start`，
-/// 本进程必须在这之前让开文件锁。用 `DETACHED_PROCESS` 是为了不继承控制台，
-/// 服务模式下没有控制台，继承会让子进程拿到一个已关闭的 stdio。
+/// 发现收件目录里的新版本之后：先预检能不能跑，能跑就放看门狗、再拉起它自己。
+///
+/// 新版本用 `--apply-upgrade` 停服务、把现役改名、覆盖、起服务、判活，失败自己
+/// 回滚（见 `apply_upgrade`）。看门狗 `upgrade.bat` 只兜一种情况：新版本连日志都
+/// 没来得及写就死了——那时它把 `.old` 换回去并把服务拉起来。
+///
+/// 两者都必须 detached 且带 `CREATE_BREAKAWAY_FROM_JOB`：本进程马上会被新版本
+/// 停掉，服务退出时那个带 `KILL_ON_JOB_CLOSE` 的作业对象会把子进程一起清掉。
 #[cfg(windows)]
-fn launch_upgrade(script: &std::path::Path) {
+fn launch_apply_upgrade(new_exe: &std::path::Path) {
     use std::os::windows::process::CommandExt;
     const DETACHED_PROCESS: u32 = 0x0000_0008;
     const CREATE_NEW_PROCESS_GROUP: u32 = 0x0000_0200;
-    // 服务把代理与它拉起的一切都收在一个带 KILL_ON_JOB_CLOSE 的作业对象里，
-    // 服务一退出整棵树就被清掉——升级脚本必须在那一刻活下来，否则它会在
-    // 刚把服务停掉、还没来得及覆盖 exe 的时候被杀。留上 breakaway 位。
     const CREATE_BREAKAWAY_FROM_JOB: u32 = 0x0100_0000;
-    let dir = script.parent().map(|p| p.to_path_buf()).unwrap_or_default();
-    let spawned = std::process::Command::new("cmd.exe")
-        .raw_arg(format!("/c \"{}\"", script.display()))
-        .current_dir(dir)
-        .creation_flags(DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB)
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    const FLAGS: u32 =
+        DETACHED_PROCESS | CREATE_NEW_PROCESS_GROUP | CREATE_BREAKAWAY_FROM_JOB | CREATE_NO_WINDOW;
+
+    let dest = match std::env::current_exe() {
+        Ok(p) => p,
+        Err(err) => {
+            log::error!("取不到现役 exe 的路径：{err}");
+            return;
+        }
+    };
+
+    // 损坏的 PE 连进程都起不来。这种情况什么都不要改，只把坏包挪开——否则两秒
+    // 一次的探测会一直重试同一份，日志里全是同样的失败。
+    if !runnable(new_exe) {
+        let rejected = new_exe.with_file_name("rejected-opsdesk-host.exe");
+        let _ = std::fs::remove_file(&rejected);
+        let _ = std::fs::rename(new_exe, &rejected);
+        log::error!("新版本无法启动，已隔离为 {}", rejected.display());
+        return;
+    }
+
+    let dir = new_exe.parent().map(|p| p.to_path_buf()).unwrap_or_default();
+    let bat = dir.join("upgrade.bat");
+    if bat.is_file() {
+        if let Err(err) = std::process::Command::new("cmd.exe")
+            .raw_arg(format!("/c \"{}\"", bat.display()))
+            .current_dir(&dir)
+            .creation_flags(FLAGS)
+            .spawn()
+        {
+            log::error!("拉起看门狗失败：{err}");
+        }
+    }
+
+    let spawned = std::process::Command::new(new_exe)
+        .arg("--apply-upgrade")
+        .arg("--dest")
+        .arg(&dest)
+        .arg("--upgrade-log")
+        .arg(dir.join("upgrade.log"))
+        .arg("--upgrade-service")
+        .arg("opsdesk-host")
+        .arg("--wait-seconds")
+        .arg("15")
+        .current_dir(&dir)
+        .creation_flags(FLAGS)
         .spawn();
-    if let Err(err) = spawned {
-        log::error!("拉起升级脚本失败：{err}");
+    match spawned {
+        Ok(child) => log::warn!("升级进程已拉起（pid {}），本进程退出", child.id()),
+        Err(err) => log::error!("拉起新版本失败：{err}"),
     }
 }
 
 #[cfg(not(windows))]
-fn launch_upgrade(_script: &std::path::Path) {}
+fn launch_apply_upgrade(_new_exe: &std::path::Path) {}
+
+/// 新版本能不能启动：`--help` 会立刻打印用法并退出 0；损坏的 PE 在
+/// `CreateProcess` 阶段就失败（错误 193）。
+#[cfg(windows)]
+fn runnable(exe: &std::path::Path) -> bool {
+    use std::os::windows::process::CommandExt;
+    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
+    std::process::Command::new(exe)
+        .arg("--help")
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .creation_flags(CREATE_NO_WINDOW)
+        .status()
+        .map(|s| s.success())
+        .unwrap_or(false)
+}
 
 #[cfg(windows)]
 fn service_install_hint(exe: &str, state: &str, extra: &str) -> String {
@@ -301,6 +392,16 @@ struct Args {
     install_hint: bool,
     /// `--gen-role PATH`：生成/读取角色密钥并打印指纹，然后退出。
     gen_role: Option<PathBuf>,
+    /// `--apply-upgrade`：把收件目录里的新版本换成现役、重启服务，然后退出。
+    apply_upgrade: bool,
+    /// `--dest PATH`：要替换的现役 exe。
+    upgrade_dest: Option<PathBuf>,
+    /// `--upgrade-log PATH`：升级日志。
+    upgrade_log: Option<PathBuf>,
+    /// `--upgrade-service NAME`：要重启的服务名（默认 `opsdesk-host`）。
+    upgrade_service: Option<String>,
+    /// `--wait-seconds N`：起服务之后判活的上限（默认 15）。
+    upgrade_wait: u64,
 }
 
 impl Args {
@@ -320,6 +421,11 @@ impl Args {
             session_agent: false,
             install_hint: false,
             gen_role: None,
+            apply_upgrade: false,
+            upgrade_dest: None,
+            upgrade_log: None,
+            upgrade_service: None,
+            upgrade_wait: 15,
         };
         while let Some(flag) = it.next() {
             let mut value = || {
@@ -338,6 +444,11 @@ impl Args {
                 "--session-agent" => args.session_agent = true,
                 "--install-hint" => args.install_hint = true,
                 "--gen-role" => args.gen_role = Some(PathBuf::from(value()?)),
+                "--apply-upgrade" => args.apply_upgrade = true,
+                "--dest" => args.upgrade_dest = Some(PathBuf::from(value()?)),
+                "--upgrade-log" => args.upgrade_log = Some(PathBuf::from(value()?)),
+                "--upgrade-service" => args.upgrade_service = Some(value()?),
+                "--wait-seconds" => args.upgrade_wait = value()?.parse()?,
                 "--probe" => args.probe = Some(value()?),
                 "--probe-seconds" => args.probe_seconds = value()?.parse()?,
                 "--key" => args.key = Some(PathBuf::from(value()?)),
@@ -375,7 +486,15 @@ fn print_help() {
          \x20 --monitor FP           监视角色公钥指纹（可重复，只读画面）\n\
          \x20 --inbox DIR            收件目录，默认 {DEFAULT_INBOX}\n\
          \x20 --state DIR            状态目录（host.key/证书），默认 <exe>\\state\n\
-         \x20 --print-fingerprint    打印指纹后退出"
+         \x20 --print-fingerprint    打印指纹后退出\n\
+         \x20 --apply-upgrade        把收件目录里的新版本换成现役、重启服务后退出\n\
+         \x20 --dest PATH            配合 --apply-upgrade：要替换的现役 exe\n\
+         \x20 --upgrade-log PATH     配合 --apply-upgrade：升级日志，默认 <dest>\\upgrade.log\n\
+         \x20 --upgrade-service NAME 配合 --apply-upgrade：要重启的服务，默认 opsdesk-host\n\
+         \x20 --wait-seconds N       配合 --apply-upgrade：起服务后判活上限，默认 15\n\
+         \x20 --probe ADDR           连一台被控端跑 N 秒，打印握手与画面统计（跨机验证用）\n\
+         \x20 --probe-seconds N      配合 --probe：跑多久，默认 10\n\
+         \x20 --key PATH             配合 --probe：控制角色私钥，默认 <state>\\host.key"
     );
 }
 

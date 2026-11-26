@@ -22,6 +22,15 @@ REM ---------- 0. 必须管理员 ----------
 net session >nul 2>&1
 if errorlevel 1 goto :noadmin
 
+REM ---------- 0.5 记录环境（出问题时先看这几行） ----------
+echo [环境] 系统版本与依赖
+ver
+if exist "%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" (
+    echo       PowerShell : 有（升级链路已不再依赖它，仅作参考）
+) else (
+    echo       PowerShell : 无（升级链路不再依赖它，不影响安装）
+)
+
 REM ---------- 1. 停旧服务 ----------
 REM 不用 `if not errorlevel 1 (...)` 包住这一段：括号块里的 errorlevel 判定和 goto
 REM 在 cmd 里都不可靠（会把整块跳过）。改成先存变量、再线性 goto。下同。
@@ -56,6 +65,12 @@ if errorlevel 1 (
     goto :fail
 )
 :havedir
+REM 服务以 LocalSystem 身份跑：它要能改自己的 exe、写 state 与 inbox\upgrade。
+REM 非系统盘上默认 ACL 可能只留给 Administrators，这里显式补一条，否则替换
+REM 文件会被拒（升级失败最常见的原因）。
+icacls "%DEST%" /grant *S-1-5-18:(OI)(CI)F /T /Q >nul 2>&1
+if errorlevel 1 echo       [提示] 无法为 SYSTEM 授权 %DEST%，升级与状态写入可能失败
+
 REM 源和目标是同一目录时 xcopy 会报 "cyclic copy"，先规范化路径比一下。
 for %%i in ("%~dp0.") do set "SRC=%%~fi"
 for %%i in ("%DEST%") do set "DSTN=%%~fi"

@@ -123,13 +123,21 @@
 
 判定函数只有一个：`opsdesk_service::runtime::find_upgrade(root)`，它只认 `inbox/upgrade/upgrade.bat` 这一个路径——升级脚本会被执行，所以它不能从收件目录以外的地方被捡起来。
 
-### 7.5 脚本用 PowerShell，bat 只是入口
+### 7.5 换版本这件事由新版本自己干，脚本只是看门狗
 
-`tools/upgrade.bat` 只有五行，把控制权交给 `tools/upgrade.ps1`。原因是在 cmd 里写这套逻辑踩了三个坑：
+最早的做法是「host 拉起 `upgrade.bat` → bat 交给 `upgrade.ps1` → ps1 停服务、换文件、起服务」。这条链要经过 `cmd` 和 `powershell` 两个别人的程序，任何一层被 PATH、执行策略或组策略挡住都是**静默失败**——服务照样退出，日志里一行都没有，机器停在"文件换了但服务没起来"。
 
-1. **不能在运行中重命名自己**。最初用 `ren upgrade.bat upgrade.running` 做幂等锁，实测脚本在 `ren` 成功的下一行就中断——批处理是边读边执行的，改名让它后续的读取位置错乱。锁改放 `%TEMP%`，或者干脆用 PowerShell（本实现两者都做了）。
-2. **`sc query` 的输出随系统语言变**。判断服务是否停稳时用 `find "STOPPED"`，中文 Windows 的输出是“已停止”，永远匹配不到，脚本会一直等到超时。改用 `Get-Process` 判进程，与语言无关。
-3. **括号块里的 `errorlevel` 不可靠**（`install.bat` 已经付过学费）。
+现在的做法：发现 `inbox\upgrade\opsdesk-host.exe` 之后，host 用新版本自己去跑 `--apply-upgrade`（`apps/opsdesk-host/src/apply_upgrade.rs`）。它只用三样东西：
+
+- `%SystemRoot%\System32\sc.exe` 的绝对路径启停服务，不依赖 PATH；
+- Toolhelp 快照 + `QueryFullProcessImageNameW` 按**映像路径**判断进程是否退出、清理残留；
+- `rename` + `copy` 换文件。
+
+不解析 `sc query` 的输出：它在中文 Windows 上打的是"已停止/正在运行"，早先那版脚本就因为 `find "STOPPED"` 在中文系统上空等 60 秒。判活一律问"有没有一个映像路径等于现役 exe 的进程"，与语言无关。
+
+`upgrade.bat` 降级成看门狗，只在一种情况下出手：新版本连 `upgrade.log` 都没写出来就死了（`UPGRADE OK` / `UPGRADE FAILED` 都不出现，等 90 秒）。那时它停服务、按映像名清理残留、把 `.old` 换回现役、再把服务拉起来。它不用 PowerShell——这时候更不能再赌一个可能被策略挡住的东西。
+
+回滚仍然必须由**与被测二进制无关的程序**来做：新 exe 自己坏掉时，能让它退出并按 `.old` 复原的只能是外面这一层。
 
 ### 7.6 回滚要把服务真的带回来
 

@@ -319,7 +319,7 @@ UI 只处理这一个枚举。**任何"调用后等待"的 API 都不进 `Link`*
 1. **剪贴板上行**（M5 剩余一半）。服务端 `serve_clip_offer` 已就绪、下行也验过 204813 字节，缺的是控制端发起入口：会话窗现在只有「拉取剪贴板」，要加"本机复制 → 推给被控端"。工作量约 1 人日。
 2. **双屏切换的真机取证**（M5 剩余一半）。采集与切换的代码都在，只是没在双屏机器上跑过一遍。约 0.5 人日。
 3. **服务端权威审计**（M6 剩余一半）。`HostRuntime` 里 `AuditSink` 是设计稿，控制端的 `audit_log.rs` 只记自己这一侧。要在被控端把"谁连的、用了哪个角色、做了什么、结果如何"写进 `state/audit-<date>.jsonl`。约 2 人日，也是 V2 脚本执行的前置。
-4. **自升级的可靠性加固**。当前接力是 `host → cmd → powershell → ps1`，四个静默失效点：裸 `powershell.exe` 依赖 PATH、`-ExecutionPolicy Bypass` 盖不住组策略、没有 watchdog 与退出码日志、`install.bat` 缺 `icacls`。改法是 `opsdesk-host.exe --apply-upgrade` 自己干活（停服务、换文件、判活、回滚），bat 退化为兜底（`tasklist` 判活、不解析本地化文本）。约 1–2 人日。
+4. ✅ **自升级的可靠性加固**。接力已从 `host → cmd → powershell → ps1` 换成「新版本自己干活」：`opsdesk-host.exe --apply-upgrade` 用 `sc.exe` 绝对路径启停服务、按**映像路径**判活（不解析本地化文本）、`rename`+`copy` 换文件、失败自己回滚；`upgrade.bat` 退化为看门狗——90 秒内没看到 `UPGRADE OK` / `UPGRADE FAILED` 就把 `.old` 换回现役并拉起服务。`install.bat` 补了给 `LocalSystem` 的 `icacls` 授权，并记录系统版本与 PowerShell 可用性。
 5. **服务模式日志落文件**（已知限制第 1 条）。`paths::default_log_dir()` 已就位，服务分支把 `log::info!` 同时写 `logs/host-<date>.log`。约 0.5 人日。装机后排障全靠它。
 6. **客户端免配连接**（M7 剩余项）。现在要手工建通讯录、贴指纹。最小形态是安装时把控制端地址与指纹写进 `book.json` + `known_hosts.json`，客户端启动即连。约 1–2 人日。
 
@@ -342,7 +342,7 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 - **M9 批量自升级**：换版本原来只能每台机器跑到现场跑 `install.bat`。协议里没有"执行程序"这类消息，`FileOffer.dir` 也被 `path.rs` 限制在收件目录内，所以自动替换靠被控端自己发现并应用——详见 `docs/design/decisions.md` 的自升级一节。
 
-被控端侧已交付并在 Windows 11 虚拟机上验过两轮：把 `opsdesk-host.exe` 与 `upgrade.bat`+`upgrade.ps1` 推进 `inbox\upgrade\`，服务巡检循环两秒内发现、拉起脚本、自己退出，脚本停服务、换文件、起服务、判活。正常路径 **10 秒**完成（`23:37:20` 开始、`23:37:30` 升级成功）；推一个故意损坏的 exe 时，15 秒判活失败后回滚，`rejected-opsdesk-host.exe` 隔离坏包，服务自动恢复 RUNNING。升级包由 `tools/package.ps1` 产出（`dist/opsDesk-<版本>-upgrade.zip`，约 2.3 MB）。
+被控端侧已交付：把 `opsdesk-host.exe` 与 `upgrade.bat` 推进 `inbox\upgrade\`，服务巡检循环两秒内发现，新版本以 `--apply-upgrade` 停服务、换文件、起服务、判活，失败自己回滚；`upgrade.bat` 只是看门狗。换版本不再经过 `cmd → powershell → ps1` 这条会被 PATH 与执行策略静默挡住的链（[决策 7.5](design/decisions.md)）。升级包由 `tools/package.ps1` 产出（`dist/opsDesk-<版本>-upgrade.zip`，约 2.3 MB）。
 
 控制端侧也已交付：`crates/opsdesk-ui/src/infra/upgrade_ledger.rs` 在推送成功后记账（只认推到 `upgrade` 目录的 `opsdesk-host.exe`，手工照文档推进去同样记），通讯录的主机行在名字右侧显示上次推过的版本号——有版本串就显示 `1.1.0`，只有哈希就显示前 8 位，没推过就不显示。版本号不进 `Hello`（G6），所以这是控制端的本地账本，不是协议改动。
 

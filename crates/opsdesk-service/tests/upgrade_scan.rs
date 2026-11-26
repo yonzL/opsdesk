@@ -1,6 +1,6 @@
-//! 升级包的发现规则：只认收件目录下的 `upgrade\upgrade.bat`。
+//! 升级包的发现规则：只认收件目录下的 `upgrade\opsdesk-host.exe`。
 //!
-//! 这条规则是安全边界的一部分——被控端会执行那个脚本，所以它不能从
+//! 这条规则是安全边界的一部分——被控端会执行那个程序，所以它不能从
 //! 收件目录以外的地方捡东西跑。
 
 use std::path::PathBuf;
@@ -20,19 +20,28 @@ fn finds_nothing_when_the_inbox_is_empty() {
 }
 
 #[test]
-fn ignores_a_script_outside_the_upgrade_directory() {
+fn ignores_a_binary_outside_the_upgrade_directory() {
     let dir = scratch("stray");
-    std::fs::write(dir.join("upgrade.bat"), b"@echo off\r\n").unwrap();
+    std::fs::write(dir.join("opsdesk-host.exe"), b"MZ").unwrap();
     assert!(opsdesk_service::runtime::find_upgrade(&dir).is_none());
     std::fs::remove_dir_all(&dir).unwrap();
 }
 
 #[test]
-fn finds_the_script_the_controller_pushed() {
+fn the_watchdog_script_alone_is_not_a_trigger() {
+    let dir = scratch("watchdog");
+    std::fs::create_dir_all(dir.join("upgrade")).unwrap();
+    std::fs::write(dir.join("upgrade").join("upgrade.bat"), b"@echo off\r\n").unwrap();
+    assert!(opsdesk_service::runtime::find_upgrade(&dir).is_none());
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+#[test]
+fn finds_the_binary_the_controller_pushed() {
     let dir = scratch("pushed");
     std::fs::create_dir_all(dir.join("upgrade")).unwrap();
-    let bat = dir.join("upgrade").join("upgrade.bat");
-    std::fs::write(&bat, b"@echo off\r\n").unwrap();
-    assert_eq!(opsdesk_service::runtime::find_upgrade(&dir), Some(bat));
+    let exe = dir.join("upgrade").join("opsdesk-host.exe");
+    std::fs::write(&exe, b"MZ").unwrap();
+    assert_eq!(opsdesk_service::runtime::find_upgrade(&dir), Some(exe));
     std::fs::remove_dir_all(&dir).unwrap();
 }

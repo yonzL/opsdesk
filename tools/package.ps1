@@ -99,15 +99,15 @@ Write-Host ("大小： " + $item.Length + " 字节")
 Write-Host ("SHA256：" + $hash)
 
 # 升级包：只带被控端 exe 与 upgrade.bat。运维把它解到被控端收件目录的
-# inbox\upgrade\ 下，被控端 2 秒内自己发现、替换、重启服务；新版本起不来
-# 就自动换回旧版本。
+# inbox\upgrade\ 下，被控端 2 秒内自己发现，用 `--apply-upgrade` 停服务、换文件、
+# 起服务、判活，失败自己回滚；upgrade.bat 只是看门狗（新版本连日志都没写出来
+# 就死了时兜底）。
 $upStage = Join-Path $root "dist\$name-upgrade"
 $upZip   = Join-Path $root "dist\$name-upgrade.zip"
 if (Test-Path $upStage) { Remove-Item -Recurse -Force $upStage }
 New-Item -ItemType Directory -Path $upStage | Out-Null
 Copy-Item "target\release\opsdesk-host.exe" $upStage
 Copy-Item "tools\upgrade.bat" $upStage
-Copy-Item "tools\upgrade.ps1" $upStage
 if (Test-Path $upZip) { Remove-Item -Force $upZip }
 Compress-Archive -Path (Join-Path $upStage "*") -DestinationPath $upZip -CompressionLevel Optimal
 $upItem = Get-Item $upZip

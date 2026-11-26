@@ -315,14 +315,14 @@ pub fn run_agent_supervisor(
                 break;
             }
             // 升级包探测放在服务里，而不是只放在代理里：代理要有人登录桌面才起得
-            // 来，而换版本不能等有人登录。服务发现脚本、拉起它、自己退出，脚本
-            // 停服务、换 exe、再起服务。
+            // 来，而换版本不能等有人登录。服务发现新版本、拉起它、自己退出；新版本
+            // 以 `--apply-upgrade` 停服务、换 exe、起服务、判活，失败自己回滚。
             if std::time::Instant::now() >= next_upgrade_scan {
                 next_upgrade_scan = std::time::Instant::now()
                     + std::time::Duration::from_secs(2);
-                if let Some(script) = opsdesk_service::runtime::find_upgrade(&inbox) {
-                    log::warn!("收件目录里有升级包，拉起 {} 并退出", script.display());
-                    crate::launch_upgrade(&script);
+                if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {
+                    log::warn!("收件目录里有升级包，拉起 {} 并退出", new_exe.display());
+                    crate::launch_apply_upgrade(&new_exe);
                     std::process::exit(0);
                 }
             }
