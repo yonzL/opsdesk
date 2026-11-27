@@ -1112,7 +1112,16 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             )));
         };
 
-        let display = selector_from_u8(cfg.display);
+        // 会话几何在这里一次定死：安全桌面（登录界面 / 锁屏 / UAC）只有一块屏在工作，
+        // 报 `All` 的包围盒会让控制端按错误的尺寸建解码器，帧到了也出不来图。
+        let display = if self.backend.input_desktop_secure() {
+            DisplaySelector::Primary
+        } else {
+            selector_from_u8(cfg.display)
+        };
+        if self.backend.input_desktop_secure() && !matches!(display, DisplaySelector::Primary) {
+            log::info!("安全桌面：强制按主屏采集");
+        }
         let frame = match self.backend.capture(display) {
             Ok(f) => f,
             Err(err) => {

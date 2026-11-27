@@ -56,6 +56,14 @@ pub trait HostBackend: Send + Sync + 'static {
         false
     }
 
+    /// 当前**输入桌面**是不是安全桌面（登录界面 / 锁屏 / UAC）。
+    ///
+    /// 运行时用它决定会话几何：安全桌面只有一块屏在工作，按 `All` 的包围盒报
+    /// `VideoReady` 会与随后抓到的 `Primary` 尺寸不一致，解码器尺寸对不上就出不来帧。
+    fn input_desktop_secure(&mut self) -> bool {
+        false
+    }
+
     fn recycle_frame(&mut self, frame: Frame) {
         let _ = frame;
     }

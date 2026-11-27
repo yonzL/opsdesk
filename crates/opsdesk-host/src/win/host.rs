@@ -204,6 +204,11 @@ impl HostBackend for Win32Host {
         self.spare = Some(frame.pixels);
     }
 
+    fn input_desktop_secure(&mut self) -> bool {
+        let desk = super::desktop::attach();
+        super::desktop::is_secure(&desk)
+    }
+
     fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError> {
         let t_target = std::time::Instant::now();
         // 挂在**当前输入桌面**上：登录界面/锁屏是 `Winlogon`，不挂上去只能抓到黑屏。
@@ -216,7 +221,8 @@ impl HostBackend for Win32Host {
         // 1024×768 之类的主屏尺寸，而多屏机器上 `All` 的包围盒是 1920×480 甚至
         // 3072×768。按包围盒 BitBlt 会越界，实测一次 124–139 ms、掉 5–6 帧，
         // 客户端表现为"连上了但抓屏不可用"。安全桌面下强制改成主屏。
-        let sel = if secure { DisplaySelector::Primary } else { sel };
+        // 不再在这里改写选择器：会话几何由 `start_video` 一次性定下，
+        // 中途换尺寸会让控制端的解码器对不上号（见 HostBackend::input_desktop_secure）。
         let d = self.target(sel)?;
         let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
         // DXGI 默认开启，`OPSDESK_GDI=1` 退回 GDI 做对照。
