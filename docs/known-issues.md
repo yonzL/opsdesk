@@ -12,6 +12,7 @@
 | 2 | 音频回传未接 | 会话是无声的 | `opsdesk-realtime` 里有 Opus/RED 的验证链路，产品会话未接 |
 | 3 | 断线重连不做会话恢复 | 重连要重新握手与协商 | 协议层有恢复票设计，产品层未接 |
 | 5 | 安全桌面上的操作要点 | 锁屏/登录界面/UAC 都能抓、能点、能输密码（已在 Windows 11 虚拟机实测登录成功、UAC 点「是」通过）；但**必须先点一下目标输入框/按钮拿焦点**，否则后续文本与按键会被静默丢弃（`SendInput` 仍返回成功） | 安全桌面对合成输入不做显式拒绝，只按焦点路由；另外 UAC 同意框只在 `ConsentPromptBehaviorAdmin != 0` 时出现，被控端以 SYSTEM 运行时用 `ShellExecuteW("runas")` 拉起提权进程**不会**弹框 |
+| 6 | 会话中途切桌面不重协商 | 登录成功后 `Winlogon` → `Default` 时几何留在 1024×768、画面停住，要重连才恢复 | 建立会话时就按当前桌面定死了尺寸；补法是 `on_tick` 里比对 `input_desktop_secure()` 与建立时的记录，变了就重发 `VideoReady` + `CodecConfig` 并重建编码器，见 `docs/design/decisions.md` §7.11 |
 | 4 | 客户端私钥要手工绑到被控端 | 装控制端时打印的指纹得填进被控端的 `--control` | 装机的最后一步人工动作；指纹打印在 `install-client.bat` 的结尾 |
 | 5 | 设置窗口内容在 150% DPI 下渲染偏移 | 「常规 / 密钥 / 审计」三个子页已接入 `Settings` 侧栏，但本机实测窗口内容整体左移出边界，只看到文字尾巴 | 待定位：`Settings` 多页 + `SettingItem::render` 里嵌 `Entity` 视图的尺寸约束；与 1.2.0 之前单页窗口是否同样偏移需对照 `61b26bf` |
 
