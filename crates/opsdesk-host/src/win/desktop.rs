@@ -57,14 +57,29 @@ pub fn attach() -> String {
     let current = current_desktop_name();
     unsafe {
         // GENERIC_ALL 会同时要 DESKTOP_SWITCHDESKTOP / READOBJECTS / WRITEOBJECTS。
-        let input = match OpenInputDesktop(
+        // 代理刚起来时第一次调用可能打不开输入桌面（桌面正在切换/权限还没生效），
+        // 那一次会把 `Default` 当成答案，于是会话按 `All` 的包围盒建几何、
+        // 之后抓到的却是主屏，控制端的解码器就永远对不上号。重试几次再放弃。
+        let mut input = OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
             DESKTOP_ACCESS_FLAGS(0x1000_0000),
-        ) {
+        );
+        for attempt in 0..4 {
+            input = OpenInputDesktop(
+                DESKTOP_CONTROL_FLAGS(0),
+                false,
+                DESKTOP_ACCESS_FLAGS(0x1000_0000),
+            );
+            if input.is_ok() {
+                break;
+            }
+            std::thread::sleep(std::time::Duration::from_millis(40 * (attempt + 1)));
+        }
+        let input = match input {
             Ok(h) => h,
             Err(e) => {
-                log::warn!("OpenInputDesktop 失败（当前桌面 {current}）：{e}");
+                log::warn!("OpenInputDesktop 重试 5 次仍失败（当前桌面 {current}）：{e}");
                 return current;
             }
         };
