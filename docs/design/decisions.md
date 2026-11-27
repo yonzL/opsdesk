@@ -241,3 +241,13 @@
 - 会话：单次 20 分钟 × 最多 4 窗口；
 - 通讯录：200 台，一级分组，搜索驱动；
 - 日志：90 天，按天切分。
+
+## 7.11 安全桌面：几何在会话建立时定死，输入先给焦点
+
+**做法。** `start_video` 里问一次后端"当前输入桌面是不是安全桌面"（`HostBackend::input_desktop_secure`），是就按 `Primary` 建流，否则按客户端给的 `DisplaySelector`。`capture` 不再逐帧改写选择器——那样会让 `VideoReady` 报的尺寸与真实帧不一致，解码器直接出不来帧，控制端只能看到「已抓屏不可用」的占位文案。
+
+**输入。** 注入前 `OpenInputDesktop` + `SetThreadDesktop` 挂到当前输入桌面（`OpenInputDesktop` 失败重试 5 次，代理刚启动那一下常常失败）。代理必须用**服务自身的 SYSTEM 令牌**投进控制台会话：登录用户令牌打不开 `Winlogon`。
+
+**关键的一条操作纪律：先点焦点，再输入。** 第一次点击在锁屏上可能只起到"解除锁屏"的作用；目标框没有焦点时，后续 `Text`/`Key` 事件会被静默丢弃，而 `SendInput` 仍返回成功、也不报错。因此判据只能用 OS 状态（`qwinsta` 的 USERNAME）与会话内 `grab.png`，不能用返回值，也不能用外部截图工具。
+
+**已知缺口。** 会话中途桌面切换（登录成功后 `Winlogon` → `Default`）目前**不重发 `VideoReady`、不重建编码器**：几何留在建立时的 1024×768，画面会停住，重连才恢复。要补的话，在 `on_tick` 里比较 `input_desktop_secure()` 的返回值与建立时的记录，变了就重走 `start_video` 的协商（发 `VideoReady` + `CodecConfig`、重建编码器）。这条留在 `docs/known-issues.md` 里跟踪。
