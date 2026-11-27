@@ -74,3 +74,4 @@
 - 验收矩阵：[T1–T22 验收矩阵](archive/53-t1-t22-acceptance-matrix.md)。
 
 文档一定会滞后于代码。遇到不一致，**读代码**：`cargo metadata` 看真实版本、`grep` 看真实分支，不要以这里的说法为准。
+| 5 | 安全桌面上只能看、不能操作 | 锁屏/登录界面能抓到画面（`grab.png` 时钟与请求一致），但注入的键盘事件被 `LogonUI` 丢弃：`SendInput` 返回成功、`inject-failed` 一条不报、密码框不动；VK 与 `KEYEVENTF_SCANCODE` 两条路都试过 | 安全桌面对合成键盘输入有额外过滤；鼠标是否被同等过滤尚未定论（解除锁屏可能来自桌面挂载而非点击）。上游对此普遍靠 UIAccess/签名或屏幕键盘 |

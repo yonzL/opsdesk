@@ -8,8 +8,9 @@
 //! 没拉会话内代理），这时报 [`HostError::NoDesktop`]，交给上层显示"取不到桌面"。
 
 use windows::Win32::UI::Input::KeyboardAndMouse::{
+    MapVirtualKeyW,
     SendInput, INPUT, INPUT_0, INPUT_KEYBOARD, INPUT_MOUSE, KEYBDINPUT, KEYBD_EVENT_FLAGS,
-    KEYEVENTF_KEYUP, KEYEVENTF_UNICODE, MOUSEINPUT, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
+    KEYEVENTF_KEYUP, KEYEVENTF_SCANCODE, KEYEVENTF_UNICODE, MAPVK_VK_TO_VSC, MOUSEINPUT, MOUSEEVENTF_ABSOLUTE, MOUSEEVENTF_LEFTDOWN,
     MOUSEEVENTF_LEFTUP, MOUSEEVENTF_MIDDLEDOWN, MOUSEEVENTF_MIDDLEUP, MOUSEEVENTF_MOVE,
     MOUSEEVENTF_RIGHTDOWN, MOUSEEVENTF_RIGHTUP, MOUSEEVENTF_VIRTUALDESK, MOUSEEVENTF_WHEEL,
     MOUSEEVENTF_XDOWN, MOUSEEVENTF_XUP, MOUSE_EVENT_FLAGS, VIRTUAL_KEY,
@@ -69,12 +70,19 @@ fn key(vk: u16, down: bool) -> INPUT {
         r#type: INPUT_KEYBOARD,
         Anonymous: INPUT_0 {
             ki: KEYBDINPUT {
+                // 安全桌面（LogonUI）会把纯 VK 的合成键盘事件丢掉；带上扫描码之后
+                // 它才认作真实按键。`MapVirtualKey` 拿不到就退回纯 VK 路径。
                 wVk: VIRTUAL_KEY(vk),
-                wScan: 0,
-                dwFlags: if down {
-                    KEYBD_EVENT_FLAGS(0)
-                } else {
-                    KEYEVENTF_KEYUP
+                wScan: unsafe {
+                    MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) as u16
+                },
+                dwFlags: {
+                    let base = if unsafe { MapVirtualKeyW(u32::from(vk), MAPVK_VK_TO_VSC) } == 0 {
+                        KEYBD_EVENT_FLAGS(0)
+                    } else {
+                        KEYEVENTF_SCANCODE
+                    };
+                    if down { base } else { base | KEYEVENTF_KEYUP }
                 },
                 time: 0,
                 dwExtraInfo: 0,
@@ -195,6 +203,15 @@ pub fn inject(events: &[InputEvent]) -> (u32, u32) {
         if sent as usize == inputs.len() {
             applied += 1;
         } else {
+            // ASCII 标记：日志里中文在 GBK/UTF-8 之间会被撕碎，只有 ASCII 能搜。
+            let err = unsafe { windows::Win32::Foundation::GetLastError() };
+            log::warn!(
+                "inject-failed ev={:?} sent={} want={} err={}",
+                std::mem::discriminant(ev),
+                sent,
+                inputs.len(),
+                err.0
+            );
             failed += 1;
         }
     }

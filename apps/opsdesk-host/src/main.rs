@@ -274,16 +274,35 @@ async fn accept_loop<F>(
             let req = inbox.join("grab.request");
             if req.is_file() {
                 let _ = std::fs::remove_file(&req);
+                // 逐步留痕：这条路径曾在"删了请求却既没出图也没日志"的状态下卡住过，
+                // 光看日志缺哪一行推不出结论，所以每一步都落一个 marker 文件。
+                let step = inbox.join("grab.step");
+                let mark = |what: &str| {
+                    let _ = std::fs::write(&step, what.as_bytes());
+                };
+                mark("received");
+                log::info!("grab: 收到请求");
                 use opsdesk_host_core::HostBackend as _;
                 let h = opsdesk_host_core::Win32Host::new(inbox.clone());
+                mark("host-built");
+                // 安全桌面只有会话里的进程抓得到；新实例要先挂到当前输入桌面。
+                let desk = opsdesk_host_core::win::desktop::attach();
+                log::info!("grab: 输入桌面 {desk}");
+                mark(&format!("desktop {desk}"));
                 let out = inbox.join("grab.png");
                 match h.screenshot_to_file(
                     opsdesk_host_core::DisplaySelector::Primary,
                     opsdesk_host_core::ShotFormat::Png,
                     &out,
                 ) {
-                    Ok(_) => log::info!("grab: 已写出 {}", out.display()),
-                    Err(e) => log::warn!("grab 失败：{e}"),
+                    Ok(n) => {
+                        mark(&format!("written {n}"));
+                        log::info!("grab: 已写出 {n} 字节 → {}", out.display());
+                    }
+                    Err(e) => {
+                        mark(&format!("failed: {e}"));
+                        log::error!("grab 失败：{e}");
+                    }
                 }
             }
             if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {

@@ -459,6 +459,52 @@ fn input_probe_cli(args: &[String]) -> Result<()> {
         say(format!("typed: {t}"));
         send(vec![InputEvent::Text { text: t }])?;
     }
+    // 安全桌面上 `SendInput` 的 Unicode 路径（KEYEVENTF_UNICODE）会被登录界面忽略，
+    // 只有虚拟键（VK）能进去。所以登录界面输密码要走 `--vk-text`，按字符发 VK。
+    if let Some(t) = get("--vk-text") {
+        for ch in t.chars() {
+            let vk = match ch {
+                'a'..='z' => ch.to_ascii_uppercase() as u16,
+                'A'..='Z' => ch as u16,
+                '0'..='9' => ch as u16,
+                ' ' => 0x20,
+                '.' => 0xBE,
+                '-' => 0xBD,
+                _ => continue,
+            };
+            send(vec![InputEvent::Key {
+                vk,
+                scan: 0,
+                chr: u32::from(ch),
+                mods: 0,
+                down: true,
+            }])?;
+            send(vec![InputEvent::Key {
+                vk,
+                scan: 0,
+                chr: u32::from(ch),
+                mods: 0,
+                down: false,
+            }])?;
+        }
+    }
+    if args.iter().any(|a| a == "--enter") {
+        // 登录界面输完密码要回车；`vk: 0x0D` 是 VK_RETURN。
+        send(vec![InputEvent::Key {
+            vk: 0x0D,
+            scan: 0x1C,
+            chr: 0,
+            mods: 0,
+            down: true,
+        }])?;
+        send(vec![InputEvent::Key {
+            vk: 0x0D,
+            scan: 0x1C,
+            chr: 0,
+            mods: 0,
+            down: false,
+        }])?;
+    }
 
     // 给 host 一点时间把最后一批注入完再断开。
     std::thread::sleep(Duration::from_millis(400));
