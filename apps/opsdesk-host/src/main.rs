@@ -305,6 +305,29 @@ async fn accept_loop<F>(
                     }
                 }
             }
+            // 现场取证用：把 `uac.request` 放进收件目录，代理就在自己的会话里用
+            // ShellExecuteW("runas") 拉起一个提权进程，于是安全桌面上出现 UAC 同意框。
+            // 从 SSH 里发是做不到的——那条路在会话 0，弹框不会出现在当前控制台上。
+            let uac = inbox.join("uac.request");
+            if uac.is_file() {
+                let _ = std::fs::remove_file(&uac);
+                log::info!("uac: 收到请求，拉起提权进程");
+                #[cfg(windows)]
+                unsafe {
+                    use windows::core::w;
+                    use windows::Win32::UI::Shell::ShellExecuteW;
+                    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+                    let r = ShellExecuteW(
+                        None,
+                        w!("runas"),
+                        w!("notepad.exe"),
+                        None,
+                        None,
+                        SW_SHOWNORMAL,
+                    );
+                    log::info!("uac: ShellExecuteW 返回 {}", r.0 as isize);
+                }
+            }
             if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {
                 log::warn!("收件目录里有升级包，拉起 {} 并退出", new_exe.display());
                 launch_apply_upgrade(&new_exe);

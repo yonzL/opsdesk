@@ -11,7 +11,7 @@
 | 1 | 多屏不能同时看 | 会话窗一次只能看一块屏或所有屏的拼接条 | 切屏已可用（热切换 `VideoConfig`）；同时看要多路流，不在 V1 |
 | 2 | 音频回传未接 | 会话是无声的 | `opsdesk-realtime` 里有 Opus/RED 的验证链路，产品会话未接 |
 | 3 | 断线重连不做会话恢复 | 重连要重新握手与协商 | 协议层有恢复票设计，产品层未接 |
-| 5 | 安全桌面：被控端抓得到，控制端窗口还不显示 | 无人登录、锁屏两种状态下 `--probe` 都能拿到 1024×768 的帧（被控端抓屏正常）；但控制端会话窗显示「已连接，但抓屏不可用」，说明 AU 到了却没解出画面。UAC 未验 | 抓屏走 GDI `BitBlt`，`Winlogon` 桌面 21–43 ms（`Default` 桌面走 DXGI 只要 2–4 ms），登录界面又几乎静止、被仍帧抑制压到两秒一帧，即使通了也会明显卡。下一步先定位解码为什么没出画面（用同一段 AU 在控制端单独喂 ffmpeg 验），再优化安全桌面的抓屏路径。细节见 `docs/development/windows.md` |
+| 5 | 安全桌面上的操作要点 | 锁屏/登录界面/UAC 都能抓、能点、能输密码（已在 Windows 11 虚拟机实测登录成功、UAC 点「是」通过）；但**必须先点一下目标输入框/按钮拿焦点**，否则后续文本与按键会被静默丢弃（`SendInput` 仍返回成功） | 安全桌面对合成输入不做显式拒绝，只按焦点路由；另外 UAC 同意框只在 `ConsentPromptBehaviorAdmin != 0` 时出现，被控端以 SYSTEM 运行时用 `ShellExecuteW("runas")` 拉起提权进程**不会**弹框 |
 | 4 | 客户端私钥要手工绑到被控端 | 装控制端时打印的指纹得填进被控端的 `--control` | 装机的最后一步人工动作；指纹打印在 `install-client.bat` 的结尾 |
 | 5 | 设置窗口内容在 150% DPI 下渲染偏移 | 「常规 / 密钥 / 审计」三个子页已接入 `Settings` 侧栏，但本机实测窗口内容整体左移出边界，只看到文字尾巴 | 待定位：`Settings` 多页 + `SettingItem::render` 里嵌 `Entity` 视图的尺寸约束；与 1.2.0 之前单页窗口是否同样偏移需对照 `61b26bf` |
 
@@ -21,7 +21,7 @@
 
 ## 二、Windows
 
-- **运行身份**：被控端服务以 `LocalSystem` 常驻（Session 0），把会话代理投进活动控制台会话——已登录时用 `WTSQueryUserToken` + `CreateProcessAsUserW`，**没人登录时复制服务自身的 SYSTEM 令牌 + `SetTokenInformation(TokenSessionId)` 再 `CreateProcessAsUserW`**。代理运行时用 `OpenInputDesktop` 挂到当前输入桌面（`Default` / `Winlogon`），所以锁屏与登录界面能抓、能点；安全桌面（`Winlogon`、UAC）下只能走 GDI 且明显慢，见第 5 条。
+- **运行身份**：被控端服务以 `LocalSystem` 常驻（Session 0），把会话代理投进活动控制台会话——已登录时用 `WTSQueryUserToken` + `CreateProcessAsUserW`，**没人登录时复制服务自身的 SYSTEM 令牌 + `SetTokenInformation(TokenSessionId)` 再 `CreateProcessAsUserW`**。代理运行时用 `OpenInputDesktop` 挂到当前输入桌面（`Default` / `Winlogon`），所以锁屏与登录界面能抓、能点；安全桌面（`Winlogon`、UAC）下只能走 GDI 且明显慢；输入要先点焦点，见第 5 条。
 - **重启之后**：服务自启，端口要等代理起来才听。`WTSQueryUserToken` 需要已登录的会话，没人登录时代理不会启动，服务每 5 秒重试。工控机通常配自动登录，这一条要写进装机规范。
 - **多显示器**：会话窗支持切换显示器，但“多屏同时看”不做；采集按单屏 + 切换。
 - **高 DPI**：按系统缩放采集；混合 DPI 的多屏配置（一块 100%、一块 150%）在切换时可能重算分辨率，会有一次重新协商。

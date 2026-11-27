@@ -117,13 +117,22 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 
 下一篇：[已知限制](../known-issues.md)。
 
-## 安全桌面（锁屏 / 登录界面 / UAC）实测结论（2026-11-27）
+## 安全桌面（锁屏 / 登录界面 / UAC）实测结论（2026-11-28）
 
-| 能力 | 状态 | 证据 |
+Win11 虚拟机（3 显示器；服务以 `LocalSystem` 跑，代理用 SYSTEM 令牌投进控制台会话）逐项实测：
+
+| 能力 | 结果 | 证据 |
 |---|---|---|
-| 抓屏 | ✅ | 会话内 `grab.request` → `grab.png`，图里时钟与请求时刻一致（锁屏、`Admin` 凭据界面都抓到过） |
-| 几何一致 | ✅ | 会话建立时按输入桌面定尺寸（安全桌面 → `Primary` 1024×768），`VideoReady` 与真实帧一致 |
-| 键盘注入 | ❌ | `SendInput` 对每条事件返回成功、`inject-failed` 一条不报，但密码框无圆点、截图字节不变；VK 与 SCANCODE 两条路都试过 |
-| 登录成功 | ❌ | `qwinsta` 始终 `console N Conn`、无 USERNAME |
+| 锁屏 / 登录界面抓屏 | ✅ | 会话内 `grab.png` 与请求时刻一致（图里时钟对上） |
+| 几何与真实帧一致 | ✅ | 日志 `画面就绪 w=1024 h=768`、`H.264 解码 ok … out=1024x768`，不再出占位文案 |
+| 登录界面输密码登录 | ✅ | `--click 512,440 --text dev --enter` → `qwinsta` 由无 USERNAME 变 `console  Admin  3  Active` |
+| UAC 同意框可见 | ✅ | `grab.png` 是整幅 `User Account Control … Yes / No` |
+| UAC 可操作 | ✅ | 点 `(408,533)`（Yes）后抓图里对话框消失、提权进程起来 |
 
-结论：安全桌面**能看**，**不能通过本产品现有输入通道操作**。要让登录界面可操作，需要 UIAccess/签名进程，或改成"用鼠标点屏幕键盘"（鼠标在安全桌面上是否同样被过滤尚未单独验证）。
+两个必须知道的前提：
+
+1. **先点焦点，再输入。** 第一次点击可能只解除锁屏；目标框没有焦点时，后续 `Text`/`Key` 事件会被静默丢弃——`SendInput` 仍返回成功、`inject-failed` 一条不报。判据要用 OS 状态（`qwinsta` 的 USERNAME）与会话内抓图，不要看返回值，也不要依赖外部截图工具（它可能长时间返回同一张旧帧）。
+2. **UAC 同意框不会由被控端自己弹出。** 代理是 SYSTEM，`ShellExecuteW("runas")` 不经 UAC 过滤、直接提权；要复现弹框得从普通用户会话发起，且 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\ConsentPromptBehaviorAdmin` 非 0（测试机默认是 0 = 直接提权，验完已改回 0）。
+
+取图方式：把 `grab.request` 放进收件目录，代理在自己的会话里抓一张主屏 PNG 到 `grab.png`。安全桌面只有**会话内的进程**抓得到，从 SSH 或服务里抓必然 `NoDesktop`。
+
