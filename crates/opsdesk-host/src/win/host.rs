@@ -212,6 +212,11 @@ impl HostBackend for Win32Host {
         if secure {
             log::debug!("输入桌面是 {desk}，这一帧只能走 GDI");
         }
+        // 安全桌面（登录界面 / 锁屏 / UAC）只有一块屏在工作：Winlogon 桌面是
+        // 1024×768 之类的主屏尺寸，而多屏机器上 `All` 的包围盒是 1920×480 甚至
+        // 3072×768。按包围盒 BitBlt 会越界，实测一次 124–139 ms、掉 5–6 帧，
+        // 客户端表现为"连上了但抓屏不可用"。安全桌面下强制改成主屏。
+        let sel = if secure { DisplaySelector::Primary } else { sel };
         let d = self.target(sel)?;
         let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
         // DXGI 默认开启，`OPSDESK_GDI=1` 退回 GDI 做对照。

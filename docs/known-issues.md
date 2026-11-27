@@ -11,7 +11,7 @@
 | 1 | 多屏不能同时看 | 会话窗一次只能看一块屏或所有屏的拼接条 | 切屏已可用（热切换 `VideoConfig`）；同时看要多路流，不在 V1 |
 | 2 | 音频回传未接 | 会话是无声的 | `opsdesk-realtime` 里有 Opus/RED 的验证链路，产品会话未接 |
 | 3 | 断线重连不做会话恢复 | 重连要重新握手与协商 | 协议层有恢复票设计，产品层未接 |
-| 5 | 锁屏/登录界面待真机取证 | 代码已按上游做法实现（SYSTEM 令牌改会话 + 挂输入桌面 + 安全桌面走 GDI），但还没在 VM 上跑「无人登录 → 远程登录」 | 验收步骤见 `docs/development/windows.md` |
+| 5 | 安全桌面抓屏慢、锁屏与 UAC 未验 | 无人登录已验：服务在跑、`UDP 0.0.0.0:21118` 在听、能抓到 1024×768 的登录界面；但有效帧率只有 0.3–1 fps，`Win+L` 与 UAC 弹窗还没取证 | GDI `BitBlt` 在 `Winlogon` 桌面 21–43 ms（`Default` 桌面走 DXGI 只要 2–4 ms），登录界面又几乎静止、被仍帧抑制压到 2 秒一帧；操作登录界面会明显卡。细节见 `docs/development/windows.md` |
 | 4 | 客户端私钥要手工绑到被控端 | 装控制端时打印的指纹得填进被控端的 `--control` | 装机的最后一步人工动作；指纹打印在 `install-client.bat` 的结尾 |
 | 5 | 设置窗口内容在 150% DPI 下渲染偏移 | 「常规 / 密钥 / 审计」三个子页已接入 `Settings` 侧栏，但本机实测窗口内容整体左移出边界，只看到文字尾巴 | 待定位：`Settings` 多页 + `SettingItem::render` 里嵌 `Entity` 视图的尺寸约束；与 1.2.0 之前单页窗口是否同样偏移需对照 `61b26bf` |
 
@@ -21,7 +21,7 @@
 
 ## 二、Windows
 
-- **运行身份**：被控端服务以 `LocalSystem` 常驻（Session 0），再用 `WTSQueryUserToken` + `CreateProcessAsUserW` 把会话代理拉进已登录的桌面会话（Session 1）。抓屏与注入都发生在那个会话里，所以 UAC 提权框、锁屏、登录界面仍然抓不到也点不了——这是会话隔离，不是权限不足。
+- **运行身份**：被控端服务以 `LocalSystem` 常驻（Session 0），把会话代理投进活动控制台会话——已登录时用 `WTSQueryUserToken` + `CreateProcessAsUserW`，**没人登录时复制服务自身的 SYSTEM 令牌 + `SetTokenInformation(TokenSessionId)` 再 `CreateProcessAsUserW`**。代理运行时用 `OpenInputDesktop` 挂到当前输入桌面（`Default` / `Winlogon`），所以锁屏与登录界面能抓、能点；安全桌面（`Winlogon`、UAC）下只能走 GDI 且明显慢，见第 5 条。
 - **重启之后**：服务自启，端口要等代理起来才听。`WTSQueryUserToken` 需要已登录的会话，没人登录时代理不会启动，服务每 5 秒重试。工控机通常配自动登录，这一条要写进装机规范。
 - **多显示器**：会话窗支持切换显示器，但“多屏同时看”不做；采集按单屏 + 切换。
 - **高 DPI**：按系统缩放采集；混合 DPI 的多屏配置（一块 100%、一块 150%）在切换时可能重算分辨率，会有一次重新协商。

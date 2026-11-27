@@ -50,6 +50,23 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 
 ## 锁屏、登录界面与无人登录（1.2.0 起）
 
+### 真机验收（Windows 11 虚拟机，3 显示器，2026-11-27）
+
+| 场景 | 结果 | 证据 |
+|---|---|---|
+| 绿色安装 | 通过 | `sc.exe query` → `STATE: 4 RUNNING`；服务 `SessionId 0` + 代理 `SessionId 1`；`UDP 0.0.0.0:21118` 由代理持有；`keys\` 里 6 个文件 + 主机身份；`control_authorized_keys` 两行、`monitor_authorized_keys` 一行；防火墙 `opsDesk host in/out` 两条 Enabled=True；**卸载注册项不存在** |
+| 注销后仍可用（无人登录） | 通过 | `logoff 1` 后服务仍 `RUNNING`；新代理落在 `SessionId 2` 的 console 会话上；`qwinsta` 显示 `console 2 Conn` 且**没有 USERNAME**；`UDP 0.0.0.0:21118` 由该代理持有 —— `WTSQueryUserToken` 失败后走 SYSTEM 令牌 + `TokenSessionId` 改绑这条路径生效 |
+| 登录界面能被抓到 | 通过（帧率低） | `--probe 192.168.78.134:21118 --probe-monitor 0` → `ready 1024x768`、`frames=2`；安全桌面下抓屏 37–43 ms、编码 21–47 ms，**有效 0.3–1 fps**（登录界面几乎静止，仍帧抑制又按 2 秒一次重发） |
+| 锁屏（`Win+L`）画面可见 | 未验 | 本轮没做（需要有人在控制台登录后锁屏） |
+| UAC 弹窗可见可操作 | 未验 | 同上，需要有人登录并在控制端触发提权 |
+| 卸载 | 未验 | `1_受控端卸载.bat` 的"服务消失、规则消失、目录保留"三项待跑 |
+
+**安全桌面只能抓主屏**：`Winlogon` 桌面只有一块屏的尺寸（本 VM 是 1024×768），而多屏机器的 `All` 包围盒是 1920×480 或 3072×768。按包围盒 `BitBlt` 会越界，实测一次 124–139 ms、掉 5–6 帧，控制端表现为"连上了但抓屏不可用"。现在 `capture` 在 `is_secure()` 为真时把选择器强制成 `Primary`。
+
+**安全桌面的抓屏比普通桌面慢一个数量级**：GDI `BitBlt` 21–43 ms（`Default` 桌面走 DXGI 时是 2–4 ms）。这是后续要优化的点——登录界面静止，靠扩大 `STILL_RESEND` 与降低目标帧率可以接受，但操作登录界面（输密码、切用户）时会明显卡。
+
+
+
 被控端的代理进程由服务投递进活动控制台会话。**有没有人登录**决定走哪条路：
 
 | 情况 | 令牌 | 结果 |
