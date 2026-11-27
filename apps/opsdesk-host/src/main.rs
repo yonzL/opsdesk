@@ -268,6 +268,24 @@ async fn accept_loop<F>(
         }
         if std::time::Instant::now() >= next_upgrade_scan {
             next_upgrade_scan = std::time::Instant::now() + std::time::Duration::from_secs(2);
+            // 现场取证用：把 `grab.request` 放进收件目录，代理就在自己的会话里抓一张
+            // 主屏 PNG 落到 `grab.png`。安全桌面（登录界面/锁屏/UAC）只有真实会话里的
+            // 进程抓得到；从 SSH 或服务里抓必然 NoDesktop。
+            let req = inbox.join("grab.request");
+            if req.is_file() {
+                let _ = std::fs::remove_file(&req);
+                use opsdesk_host_core::HostBackend as _;
+                let h = opsdesk_host_core::Win32Host::new(inbox.clone());
+                let out = inbox.join("grab.png");
+                match h.screenshot_to_file(
+                    opsdesk_host_core::DisplaySelector::Primary,
+                    opsdesk_host_core::ShotFormat::Png,
+                    &out,
+                ) {
+                    Ok(_) => log::info!("grab: 已写出 {}", out.display()),
+                    Err(e) => log::warn!("grab 失败：{e}"),
+                }
+            }
             if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {
                 log::warn!("收件目录里有升级包，拉起 {} 并退出", new_exe.display());
                 launch_apply_upgrade(&new_exe);
