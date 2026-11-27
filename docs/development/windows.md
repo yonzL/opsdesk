@@ -48,6 +48,34 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 
 本机回环标定精度时必须打开：注入会移动本机光标，钩子又把新位置捕获再注入，形成反馈环，光标自己漂走，量不出误差。干跑只记录不注入，日志里的坐标就是换算结果；**生产与被测端正常运行时不要开**。
 
+## 锁屏、登录界面与无人登录（1.2.0 起）
+
+被控端的代理进程由服务投递进活动控制台会话。**有没有人登录**决定走哪条路：
+
+| 情况 | 令牌 | 结果 |
+|---|---|---|
+| 有用户登录 | `WTSQueryUserToken` 拿到该用户令牌 | 代理以用户身份跑，看到该用户桌面 |
+| 无人登录（停在登录界面） | `WTSQueryUserToken` 失败 → 复制服务自身的 **SYSTEM** 令牌，`SetTokenInformation(TokenSessionId = 活动控制台会话)` 后 `CreateProcessAsUserW` | 代理以 SYSTEM 身份跑，能看到登录界面 |
+
+代理在每次抓屏与注入之前调 `crates/opsdesk-host/src/win/desktop.rs` 的 `attach()`：用 `OpenInputDesktop` 取当前**输入桌面**、`GetUserObjectInformationW(UOI_NAME)` 读名字，变了就 `SetThreadDesktop` 挂上去。
+
+* 名字是 `Default` → 正常路径，DXGI 可用；
+* 名字是 `Winlogon`（登录界面、锁屏、UAC 安全桌面）→ **强制 GDI `BitBlt`**，因为 `IDXGIOutputDuplication` 在安全桌面上拿不到帧；`SendInput` 也必须先挂到这个桌面，否则键盘事件进不了登录框。
+
+上游 RustDesk、TightVNC、UltraVNC 的服务模式都是这三步。
+
+### 验收步骤（真机）
+
+| 步骤 | 期望 |
+|---|---|
+| `sc.exe start opsdesk-host` 后注销当前用户 | 服务 RUNNING，`netstat -ano | findstr 21118` 有 UDP 监听 |
+| 控制端连接 | 画面是登录界面（不是黑屏、不是"等待被控端画面"） |
+| 控制端输入密码 | 被控端完成登录，画面切到桌面 |
+| 被控端 `Win+L` | 控制端看到锁屏界面，输入密码能解锁 |
+| 被控端触发 UAC（运行 `secpol.msc`） | 控制端看到 UAC 弹窗并能操作 |
+
+`Ctrl+Alt+Del` 走 `send_sas`，登录界面里同样可用。
+
 ## 服务化之后要补的东西
 
 1. 服务在 `Session 0` 以 `LocalSystem` 启动，取活动控制台会话的令牌，`CreateProcessAsUser` 拉起会话内代理。

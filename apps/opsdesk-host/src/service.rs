@@ -187,9 +187,10 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
     use windows::core::PWSTR;
     use windows::Win32::Foundation::{CloseHandle, HANDLE};
     use windows::Win32::Security::{
-        DuplicateTokenEx, SecurityImpersonation, TokenPrimary, TOKEN_ALL_ACCESS,
-        TOKEN_DUPLICATE, TOKEN_QUERY,
+        DuplicateTokenEx, SecurityImpersonation, SetTokenInformation, TokenPrimary,
+        TokenSessionId, TOKEN_ALL_ACCESS, TOKEN_DUPLICATE, TOKEN_QUERY,
     };
+    use windows::Win32::System::Threading::{GetCurrentProcess, OpenProcessToken};
     use windows::Win32::System::Environment::CreateEnvironmentBlock;
     use windows::Win32::System::RemoteDesktop::{
         WTSGetActiveConsoleSessionId, WTSQueryUserToken,
@@ -204,26 +205,70 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
         return Err("没有活动的控制台会话（机器已注销？）".into());
     }
 
-    // 1) 会话用户的令牌。拿到的是模拟令牌，要复制成主令牌才能 CreateProcessAsUser。
-    let mut impersonation = HANDLE::default();
-    unsafe { WTSQueryUserToken(session, &mut impersonation) }
-        .map_err(|e| format!("WTSQueryUserToken(session={session}) 失败：{e}（服务需以 LocalSystem 运行）"))?;
-
+    // 1) 令牌。两条路：
+    //
+    //    a) 有人登录：拿会话用户的令牌（用户级权限，能看到该用户的桌面）；
+    //    b) 没人登录（停在登录界面）：`WTSQueryUserToken` 会失败。这时复制**自己的
+    //       SYSTEM 令牌**、把 `TokenSessionId` 改成活动控制台会话，同样能
+    //       `CreateProcessAsUser` 进 Session 1 —— 代理以 SYSTEM 身份跑，才能挂到
+    //       `Winlogon` 桌面抓登录界面、把键盘事件送进去。上游 RustDesk / TightVNC /
+    //       UltraVNC 的服务模式都是这条路。
+    //
+    //    两种令牌拿到后都复制成主令牌才能 `CreateProcessAsUser`。
     let mut primary = HANDLE::default();
-    let dup = unsafe {
-        DuplicateTokenEx(
-            impersonation,
-            TOKEN_ALL_ACCESS,
-            None,
-            SecurityImpersonation,
-            TokenPrimary,
-            &mut primary,
-        )
-    };
-    unsafe {
-        let _ = CloseHandle(impersonation);
+    let mut impersonation = HANDLE::default();
+    let queried = unsafe { WTSQueryUserToken(session, &mut impersonation) };
+    let mut used_system = false;
+    if queried.is_ok() {
+        let dup = unsafe {
+            DuplicateTokenEx(
+                impersonation,
+                TOKEN_ALL_ACCESS,
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(impersonation);
+        }
+        dup.map_err(|e| format!("DuplicateTokenEx 失败：{e}"))?;
+    } else {
+        used_system = true;
+        let err = queried.err();
+        log::info!("没人登录（{err:?}），改用 SYSTEM 令牌投递代理到 session {session}");
+        let mut self_token = HANDLE::default();
+        unsafe {
+            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut self_token)
+                .map_err(|e| format!("OpenProcessToken 失败：{e}（服务需以 LocalSystem 运行）"))?;
+        }
+        let dup = unsafe {
+            DuplicateTokenEx(
+                self_token,
+                TOKEN_ALL_ACCESS,
+                None,
+                SecurityImpersonation,
+                TokenPrimary,
+                &mut primary,
+            )
+        };
+        unsafe {
+            let _ = CloseHandle(self_token);
+        }
+        dup.map_err(|e| format!("DuplicateTokenEx(SYSTEM) 失败：{e}"))?;
+        // 关键一步：把令牌的会话号改成活动控制台会话，否则进程仍落在 Session 0。
+        let mut info: u32 = session;
+        unsafe {
+            SetTokenInformation(
+                primary,
+                TokenSessionId,
+                &mut info as *mut u32 as *mut core::ffi::c_void,
+                core::mem::size_of::<u32>() as u32,
+            )
+            .map_err(|e| format!("SetTokenInformation(TokenSessionId={session}) 失败：{e}"))?;
+        }
     }
-    dup.map_err(|e| format!("DuplicateTokenEx 失败：{e}"))?;
 
     // 2) 环境块要按用户身份建，否则代理读不到 %USERPROFILE% 之类。
     let mut env: *mut core::ffi::c_void = core::ptr::null_mut();
@@ -287,7 +332,10 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
     }
     let _ = TOKEN_DUPLICATE;
     let _ = TOKEN_QUERY;
-    log::info!("会话代理已投递到 session {session}，pid={pid}");
+    log::info!(
+        "会话代理已投递到 session {session}，pid={pid}（令牌：{}）",
+        if used_system { "SYSTEM" } else { "登录用户" }
+    );
     Ok(pid)
 }
 

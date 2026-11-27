@@ -178,6 +178,8 @@ pub fn to_inputs(ev: &InputEvent) -> Option<Vec<INPUT>> {
 
 /// 注入一批事件，返回成功条数与失败条数。
 pub fn inject(events: &[InputEvent]) -> (u32, u32) {
+    // 登录界面/锁屏时输入桌而是 `Winlogon`：不挂上去，`SendInput` 一个事件都送不进去。
+    let _ = crate::win::desktop::attach();
     let mut applied = 0u32;
     let mut failed = 0u32;
     for ev in events {

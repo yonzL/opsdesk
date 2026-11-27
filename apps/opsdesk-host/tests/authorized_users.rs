@@ -1,4 +1,4 @@
-//! 被控端的两个用户：`users/<name>/authorized_keys` 是唯一的授权来源之一。
+//! 被控端的两个用户：`keys/<user>_authorized_keys` 是唯一的授权来源之一。
 //!
 //! 这些测试只碰临时目录，不起进程、不开端口。
 
@@ -18,10 +18,9 @@ fn scratch(name: &str) -> PathBuf {
     dir
 }
 
-fn write_keys(root: &Path, user: &str, body: &str) {
-    let dir = root.join("users").join(user);
-    std::fs::create_dir_all(&dir).unwrap();
-    std::fs::write(dir.join("authorized_keys"), body).unwrap();
+fn write_keys(keys_dir: &Path, user: &str, body: &str) {
+    std::fs::create_dir_all(keys_dir).unwrap();
+    std::fs::write(keys_dir.join(format!("{user}_authorized_keys")), body).unwrap();
 }
 
 #[test]
@@ -114,4 +113,53 @@ fn a_missing_file_is_empty_not_an_error() {
         read_authorized(&root, "monitor"),
     );
     assert!(roles.is_empty());
+}
+
+#[test]
+fn merge_replaces_the_row_of_a_regenerated_default_key() {
+    // 场景：包里的默认公钥换了一版（重跑 0_ 或换发布包），旧默认公钥那一行必须消失，
+    // 但第三方公钥与 # 注释要原样留着。
+    let dir = scratch("merge-default");
+    let keys = dir.join("keys");
+    std::fs::create_dir_all(&keys).unwrap();
+
+    let old_default = opsdesk_identity::KeyPair::from_seed(&[11u8; 32]);
+    let new_default = opsdesk_identity::KeyPair::from_seed(&[12u8; 32]);
+    let third = opsdesk_identity::KeyPair::from_seed(&[13u8; 32]);
+
+    let file = keys.join("control_authorized_keys");
+    let body = format!(
+        "# 手工维护的注释\n{}\n{}\n",
+        opsdesk_identity::openssh::public_line(&old_default.public_bytes(), "defaultControl"),
+        opsdesk_identity::openssh::public_line(&third.public_bytes(), "someone@laptop"),
+    );
+    std::fs::write(&file, body).unwrap();
+
+    let new_pub = keys.join("defaultControl.pub");
+    std::fs::write(
+        &new_pub,
+        format!(
+            "{}\n",
+            opsdesk_identity::openssh::public_line(&new_default.public_bytes(), "defaultControl")
+        ),
+    )
+    .unwrap();
+
+    let (removed, added) = opsdesk_host_app::merge_authorized(
+        &file,
+        &[new_pub],
+        &["defaultControl".to_string()],
+    )
+    .unwrap();
+    assert_eq!(removed, 1, "旧默认公钥那一行应该被换掉");
+    assert_eq!(added, 1);
+
+    let got = std::fs::read_to_string(&file).unwrap();
+    assert!(got.contains("# 手工维护的注释"), "注释要保留：{got}");
+    assert!(got.contains("someone@laptop"), "第三方公钥要保留：{got}");
+    assert!(
+        got.contains("defaultControl") && got.lines().filter(|l| l.contains("defaultControl")).count() == 1,
+        "只应剩一行默认公钥：{got}"
+    );
+    assert!(!got.contains("ssh-ed25519 ") || got.lines().filter(|l| l.starts_with("ssh-ed25519")).count() == 2);
 }

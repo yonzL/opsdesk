@@ -28,6 +28,37 @@
 2. 运维现场要能进去看日志、改配置、换证书，Program Files 的虚拟化会让人找不到文件；
 3. 卸载 = 停服务 + 删目录，不留残渣。
 
+## 被控端：绿色安装（`0_` / `1_` 三个脚本）
+
+包解开就是安装目录，不写注册表卸载项、不装 VC++ 运行库、不拷到 `Program Files`。三个脚本按名字排序执行：
+
+| 脚本 | 做什么 | 何时跑 |
+|---|---|---|
+| `0_生成默认密钥对.bat` | **覆盖式重建** `keys\defaultControl.*` 与 `keys\defaultMonitor.*` | 需要用本机独有的默认密钥时（要隔离就重跑它） |
+| `1_受控端安装.bat` | 停删旧服务 → 生成/沿用主机身份 `<计算机名>_<IP>` → 合并授权文件 → `icacls` 给 `LocalSystem` → `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
+| `1_受控端卸载.bat` | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 | 需要下线时，需管理员 |
+
+安装**不写** `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`，因为这不是"装软件"，只是"注册一个服务"。程序目录、`keys\`、`state\`（含审计日志）在卸载时全部保留，要彻底清掉就手工删目录。
+
+### 授权文件在 `keys\` 里，随包发布
+
+```
+keys\
+  defaultControl.key / .pub      随包预置；0_ 可覆盖重建
+  defaultMonitor.key / .pub      同上
+  <计算机名>_<IP>.key / .pub      受控端安装时生成（本机身份）
+  control_authorized_keys        控制端可用的公钥（OpenSSH 行）
+  monitor_authorized_keys        监视端可用的公钥
+```
+
+`1_受控端安装.bat` 用 `opsdesk-host.exe --authorize <文件> --add <pub>` 做**按指纹换行**：
+
+* 指纹属于本次要写的那几把（主机身份、`defaultControl` / `defaultMonitor`）→ 删掉旧行；
+* 其余行原样保留——手工粘进来的第三方公钥、`#` 注释、空行都不动；
+* 最后追加本次这几把的公钥行。
+
+所以重跑 `0_` 换掉默认密钥之后，再跑一次安装脚本就把旧默认公钥的行换掉了，第三方公钥不受影响。
+
 ## 被控端：两个用户与授权（1.2.0 起）
 
 被控端上的 **control / monitor 是两个用户**，各自的公钥写在各自的文件里：

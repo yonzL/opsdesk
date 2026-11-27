@@ -206,6 +206,12 @@ impl HostBackend for Win32Host {
 
     fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError> {
         let t_target = std::time::Instant::now();
+        // 挂在**当前输入桌面**上：登录界面/锁屏是 `Winlogon`，不挂上去只能抓到黑屏。
+        let desk = super::desktop::attach();
+        let secure = super::desktop::is_secure(&desk);
+        if secure {
+            log::debug!("输入桌面是 {desk}，这一帧只能走 GDI");
+        }
         let d = self.target(sel)?;
         let target_ms = t_target.elapsed().as_secs_f32() * 1000.0;
         // DXGI 默认开启，`OPSDESK_GDI=1` 退回 GDI 做对照。
@@ -223,8 +229,10 @@ impl HostBackend for Win32Host {
         // `All` 的 id 是 0（`target()` 里拼出来的包围盒，`name = "all"`）：它不对应任何
         // DXGI 输出，`Duplicator::new_for` 每帧都会失败、每帧重建一次 D3D11 设备，
         // 实测在 3 屏 3072×768 的机器上 4 秒一帧都出不来。这里直接把 All 交给 GDI。
-        let want_dxgi = self.force_dxgi
-            || (std::env::var_os("OPSDESK_GDI").is_none() && d.id != 0);
+        // 安全桌面（登录界面/锁屏/UAC）上 `AcquireNextFrame` 拿不到帧，直接 GDI。
+        let want_dxgi = !secure
+            && (self.force_dxgi
+                || (std::env::var_os("OPSDESK_GDI").is_none() && d.id != 0));
         if want_dxgi {
             let t_dxgi = std::time::Instant::now();
             let got = self.capture_dxgi(&d);

@@ -40,8 +40,9 @@ Copy-Item "target\release\opsdesk-client.exe" $stage
 Copy-Item "target\release\opsdesk-host.exe"   $stage
 
 # 安装/卸载脚本随包分发；被控端装机就用它们。
-Copy-Item "tools\install.bat"   $stage
-Copy-Item "tools\uninstall.bat" $stage
+Copy-Item "tools\0_生成默认密钥对.bat" $stage
+Copy-Item "tools\1_受控端安装.bat"     $stage
+Copy-Item "tools\1_受控端卸载.bat"     $stage
 # 控制端的两份：安装时把「连哪台被控端」写进目录，双击即连。
 Copy-Item "tools\install-client.bat"   $stage
 Copy-Item "tools\uninstall-client.bat" $stage
@@ -87,6 +88,21 @@ opsDesk $Version（win64）
 
 版本 $Version
 "@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
+
+# keys\ 预置：两组默认密钥 + 两份授权文件（随包发布，装完即可连）
+Write-Host "[3/5] 预置 keys"
+$keys = Join-Path $stage "keys"
+New-Item -ItemType Directory -Path $keys | Out-Null
+$hostExe = Join-Path $stage "opsdesk-host.exe"
+foreach ($kv in @("defaultControl", "defaultMonitor")) {
+    $key = Join-Path $keys "$kv.key"
+    & $hostExe --gen-role $key --comment $kv | Out-Null
+    Write-Host ("  keys\" + $kv + ".key / .pub")
+}
+# 授权文件：包里只有默认密钥；主机身份在目标机安装时生成并合并进去
+& $hostExe --authorize (Join-Path $keys "control_authorized_keys") --add (Join-Path $keys "defaultControl.pub") | Out-Null
+& $hostExe --authorize (Join-Path $keys "monitor_authorized_keys") --add (Join-Path $keys "defaultMonitor.pub") | Out-Null
+Write-Host "  keys\control_authorized_keys / monitor_authorized_keys"
 
 Write-Host "[5/5] 压缩"
 if (Test-Path $zip) { Remove-Item -Force $zip }

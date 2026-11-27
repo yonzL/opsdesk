@@ -88,12 +88,15 @@ impl Roles {
 /// 文件里，它就拥有那个用户的权限。
 pub const USERS: [&str; 2] = ["control", "monitor"];
 
-/// 读某个用户目录下的 `authorized_keys`，返回其中的公钥指纹。
+/// 读 `<keys_dir>/<user>_authorized_keys`，返回其中的公钥指纹。
 ///
 /// 文件不存在就是空授权（不是错误）：新装的机器先没有任何人，运维再把
 /// 控制端生成的 `<name>.pub` 一行行粘进去。
-pub fn read_authorized(state_dir: &std::path::Path, user: &str) -> Vec<String> {
-    let path = state_dir.join("users").join(user).join("authorized_keys");
+///
+/// `keys_dir` 由调用方给（正常是 exe 同级的 `keys\`），测试才能指到临时目录——
+/// 之前写死 exe 目录，测试要么污染构建产物、要么没法断言。
+pub fn read_authorized(keys_dir: &std::path::Path, user: &str) -> Vec<String> {
+    let path = keys_dir.join(format!("{user}_authorized_keys"));
     let Ok(text) = std::fs::read_to_string(&path) else {
         return Vec::new();
     };
@@ -101,6 +104,68 @@ pub fn read_authorized(state_dir: &std::path::Path, user: &str) -> Vec<String> {
         .into_iter()
         .map(|e| fingerprint_of(&e.key))
         .collect()
+}
+
+/// 把若干 `.pub` 合并进一个授权文件：**按指纹换行**。
+///
+/// 规则（与安装脚本的口径一致）：
+/// * 文件里指纹属于待写入那几把的行 → 删掉（旧默认公钥、上一次安装留下的同一把）；
+/// * 其余行原样保留（第三方公钥、`#` 注释、空行、行序都不动）；
+/// * 最后追加当前这几把的公钥行。
+///
+/// 返回 `(删掉几行, 写进去几行)`。
+pub fn merge_authorized(
+    file: &std::path::Path,
+    add: &[std::path::PathBuf],
+    drop_comments: &[String],
+) -> std::io::Result<(usize, usize)> {
+    use opsdesk_identity::openssh;
+
+    let mut keep_keys: Vec<[u8; 32]> = Vec::new();
+    let mut lines: Vec<String> = Vec::new();
+    for path in add {
+        let text = std::fs::read_to_string(path)?;
+        let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
+            continue;
+        };
+        let Some(entry) = openssh::parse_line(first) else {
+            log::warn!("{} 不是合法的 ssh-ed25519 公钥行，跳过", path.display());
+            continue;
+        };
+        keep_keys.push(entry.key);
+        lines.push(first.to_string());
+    }
+
+    let existing = std::fs::read_to_string(file).unwrap_or_default();
+    let mut kept: Vec<String> = Vec::new();
+    let mut removed = 0usize;
+    for raw in existing.lines() {
+        let parsed = openssh::parse_line(raw);
+        let duplicate = match &parsed {
+            Some(e) if keep_keys.iter().any(|k| *k == e.key) => true,
+            // 旧默认公钥、上一台机的身份公钥：指纹对不上（密钥已经重建），
+            // 但注释名字是我们自己写的，按注释认出来一起换掉。
+            Some(e) => drop_comments
+                .iter()
+                .any(|c| e.comment.trim().eq_ignore_ascii_case(c.trim())),
+            None => false,
+        };
+        if duplicate {
+            removed += 1;
+        } else {
+            kept.push(raw.to_string());
+        }
+    }
+
+    let added = lines.len();
+    kept.extend(lines);
+    let mut out = kept.join("\n");
+    out.push('\n');
+    if let Some(dir) = file.parent() {
+        std::fs::create_dir_all(dir)?;
+    }
+    std::fs::write(file, out)?;
+    Ok((removed, added))
 }
 
 /// 指纹比较：容忍大小写差异与首尾空白（安装页是手抄的）。

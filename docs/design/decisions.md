@@ -210,6 +210,19 @@
 主窗工具条留给"对某台主机做什么"。密钥页里能导入、能生成命名密钥对、能设默认、能解绑
 已信任的目标；审计页读 `<exe>/logs/` 下的记录。
 
+### 7.10 绿色安装，以及"没人登录也要能看到登录界面"
+
+安装不是"装软件"，只是"注册一个服务"：包解开就是安装目录，`1_受控端安装.bat` 只做 `sc create` + 防火墙规则（按程序，按端口会让升级后的新 exe 被旧规则挡在外面），**不写** `HKLM\...\Uninstall`，不装运行库。`1_受控端卸载.bat` 对称地只停服务、`sc delete`、删那两条规则；程序、`keys\`、`state\`（审计）全部保留。
+
+授权文件与密钥同处 `keys\`（`control_authorized_keys` / `monitor_authorized_keys`），随包发布。安装脚本用 `opsdesk-host.exe --authorize <file> --add <pub>` **按指纹换行**：删掉本次要写那几把的旧行、保留其他行与注释、追加新行。这样"重跑 `0_` 换了默认密钥"与"手工加了第三方公钥"两件事不互相破坏。
+
+锁屏/登录界面这件事上，之前的设计有个硬缺陷：服务用 `WTSQueryUserToken` 拿会话用户令牌，**没人登录就失败**，于是端口都不监听。改法是上游三家服务模式共用的两步：
+
+1. `WTSQueryUserToken` 失败 → 复制服务自身的 SYSTEM 令牌、`SetTokenInformation(TokenSessionId = 活动控制台会话)`、再 `CreateProcessAsUserW`。SYSTEM 身份不需要有人登录。
+2. 代理在每次抓屏/注入前 `OpenInputDesktop` + `SetThreadDesktop` 挂到**当前输入桌面**；名字是 `Winlogon`（登录界面、锁屏、UAC）时强制 GDI，因为 DXGI 复制在安全桌面上拿不到帧。
+
+代价是要接受"SYSTEM 能在登录界面注入键盘"这件事本身——它与"控制公钥可以在任意受控端以 LocalSystem 执行"是同一级别的信任，所以审计仍然记在受控端（`docs/architecture/host-backend-contract.md` §48）。
+
 ## 8. 明确不做（最终）
 
 账号体系 · 公网中转 · 手机端 · Web 端 · 批量命令执行 · 资产清单 ·

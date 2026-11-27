@@ -52,6 +52,20 @@ fn main() -> anyhow::Result<()> {
             args.probe_monitor,
         );
     }
+    // 安装脚本用：把包里的默认公钥与主机身份公钥按指纹合并进授权文件。
+    if let Some(file) = args.authorize.clone() {
+        let (removed, added) =
+            opsdesk_host_app::merge_authorized(&file, &args.authorize_add, &args.authorize_drop)
+            .map_err(|e| anyhow::anyhow!("写授权文件失败: {e}"))?;
+        println!(
+            "{}：替换 {} 行、写入 {} 行",
+            file.display(),
+            removed,
+            added
+        );
+        return Ok(());
+    }
+
     // 安装脚本用：给控制端/监视端生成一把角色密钥，指纹直接拿去配 `--control` / `--monitor`。
     // 已经存在就原样读回，重复安装不会换掉控制端的身份。
     if let Some(path) = args.gen_role.clone() {
@@ -61,8 +75,12 @@ fn main() -> anyhow::Result<()> {
         let (role, created) = KeyPair::load_or_create(&path).map_err(anyhow::Error::msg)?;
         // 顺手写一份 OpenSSH 公钥，装站点的人把它粘进
         // `state\users\<user>\authorized_keys` 就算完成授权。
+        let comment = args
+            .role_comment
+            .clone()
+            .unwrap_or_else(|| "opsdesk-host@installer".to_string());
         let pub_path = role
-            .save_pair(&path, "opsdesk-host@installer")
+            .save_pair(&path, &comment)
             .map_err(|e| anyhow::anyhow!("写公钥失败: {e}"))?;
         println!("{}", role.fingerprint());
         eprintln!(
@@ -117,8 +135,9 @@ fn main() -> anyhow::Result<()> {
         monitor: args.monitor.clone(),
     };
     // 两个用户的授权：命令行（装机时写死的）加上 authorized_keys（运维之后加的）
-    let auth_control = opsdesk_host_app::read_authorized(&state_dir, "control");
-    let auth_monitor = opsdesk_host_app::read_authorized(&state_dir, "monitor");
+    let keys_dir = opsdesk_host_core::paths::exe_dir().join("keys");
+    let auth_control = opsdesk_host_app::read_authorized(&keys_dir, "control");
+    let auth_monitor = opsdesk_host_app::read_authorized(&keys_dir, "monitor");
     if !auth_control.is_empty() || !auth_monitor.is_empty() {
         log::info!(
             "authorized_keys：control {} 把、monitor {} 把",
@@ -445,6 +464,14 @@ struct Args {
     install_hint: bool,
     /// `--gen-role PATH`：生成/读取角色密钥并打印指纹，然后退出。
     gen_role: Option<PathBuf>,
+    /// `--comment TEXT`：`--gen-role` 写进 `.pub` 的注释（默认 `opsdesk-host@installer`）。
+    role_comment: Option<String>,
+    /// `--authorize FILE`：把 `--add` 指定的 `.pub` 按指纹合并进授权文件，然后退出。
+    authorize: Option<PathBuf>,
+    /// `--add PUB`：`--authorize` 要写进去的公钥文件（可重复）。
+    authorize_add: Vec<PathBuf>,
+    /// `--drop-comment TEXT`：`--authorize` 时按注释丢弃旧行（可重复，大小写不敏感）。
+    authorize_drop: Vec<String>,
     /// `--apply-upgrade`：把收件目录里的新版本换成现役、重启服务，然后退出。
     apply_upgrade: bool,
     /// `--dest PATH`：要替换的现役 exe。
@@ -475,6 +502,10 @@ impl Args {
             session_agent: false,
             install_hint: false,
             gen_role: None,
+            role_comment: None,
+            authorize: None,
+            authorize_add: Vec::new(),
+            authorize_drop: Vec::new(),
             apply_upgrade: false,
             upgrade_dest: None,
             upgrade_log: None,
@@ -498,6 +529,10 @@ impl Args {
                 "--session-agent" => args.session_agent = true,
                 "--install-hint" => args.install_hint = true,
                 "--gen-role" => args.gen_role = Some(PathBuf::from(value()?)),
+                "--comment" => args.role_comment = Some(value()?.to_string()),
+                "--authorize" => args.authorize = Some(PathBuf::from(value()?)),
+                "--add" => args.authorize_add.push(PathBuf::from(value()?)),
+                "--drop-comment" => args.authorize_drop.push(value()?.to_string()),
                 "--apply-upgrade" => args.apply_upgrade = true,
                 "--dest" => args.upgrade_dest = Some(PathBuf::from(value()?)),
                 "--upgrade-log" => args.upgrade_log = Some(PathBuf::from(value()?)),
