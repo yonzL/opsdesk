@@ -217,9 +217,33 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
     //    两种令牌拿到后都复制成主令牌才能 `CreateProcessAsUser`。
     let mut primary = HANDLE::default();
     let mut impersonation = HANDLE::default();
-    let queried = unsafe { WTSQueryUserToken(session, &mut impersonation) };
-    let mut used_system = false;
-    if queried.is_ok() {
+    // 优先用服务自身的 SYSTEM 令牌（会话号改成活动控制台会话）。代理必须以 SYSTEM
+    // 跑在会话里，`OpenInputDesktop` 才打得开 `Winlogon` —— 锁屏、登录界面、UAC
+    // 都在那个桌面上。用会话用户的令牌时看不到安全桌面：锁屏后会抓到被遮住的
+    // `Default` 桌面（实测返回三屏拼接的 1920×480，而不是 1024×768 的锁屏界面），
+    // 等于把锁屏后的桌面内容泄露给控制端。
+    //
+    // 只有拿不到 SYSTEM 令牌（服务不是 LocalSystem）时才退回会话用户令牌。
+    let system_token = unsafe {
+        let mut self_token = HANDLE::default();
+        OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut self_token)
+            .map_err(|e| format!("OpenProcessToken 失败：{e}（服务需以 LocalSystem 运行）"))?;
+        let dup = DuplicateTokenEx(
+            self_token,
+            TOKEN_ALL_ACCESS,
+            None,
+            SecurityImpersonation,
+            TokenPrimary,
+            &mut primary,
+        );
+        let _ = CloseHandle(self_token);
+        dup.map_err(|e| format!("DuplicateTokenEx(SYSTEM) 失败：{e}"))
+    };
+    let mut used_system = system_token.is_ok();
+    if let Err(e) = &system_token {
+        log::warn!("拿不到 SYSTEM 令牌（{e}），退回会话用户令牌：锁屏与登录界面将不可见");
+        let queried = unsafe { WTSQueryUserToken(session, &mut impersonation) };
+        queried.map_err(|err| format!("WTSQueryUserToken 也失败：{err:?}"))?;
         let dup = unsafe {
             DuplicateTokenEx(
                 impersonation,
@@ -234,30 +258,10 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
             let _ = CloseHandle(impersonation);
         }
         dup.map_err(|e| format!("DuplicateTokenEx 失败：{e}"))?;
-    } else {
-        used_system = true;
-        let err = queried.err();
-        log::info!("没人登录（{err:?}），改用 SYSTEM 令牌投递代理到 session {session}");
-        let mut self_token = HANDLE::default();
-        unsafe {
-            OpenProcessToken(GetCurrentProcess(), TOKEN_ALL_ACCESS, &mut self_token)
-                .map_err(|e| format!("OpenProcessToken 失败：{e}（服务需以 LocalSystem 运行）"))?;
-        }
-        let dup = unsafe {
-            DuplicateTokenEx(
-                self_token,
-                TOKEN_ALL_ACCESS,
-                None,
-                SecurityImpersonation,
-                TokenPrimary,
-                &mut primary,
-            )
-        };
-        unsafe {
-            let _ = CloseHandle(self_token);
-        }
-        dup.map_err(|e| format!("DuplicateTokenEx(SYSTEM) 失败：{e}"))?;
-        // 关键一步：把令牌的会话号改成活动控制台会话，否则进程仍落在 Session 0。
+        used_system = false;
+    }
+    // 关键一步：把令牌的会话号改成活动控制台会话，否则进程仍落在 Session 0。
+    {
         let mut info: u32 = session;
         unsafe {
             SetTokenInformation(

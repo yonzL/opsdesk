@@ -39,6 +39,9 @@ sc.exe delete %SVC% >nul 2>&1
 echo [4/4] 删除防火墙规则
 netsh advfirewall firewall delete rule name="opsDesk host in" >nul 2>&1
 netsh advfirewall firewall delete rule name="opsDesk host out" >nul 2>&1
+rem 旧版本（install.bat）与早期演示留下过别的规则名：opsDesk 被控端 / opsDesk 被控端 出站 /
+rem opsdesk-lan-9443…9451、opsdesk-realtime-9472。按显示名前缀清一遍，语言无关。
+powershell -NoProfile -Command "Get-NetFirewallRule | Where-Object { $_.DisplayName -like 'opsDesk*' -or $_.DisplayName -like 'opsdesk-*' } | Remove-NetFirewallRule" >nul 2>&1
 
 echo.
 echo 卸载完成：服务与防火墙规则已移除。

@@ -63,12 +63,19 @@ pub fn attach() -> String {
             DESKTOP_ACCESS_FLAGS(0x1000_0000),
         ) {
             Ok(h) => h,
-            Err(_) => return current,
+            Err(e) => {
+                log::warn!("OpenInputDesktop 失败（当前桌面 {current}）：{e}");
+                return current;
+            }
         };
         let name = desktop_name(input);
         // 已经挂在这个桌面上就别再 Set 一次：同一个桌面重复设置会失败，日志会刷满。
         if !name.is_empty() && name != current {
-            let _ = SetThreadDesktop(input);
+            if let Err(e) = SetThreadDesktop(input) {
+                log::warn!("SetThreadDesktop({name}) 失败：{e}");
+            } else {
+                log::info!("输入桌面切到 {name}");
+            }
         }
         let _ = CloseDesktop(input);
         name

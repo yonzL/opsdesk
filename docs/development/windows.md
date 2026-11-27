@@ -57,9 +57,11 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 | 绿色安装 | 通过 | `sc.exe query` → `STATE: 4 RUNNING`；服务 `SessionId 0` + 代理 `SessionId 1`；`UDP 0.0.0.0:21118` 由代理持有；`keys\` 里 6 个文件 + 主机身份；`control_authorized_keys` 两行、`monitor_authorized_keys` 一行；防火墙 `opsDesk host in/out` 两条 Enabled=True；**卸载注册项不存在** |
 | 注销后仍可用（无人登录） | 通过 | `logoff 1` 后服务仍 `RUNNING`；新代理落在 `SessionId 2` 的 console 会话上；`qwinsta` 显示 `console 2 Conn` 且**没有 USERNAME**；`UDP 0.0.0.0:21118` 由该代理持有 —— `WTSQueryUserToken` 失败后走 SYSTEM 令牌 + `TokenSessionId` 改绑这条路径生效 |
 | 登录界面能被抓到 | 通过（帧率低） | `--probe 192.168.78.134:21118 --probe-monitor 0` → `ready 1024x768`、`frames=2`；安全桌面下抓屏 37–43 ms、编码 21–47 ms，**有效 0.3–1 fps**（登录界面几乎静止，仍帧抑制又按 2 秒一次重发） |
-| 锁屏（`Win+L`）画面可见 | 未验 | 本轮没做（需要有人在控制台登录后锁屏） |
-| UAC 弹窗可见可操作 | 未验 | 同上，需要有人登录并在控制端触发提权 |
-| 卸载 | 未验 | `1_受控端卸载.bat` 的"服务消失、规则消失、目录保留"三项待跑 |
+| 锁屏画面可见 | 被控端已能抓，控制端窗口还没显示 | `rundll32 user32.dll,LockWorkStation` / `tsdiscon 1` 之后 `--probe` 报 `ready 1024x768`、有帧；但控制端会话窗仍显示「已连接，但抓屏不可用」，即**帧到达了却没解出来**（待查） |
+| UAC 弹窗可见可操作 | 未验 | 与锁屏同一条路径，锁屏那段通了再验 |
+| 卸载 | 通过 | 跑 `1_受控端卸载.bat` 后：服务 `1060`（不存在）、`UDP 21118` 消失、进程退出、目录/`keys\`/`state\`/`audit\` 全部保留。**第一次跑完还残留两条旧规则**（`opsDesk 被控端`、`opsDesk 被控端 出站`，是更早的 `install.bat` 留下的名字），以及早期演示的 `opsdesk-lan-9443…9451`、`opsdesk-realtime-9472`；现在卸载脚本按显示名前缀 `opsDesk*` / `opsdesk-*` 统一清除，重跑后确认全清 |
+
+**代理必须以 SYSTEM 身份跑在会话里**：用登录用户令牌时 `OpenInputDesktop` 打不开 `Winlogon`，锁屏后拿到的是被遮住的 `Default` 桌面（实测 1920×480 的三屏拼接），等于把锁屏后的桌面内容泄露给控制端。`spawn_session_agent` 现在优先复制服务自身的 SYSTEM 令牌并改 `TokenSessionId`，只有在拿不到 SYSTEM 令牌时才退回 `WTSQueryUserToken`。
 
 **安全桌面只能抓主屏**：`Winlogon` 桌面只有一块屏的尺寸（本 VM 是 1024×768），而多屏机器的 `All` 包围盒是 1920×480 或 3072×768。按包围盒 `BitBlt` 会越界，实测一次 124–139 ms、掉 5–6 帧，控制端表现为"连上了但抓屏不可用"。现在 `capture` 在 `is_secure()` 为真时把选择器强制成 `Primary`。
 
