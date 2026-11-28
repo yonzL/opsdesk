@@ -198,8 +198,14 @@ pub fn inject(events: &[InputEvent]) -> (u32, u32) {
         inject_inner(events)
     };
     // 安全桌面上没有日志可看（代理不写文件），把关键三件事落到 exe 同级。
+    // 毫秒时间戳放在行首：同机回环时两边时钟一致，客户端记下发出时刻就能相减，
+    // 不必去比对画面像素（试过"点击后首个帧"，量到的是队列里的旧帧）。
+    let stamp = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_millis())
+        .unwrap_or(0);
     let line = format!(
-        "needs_switch={switch} desktop={} applied={} failed={} err={}\n",
+        "ts_ms={stamp} needs_switch={switch} desktop={} applied={} failed={} err={}\n",
         crate::win::desktop::current_name(),
         r.0,
         r.1,

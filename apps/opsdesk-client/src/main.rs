@@ -440,6 +440,10 @@ fn input_probe_cli(args: &[String]) -> Result<()> {
 
     send(vec![InputEvent::Move { x, y }])?;
     if click {
+        // 与 host 的 `inject.step` 用同一个时钟（SystemTime::now），同机回环时可直接相减。
+        if let Ok(d) = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH) {
+            eprintln!("click_at_ms={}", d.as_millis());
+        }
         send(vec![
             InputEvent::Button {
                 button: 0,
