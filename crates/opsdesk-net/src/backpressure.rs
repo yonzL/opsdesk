@@ -159,10 +159,13 @@ impl<T> PlaneQueues<T> {
                 CONTROL_QUEUE_CAPACITY,
                 QueuePolicy::Backpressure,
             ),
+            // 输入用 Backpressure 而不是 DropOldest：队列满时丢最旧会把一次点击或
+            // 一个 key_up 静默吃掉，表现为"少点了一下"或按键粘住。容量 4096 让它
+            // 事实上永不触发；真触发时向上返回 WouldBlock，由调用方决定重试。
             input: BackpressureQueue::new(
                 QueueKind::Input,
                 INPUT_QUEUE_CAPACITY,
-                QueuePolicy::DropOldest,
+                QueuePolicy::Backpressure,
             ),
             video: BackpressureQueue::new(
                 QueueKind::Video,
@@ -249,23 +252,21 @@ mod tests {
     }
 
     #[test]
-    fn input_queue_drops_oldest_at_4096() {
+    fn input_queue_refuses_instead_of_dropping() {
         let mut q = PlaneQueues::new();
         for i in 0..INPUT_QUEUE_CAPACITY {
             assert_eq!(q.push(QueueKind::Input, i), PushOutcome::Enqueued);
         }
+        // 满队时拒绝新元素，而不是把最旧的挤掉——一次点击或一个 key_up
+        // 静默消失，在远端表现为"少点了一下"或按键粘住。
         assert_eq!(
             q.push(QueueKind::Input, 4096),
-            PushOutcome::DroppedOldest(0)
+            PushOutcome::Full(4096)
         );
-        assert_eq!(
-            q.stats(QueueKind::Input).depth,
-            INPUT_QUEUE_CAPACITY,
-            "drop-oldest keeps the queue at capacity"
-        );
-        assert_eq!(q.pop(QueueKind::Input), Some(1));
-        assert_eq!(q.stats(QueueKind::Input).dropped, 1);
-        assert_eq!(q.stats(QueueKind::Input).depth, INPUT_QUEUE_CAPACITY - 1);
+        assert_eq!(q.stats(QueueKind::Input).rejected, 1);
+        assert_eq!(q.stats(QueueKind::Input).dropped, 0);
+        assert_eq!(q.stats(QueueKind::Input).depth, INPUT_QUEUE_CAPACITY);
+        assert_eq!(q.pop(QueueKind::Input), Some(0));
     }
 
     #[test]
