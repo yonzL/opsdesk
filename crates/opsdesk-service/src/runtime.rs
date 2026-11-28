@@ -1792,6 +1792,25 @@ pub fn serve_loop<C: Transport, B: HostBackend>(
     rt: &mut HostRuntime<C, B>,
 ) -> Result<(), ServiceError> {
     loop {
+        // 先把手头已经到达的消息处理掉，再去抓屏。抓一帧 55–197 ms（安全桌面
+        // 走 GDI），期间到达的 Ping 与输入会白等这一拍，HUD 上就是几百毫秒的
+        // RTT。这里只处理**已经排队**的消息，不换通道、不插队，顺序仍是先来先服务。
+        for _ in 0..8 {
+            match rt.io.recv_timeout(std::time::Duration::from_millis(0)) {
+                Ok(PlaneEvent::Control(msg)) => rt
+                    .on_control(msg)
+                    .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?,
+                Ok(PlaneEvent::Frame(frame)) => {
+                    if let Ok(msg) = aerlyn_wire::PlaneMessage::decode(&frame) {
+                        rt.on_plane(msg)
+                            .map_err(|code| ServiceError::Protocol(format!("{code:?}")))?;
+                    }
+                }
+                Err(err) if err.kind() == std::io::ErrorKind::WouldBlock => break,
+                Err(err) if is_peer_gone(&err) => return Ok(()),
+                Err(err) => return Err(err.into()),
+            }
+        }
         if matches!(rt.on_tick()?, TickOutcome::Reboot) {
             return Ok(());
         }
