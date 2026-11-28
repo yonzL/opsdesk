@@ -41,16 +41,30 @@ impl Sink {
         let _ = std::fs::rename(&self.path, &rolled);
         let dir = self.path.parent().map(Path::to_path_buf).unwrap_or_default();
         let next = dir.join(format!("opsdesk-host.{}.log", today()));
-        if let Ok(file) = std::fs::OpenOptions::new()
-            .create(true)
-            .append(true)
-            .open(&next)
-        {
+        if let Ok(file) = open_shared(&next) {
             self.path = next;
             self.file = file;
             self.written = 0;
         }
     }
+}
+
+/// 服务与它投出来的会话代理都往同一个日志文件里写；默认的打开方式不带共享位，
+/// 后起来的那个会 `ERROR_SHARING_VIOLATION` 静默失败，于是"服务模式有日志"这件事
+/// 只对先启动的服务成立、代理的每一行都丢。这里显式允许读写共享。
+#[cfg(windows)]
+fn open_shared(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    use std::os::windows::fs::OpenOptionsExt;
+    std::fs::OpenOptions::new()
+        .create(true)
+        .append(true)
+        .share_mode(0x0000_0007)
+        .open(path)
+}
+
+#[cfg(not(windows))]
+fn open_shared(path: &std::path::Path) -> std::io::Result<std::fs::File> {
+    std::fs::OpenOptions::new().create(true).append(true).open(path)
 }
 
 struct Tee {
@@ -107,11 +121,7 @@ pub fn init(to_file: bool) -> Option<PathBuf> {
     let path = dir.join(format!("opsdesk-host.{}.log", today()));
     // 启动时先看一次大小：上一次运行可能已经写到上限，先滚掉再追加。
     let written = rotate_on_start(&path);
-    let file = match std::fs::OpenOptions::new()
-        .create(true)
-        .append(true)
-        .open(&path)
-    {
+    let file = match open_shared(&path) {
         Ok(f) => f,
         Err(_) => {
             builder.init();
