@@ -657,7 +657,7 @@ fn print_help() {
          \x20 --upgrade-service NAME 配合 --apply-upgrade：要重启的服务，默认 opsdesk-host\n\
          \x20 --wait-seconds N       配合 --apply-upgrade：起服务后判活上限，默认 15\n\
          \x20 --probe ADDR           连一台被控端跑 N 秒，打印握手与画面统计（跨机验证用）\n\
-         \x20 --probe-seconds N      配合 --probe：跑多久，默认 10\n\
+         \x20 --probe-seconds N      配合 --probe：跑多久（秒），默认 5\n\
          \x20 --probe-monitor N      配合 --probe：只看第 N 块屏，默认 0（所有屏）\n\
          \x20 --key PATH             配合 --probe：控制角色私钥，默认 <state>\\host.key"
     );
