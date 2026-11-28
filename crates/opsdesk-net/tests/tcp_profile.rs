@@ -1,4 +1,4 @@
-const DOC55: &str = include_str!("../../../docs/55-aerlyn-wire-vs-upstream-direct-connect.md");
+const DOC55: &str = include_str!("../../../docs/archive/55-aerlyn-wire-vs-upstream-direct-connect.md");
 
 #[test]
 fn good_tier_meets_docs55_lan_criterion() {

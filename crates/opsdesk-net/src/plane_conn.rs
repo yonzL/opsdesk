@@ -79,6 +79,24 @@ impl VideoMailbox {
         queue.pop_front()
     }
 
+    /// 阻塞取下一批，直到有内容或邮箱被关闭。
+    fn pop_blocking(&self) -> Option<Vec<Vec<u8>>> {
+        let mut queue = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+        loop {
+            if let Some(frames) = queue.pop_front() {
+                return Some(frames);
+            }
+            if self.closed.load(Ordering::SeqCst) {
+                return None;
+            }
+            let (guard, _) = self
+                .ready
+                .wait_timeout(queue, Duration::from_millis(50))
+                .unwrap_or_else(|e| e.into_inner());
+            queue = guard;
+        }
+    }
+
     fn close(&self) {
         self.closed.store(true, Ordering::SeqCst);
         self.ready.notify_all();
@@ -103,7 +121,6 @@ enum WriteCommand {
 struct PlaneWriter {
     handle: Handle,
     senders: Vec<Arc<Mutex<SendStream>>>,
-    video: Arc<VideoMailbox>,
     rx: Receiver<WriteCommand>,
     bulk_rx: Receiver<WriteCommand>,
     error: Arc<Mutex<Option<String>>>,
@@ -175,13 +192,6 @@ impl PlaneWriter {
 
     fn run(mut self) {
         loop {
-            if let Some(frames) = self.video.try_pop() {
-                if let Err(e) = self.write_video(frames) {
-                    self.set_error(e);
-                    break;
-                }
-                continue;
-            }
             let command = match self.rx.try_recv() {
                 Ok(command) => Some(command),
                 Err(mpsc::TryRecvError::Empty) => match self.bulk_rx.try_recv() {
@@ -207,7 +217,6 @@ impl PlaneWriter {
                 break;
             }
         }
-        self.video.close();
         for send in &self.senders {
             let mut send = send.lock().unwrap_or_else(|e| e.into_inner());
             let _ = send.finish();
@@ -223,6 +232,7 @@ pub struct PlaneConnection {
     write_tx: mpsc::Sender<WriteCommand>,
     bulk_tx: mpsc::Sender<WriteCommand>,
     writer: Option<JoinHandle<()>>,
+    video_writer: Option<JoinHandle<()>>,
     writer_error: Arc<Mutex<Option<String>>>,
     video_mailbox: Arc<VideoMailbox>,
     tx: mpsc::Sender<(u8, Vec<u8>)>,
@@ -442,18 +452,41 @@ impl PlaneConnection {
         let writer = thread::spawn({
             let senders = senders.clone();
             let handle = handle.clone();
-            let video = video_mailbox.clone();
             let error = writer_error.clone();
             move || {
                 PlaneWriter {
                     handle,
                     senders,
-                    video,
                     rx: write_rx,
                     bulk_rx,
                     error,
                 }
                 .run();
+            }
+        });
+
+        // 视频有自己的流，也就该有自己的写线程：一帧视频写满流控窗口时，
+        // `write_all` 会阻塞，若和控制/输入共用同一个线程，按键就得排队等它。
+        let video_writer = thread::spawn({
+            let send = senders[2].clone();
+            let handle = handle.clone();
+            let mailbox = video_mailbox.clone();
+            let error = writer_error.clone();
+            move || {
+                while let Some(frames) = mailbox.pop_blocking() {
+                    for frame in frames {
+                        let mut send = send.lock().unwrap_or_else(|e| e.into_inner());
+                        if let Err(e) = PlaneConnection::write_message(&mut send, &handle, &frame) {
+                            let mut slot = error.lock().unwrap_or_else(|e| e.into_inner());
+                            if slot.is_none() {
+                                *slot = Some(e.to_string());
+                            }
+                            return;
+                        }
+                    }
+                }
+                let mut send = send.lock().unwrap_or_else(|e| e.into_inner());
+                let _ = send.finish();
             }
         });
 
@@ -464,6 +497,7 @@ impl PlaneConnection {
             write_tx,
             bulk_tx,
             writer: Some(writer),
+            video_writer: Some(video_writer),
             writer_error,
             video_mailbox,
             tx,
@@ -675,8 +709,11 @@ impl aerlyn_wire::MessageIo for PlaneConnection {
         if let Some(writer) = self.writer.take() {
             let _ = writer.join();
         }
-        self.conn.close(0u32.into(), b"aerlyn plane closed");
         self.video_mailbox.close();
+        if let Some(video) = self.video_writer.take() {
+            let _ = video.join();
+        }
+        self.conn.close(0u32.into(), b"aerlyn plane closed");
         for reader in self.readers.drain(..) {
             let _ = reader.join();
         }
