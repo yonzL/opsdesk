@@ -126,6 +126,14 @@ mod imp {
         }
     }
 
+    /// 鼠标转发开关：装上钩子后立刻关掉，鼠标改由 gpui 事件转发。
+    static MOUSE_OFF: AtomicBool = AtomicBool::new(false);
+
+    /// 关掉钩子的鼠标转发（键盘仍然走钩子）。
+    pub fn disable_mouse() {
+        MOUSE_OFF.store(true, Ordering::Relaxed);
+    }
+
     /// 更新"自己会话窗口的画面区屏幕矩形"（窗口移动/缩放后要再调）。
     pub fn set_frame_rect(x: i32, y: i32, w: i32, h: i32) {
         // 打前 3 次：确认"画面区屏幕矩形"真的喂进来了（不做这个检查，
@@ -161,6 +169,12 @@ mod imp {
             s.frame_w.load(Ordering::Relaxed),
             s.frame_h.load(Ordering::Relaxed),
         );
+        // 鼠标改由 gpui 事件转发：钩子拿的是屏幕坐标，要靠"窗口在屏幕上的原点 +
+        // 画面矩形"二级换算，一旦原点测量滞后（窗口刚移动/DPI 变化）就会整体偏移，
+        // 表现为"点了完全没反应"。gpui 给的是窗口内坐标，换算只有一层。
+        if MOUSE_OFF.load(Ordering::Relaxed) {
+            return None;
+        }
         if fw <= 0 || fh <= 0 {
             C_NO_FRAME.fetch_add(1, Ordering::Relaxed);
             return None; // 还没测到画面区
@@ -331,7 +345,7 @@ mod imp {
     }
 }
 
-pub use imp::{install, set_frame_rect, set_remote_size};
+pub use imp::{disable_mouse, install, set_frame_rect, set_remote_size};
 #[cfg(windows)]
 pub use imp::{take_stats, HookStats};
 

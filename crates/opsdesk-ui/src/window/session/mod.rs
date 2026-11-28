@@ -161,6 +161,8 @@ pub struct SessionWindow {
     encoder_hw: Option<bool>,
     /// 常开连接（画面、输入、控制消息都走这一条 QUIC 连接）
     conn: std::sync::Arc<std::sync::Mutex<Option<opsdesk_client::Link>>>,
+    /// 换算数字只打印一次，避免刷屏。
+    mapped_once: bool,
     /// 画面区实际矩形（由 canvas 在绘制时写入，用于把鼠标位置映射到远端像素）
     image_bounds: std::rc::Rc<std::cell::Cell<Option<gpui_kit::Bounds<gpui_kit::Pixels>>>>,
     /// 实测帧率（连取 3 帧估算）
@@ -321,6 +323,7 @@ impl SessionWindow {
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            mapped_once: false,
             fps: None,
             stats_at: None,
             stats_frames: 0,
@@ -644,7 +647,11 @@ impl SessionWindow {
         // 再用一个 drain 线程把 HookEvent 转成协议的 InputBatch 发走。
         let (tx, rx) = std::sync::mpsc::channel();
         match crate::infra::input_hook::install(tx) {
-            Ok(()) => tracing::info!("会话：输入钩子已安装"),
+            Ok(()) => {
+                // 鼠标只走 gpui 事件（窗口内坐标，一层换算）；钩子只留键盘。
+                crate::infra::input_hook::disable_mouse();
+                tracing::info!("会话：输入钩子已安装（鼠标走窗口事件）");
+            }
             Err(e) => tracing::warn!(error = %e, "输入钩子安装失败"),
         }
         let slot = self.conn.clone();
@@ -1263,12 +1270,27 @@ impl SessionWindow {
                 let bh = b.size.height.as_f32().max(1.0);
                 let fx = (pos.x.as_f32() - ox) / bw;
                 let fy = (pos.y.as_f32() - oy) / bh;
-                if !(0.0..=1.0).contains(&fx) || !(0.0..=1.0).contains(&fy) {
-                    return; // 落在工具条/HUD 上，不要当成远端点击
+                // 夹到画面里，不要丢：宁可点偏一点，也别让用户觉得“没反应”。
+                // 首次把原始数字打出来，现场就能判断是“没点到画面上”还是“换算错了”。
+                if !self.mapped_once {
+                    self.mapped_once = true;
+                    tracing::info!(
+                        px = pos.x.as_f32(),
+                        py = pos.y.as_f32(),
+                        ox = ox,
+                        oy = oy,
+                        bw = bw,
+                        bh = bh,
+                        fx = fx,
+                        fy = fy,
+                        rw,
+                        rh,
+                        "会话：鼠标映射（窗口到画面）"
+                    );
                 }
                 (
-                    (fx * rw as f32).clamp(0.0, rw as f32 - 1.0) as i32,
-                    (fy * rh as f32).clamp(0.0, rh as f32 - 1.0) as i32,
+                    (fx.clamp(0.0, 1.0) * rw as f32).clamp(0.0, rw as f32 - 1.0) as i32,
+                    (fy.clamp(0.0, 1.0) * rh as f32).clamp(0.0, rh as f32 - 1.0) as i32,
                 )
             }
             None => {
@@ -1860,6 +1882,7 @@ mod tests {
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            mapped_once: false,
             fps: None,
             stats_at: None,
             stats_frames: 0,
@@ -1913,6 +1936,7 @@ mod tests {
             last_clip_hash: None,
             conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
             image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
+            mapped_once: false,
             fps: None,
             stats_at: None,
             stats_frames: 0,
