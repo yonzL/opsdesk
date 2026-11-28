@@ -194,3 +194,14 @@ summary: arrived=14.2/s sent=37/s
 - **过期丢弃与补发释放已落地**（`1b28399`）：待发 move 超过 2 s 就丢弃，改发左/右/中键 up，照 airHand 的做法防粘键。
 - **断网 2 s 的实测还没做**。要掐断链路，本机回环要临时加删防火墙规则（需管理员），VM 上同理；用 `Suspend-Process` 挂起被控端进程两秒也能造出同样的读取停顿，但那条路径要人工在会话里动鼠标才触发过期判定，属于下一轮的事。
 - **"RTT 改服务端 1 Hz 自测"不必要**。读 `crates/opsdesk-service/src/runtime.rs:502`：服务端只在收到 `Ping` 时回 `Pong`，自己不发起；`HostStats` 的字段是 `max_fps / actual_fps / accepted_max_kbps / capture_ms / encode_ms / drop_frames / codec`，不带 RTT。RustDesk 做服务端自测是因为它的客户端没有定时器，而我们的客户端本来就在按拍发 `Ping`——HUD 的 98 ms 就是这个往返。要让服务端也测，只能新增消息，而 `aerlyn-wire` 已冻结。
+
+### 过期即释放：机制已验（本机回环，2026-11-28）
+
+同一台本地被控端（`127.0.0.1:21180`）、同一个探针，只改过期窗口：
+
+| 条件 | `inject.step` 末行 | 说明 |
+|---|---|---|
+| `OPSDESK_STALE_INPUT_MS=0`（每帧都算过期） | `applied=3 failed=0` | move 被丢弃，改发左/右/中三键 up，三次都注入 |
+| 默认 2000 ms（未过期） | `applied=1 failed=0` | move 照常注入 |
+
+`err=18` 是 `SendInput` 之后残留的 `ERROR_NO_MORE_FILES`，与注入结果无关。真实链路中断两秒（对端消失）走的是重连路径，不在本条范围内。

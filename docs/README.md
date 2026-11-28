@@ -36,7 +36,7 @@
 - [决策清单](design/decisions.md)：每条的结论与被推翻的写法
 - [命名](design/naming.md)
 - [密钥与权限模型](design/permission-model.md)
-- 经验沉淀：[通用性与演化](design/lessons-generality.md)、[输入剪贴板与文件](design/lessons-input-clipboard-file.md)、[媒体与 QoS](design/lessons-media-qos.md)、[传输与会话](design/lessons-transport-session.md)
+- 经验沉淀：[通用性与演化](design/lessons-generality.md)、[输入剪贴板与文件](design/lessons-input-clipboard-file.md)、[媒体与 QoS](design/lessons-media-qos.md)、[传输与会话](design/lessons-transport-session.md)、[串流服务器 Sunshine](design/lessons-sunshine.md)
 
 ## 其他
 

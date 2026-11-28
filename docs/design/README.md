@@ -26,3 +26,4 @@
   - [输入、剪贴板与文件](lessons-input-clipboard-file.md)：键码、坐标、注入结果、剪贴板回环、块与续传
   - [媒体与 QoS](lessons-media-qos.md)：帧语义、编码协商、关键帧、脏区、多屏与 DPI
   - [传输与会话](lessons-transport-session.md)：版本协商、握手、降级、拥塞、链路测量
+  - [串流服务器 Sunshine](lessons-sunshine.md)：采集骨架、纹理直通、硬件编码、按需 IDR、输入与显示参数（M10 参考）
