@@ -60,16 +60,21 @@ pub fn attach() -> String {
         // 代理刚起来时第一次调用可能打不开输入桌面（桌面正在切换/权限还没生效），
         // 那一次会把 `Default` 当成答案，于是会话按 `All` 的包围盒建几何、
         // 之后抓到的却是主屏，控制端的解码器就永远对不上号。重试几次再放弃。
+        // 访问掩码照上游（RustDesk `inputDesktopSelected()`、TightVNC
+        // `DesktopSelector::getInputDesktop()`）给的那组具体权限，而不是
+        // `GENERIC_ALL`：对 `Winlogon` 桌面请求 GENERIC_ALL 会被拒，失败后我们
+        // 退化成"当前线程桌面 = Default"，于是安全桌面被误判成普通桌面——几何
+        // 按 All 报、帧却是主屏，控制端解不出画面。
         let mut input = OpenInputDesktop(
             DESKTOP_CONTROL_FLAGS(0),
             false,
-            DESKTOP_ACCESS_FLAGS(0x1000_0000),
+            DESKTOP_ACCESS_FLAGS(0x0001 | 0x0004 | 0x0008 | 0x0010 | 0x0040 | 0x0080 | 0x0100),
         );
         for attempt in 0..4 {
             input = OpenInputDesktop(
                 DESKTOP_CONTROL_FLAGS(0),
                 false,
-                DESKTOP_ACCESS_FLAGS(0x1000_0000),
+                DESKTOP_ACCESS_FLAGS(0x0001 | 0x0004 | 0x0008 | 0x0010 | 0x0040 | 0x0080 | 0x0100),
             );
             if input.is_ok() {
                 break;

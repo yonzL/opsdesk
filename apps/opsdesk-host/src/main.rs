@@ -277,8 +277,17 @@ async fn accept_loop<F>(
                 // 逐步留痕：这条路径曾在"删了请求却既没出图也没日志"的状态下卡住过，
                 // 光看日志缺哪一行推不出结论，所以每一步都落一个 marker 文件。
                 let step = inbox.join("grab.step");
+                // 追加而不是覆盖：排查安全桌面时"这一步走没走到、桌面叫什么"比
+                // 最后一步是什么更重要，覆盖写会把前面几步全抹掉。
                 let mark = |what: &str| {
-                    let _ = std::fs::write(&step, what.as_bytes());
+                    use std::io::Write as _;
+                    if let Ok(mut f) = std::fs::OpenOptions::new()
+                        .create(true)
+                        .append(true)
+                        .open(&step)
+                    {
+                        let _ = writeln!(f, "{what}");
+                    }
                 };
                 mark("received");
                 log::info!("grab: 收到请求");
@@ -287,6 +296,8 @@ async fn accept_loop<F>(
                 mark("host-built");
                 // 安全桌面只有会话里的进程抓得到；新实例要先挂到当前输入桌面。
                 let desk = opsdesk_host_core::win::desktop::attach();
+                let secure = opsdesk_host_core::win::desktop::is_secure(&desk);
+                mark(&format!("secure={secure}"));
                 log::info!("grab: 输入桌面 {desk}");
                 mark(&format!("desktop {desk}"));
                 let out = inbox.join("grab.png");
