@@ -297,7 +297,10 @@ async fn accept_loop<F>(
                 // 安全桌面只有会话里的进程抓得到；新实例要先挂到当前输入桌面。
                 let desk = opsdesk_host_core::win::desktop::attach();
                 let secure = opsdesk_host_core::win::desktop::is_secure(&desk);
-                mark(&format!("secure={secure}"));
+                let locked = opsdesk_host_core::win::desktop::console_locked();
+        let logon = opsdesk_host_core::win::desktop::at_logon_screen();
+        mark(&format!("logon={logon} secure={secure} locked={locked} lf={:#x}", opsdesk_host_core::win::desktop::LOCKED_LAST.load(core::sync::atomic::Ordering::Relaxed)));
+                mark(&format!("probe {} ", opsdesk_host_core::win::desktop::describe()).trim_end());
                 log::info!("grab: 输入桌面 {desk}");
                 mark(&format!("desktop {desk}"));
                 let out = inbox.join("grab.png");

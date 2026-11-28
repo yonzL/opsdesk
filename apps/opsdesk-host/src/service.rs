@@ -350,6 +350,14 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
 ///
 /// 1. 用 `spawn_session_agent` 把 host 拉进活动控制台会话（Session 1），让代理持有 QUIC 连接；
 /// 2. 盯着代理，退出了就重启；收到 `sc stop` 就把代理带走。
+/// 当前控制台会话号。守护循环每轮比一次，换会话就重投代理。
+fn console_session_id() -> u32 {
+    unsafe {
+        let id = windows::Win32::System::RemoteDesktop::WTSGetActiveConsoleSessionId();
+        if id == 0xFFFF_FFFF { 0 } else { id }
+    }
+}
+
 pub fn run_agent_supervisor(
     exe: &std::path::Path,
     args: &[String],
@@ -360,6 +368,9 @@ pub fn run_agent_supervisor(
     let inbox = inbox.to_path_buf();
     run(Box::new(move || {
         let mut current: Option<u32> = None;
+        // 代理所在的会话，与"当前控制台会话"分开记：控制台一换（注销、tsdiscon、
+        // 换人登录），旧代理就落在一个没人看的幽灵会话里，必须把它换掉。
+        let mut current_session: Option<u32> = None;
         let mut next_upgrade_scan = std::time::Instant::now()
             + std::time::Duration::from_secs(2);
         loop {
@@ -378,6 +389,19 @@ pub fn run_agent_supervisor(
                     std::process::exit(0);
                 }
             }
+            // 控制台会话换了就把旧代理收掉，让它在新会话里重起。
+            let console = console_session_id();
+            if let Some(old) = current_session {
+                if old != console && current.is_some() {
+                    if let Some(pid) = current.take() {
+                        log::warn!(
+                            "控制台会话从 {old} 换到 {console}，停掉旧代理 pid={pid} 并重投"
+                        );
+                        terminate(pid);
+                    }
+                    current_session = None;
+                }
+            }
             // 代理挂了（或第一次进来）就拉一个。
             let alive = current.map(|pid| is_alive(pid)).unwrap_or(false);
             if !alive {
@@ -388,6 +412,7 @@ pub fn run_agent_supervisor(
                     Ok(pid) => {
                         log::info!("会话代理已启动 pid={pid}");
                         current = Some(pid);
+                        current_session = Some(console);
                     }
                     Err(e) => {
                         log::warn!("拉起会话代理失败：{e}（5 秒后重试）");

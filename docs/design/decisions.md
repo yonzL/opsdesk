@@ -251,3 +251,13 @@
 **关键的一条操作纪律：先点焦点，再输入。** 第一次点击在锁屏上可能只起到"解除锁屏"的作用；目标框没有焦点时，后续 `Text`/`Key` 事件会被静默丢弃，而 `SendInput` 仍返回成功、也不报错。因此判据只能用 OS 状态（`qwinsta` 的 USERNAME）与会话内 `grab.png`，不能用返回值，也不能用外部截图工具。
 
 **已知缺口。** 会话中途桌面切换（登录成功后 `Winlogon` → `Default`）目前**不重发 `VideoReady`、不重建编码器**：几何留在建立时的 1024×768，画面会停住，重连才恢复。要补的话，在 `on_tick` 里比较 `input_desktop_secure()` 的返回值与建立时的记录，变了就重走 `start_video` 的协商（发 `VideoReady` + `CodecConfig`、重建编码器）。这条留在 `docs/known-issues.md` 里跟踪。
+
+### 7.11 安全桌面：判定、抓屏、输入
+
+**判定**：以桌面名为准（`Winlogon` / `Screen-saver` 即安全桌面），辅以会话锁状态与"当前会话有无登录用户"。带时钟的整屏不等于安全桌面——它是空闲锁屏，画在用户自己的桌面上。
+
+**抓屏**：安全桌面上只能 GDI（`BitBlt` + `CAPTUREBLT`），且必须在没有窗口的线程上先 `SetThreadDesktop`；DXGI 在安全桌面上拿不到内容。
+
+**输入**：`SendInput` 需要目标桌面的写访问（`DESKTOP_CREATEWINDOW` + `GENERIC_WRITE`），否则 `ERROR_ACCESS_DENIED`；`Ctrl+Alt+Del` 走服务端的 SAS 通道（`send_sas`），不靠模拟键盘。
+
+**会话**：代理必须跟随 `WTSGetActiveConsoleSessionId()`。控制台换会话（注销 / `tsdiscon` / 换人登录）后旧代理所在的会话不再面对屏幕，输入看起来"发出去了但没反应"。

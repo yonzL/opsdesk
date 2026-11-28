@@ -184,8 +184,38 @@ pub fn to_inputs(ev: &InputEvent) -> Option<Vec<INPUT>> {
     })
 }
 
-/// 注入一批事件，返回成功条数与失败条数。
+
+/// 注入入口：在安全桌面上必须换到一个无窗口线程里先切桌面再发。
 pub fn inject(events: &[InputEvent]) -> (u32, u32) {
+    let switch = crate::win::desktop::needs_switch();
+    let r = if switch {
+        let owned: Vec<InputEvent> = events.to_vec();
+        match crate::win::desktop::on_input_desktop(move || inject_inner(&owned)) {
+            Some(r) => r,
+            None => (0, events.len() as u32),
+        }
+    } else {
+        inject_inner(events)
+    };
+    // 安全桌面上没有日志可看（代理不写文件），把关键三件事落到 exe 同级。
+    let line = format!(
+        "needs_switch={switch} desktop={} applied={} failed={} err={}\n",
+        crate::win::desktop::current_name(),
+        r.0,
+        r.1,
+        unsafe { windows::Win32::Foundation::GetLastError().0 }
+    );
+    let mut p = crate::paths::exe_dir();
+    p.push("inject.step");
+    use std::io::Write as _;
+    if let Ok(mut f) = std::fs::OpenOptions::new().create(true).append(true).open(&p) {
+        let _ = f.write_all(line.as_bytes());
+    }
+    r
+}
+
+/// 注入一批事件，返回成功条数与失败条数。
+fn inject_inner(events: &[InputEvent]) -> (u32, u32) {
     // 登录界面/锁屏时输入桌而是 `Winlogon`：不挂上去，`SendInput` 一个事件都送不进去。
     let _ = crate::win::desktop::attach();
     let mut applied = 0u32;

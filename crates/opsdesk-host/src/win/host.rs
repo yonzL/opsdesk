@@ -205,8 +205,7 @@ impl HostBackend for Win32Host {
     }
 
     fn input_desktop_secure(&mut self) -> bool {
-        let desk = super::desktop::attach();
-        super::desktop::is_secure(&desk)
+        super::desktop::secure_now()
     }
 
     fn capture(&mut self, sel: DisplaySelector) -> Result<Frame, HostError> {

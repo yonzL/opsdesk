@@ -15,6 +15,18 @@ use crate::HostError;
 
 /// 抓一个矩形（`left`/`top` 可为负——副屏在主屏左侧时就是这样）。
 pub fn capture_region(left: i32, top: i32, width: i32, height: i32, display_id: u8) -> Result<Frame, HostError> {
+    if super::desktop::needs_switch() {
+        return match super::desktop::on_input_desktop(move || {
+            capture_region_inner(left, top, width, height, display_id)
+        }) {
+            Some(r) => r,
+            None => Err(HostError::NoDesktop),
+        };
+    }
+    capture_region_inner(left, top, width, height, display_id)
+}
+
+fn capture_region_inner(left: i32, top: i32, width: i32, height: i32, display_id: u8) -> Result<Frame, HostError> {
     if width <= 0 || height <= 0 {
         return Err(HostError::NoDesktop);
     }
