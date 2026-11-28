@@ -263,10 +263,38 @@ pub fn at_logon_screen() -> bool {
     session_user().is_none()
 }
 
+/// **只问不切**：输入桌面现在叫什么。
+///
+/// 不能用 `attach()` 的结果来判断"是否安全桌面"——`attach()` 要先
+/// `SetThreadDesktop` 才能读到名字，而会话进程为剪贴板监听在 `Default` 上
+/// 建过窗口，那次切换必然失败，于是它退回"当前桌面 = Default"，
+/// 安全桌面就被误判成普通桌面：几何按 `All` 报 1920×480、抓到的却是主屏
+/// 1024×768，控制端一帧都解不出来。上游 `rustdesk/src/platform/windows.cc:313`
+/// 的 `inputDesktopSelected()` 也只做"打开输入桌面、读名字、比名字"，不依赖切换。
+pub fn input_desktop_name() -> Option<String> {
+    unsafe {
+        match OpenInputDesktop(
+            DESKTOP_CONTROL_FLAGS(0),
+            false,
+            DESKTOP_ACCESS_FLAGS(0x0001 | 0x0002 | 0x0004 | 0x0008 | 0x0080 | 0x0100 | 0x4000_0000),
+        ) {
+            Ok(h) => {
+                let name = desktop_name(h);
+                let _ = CloseDesktop(h);
+                Some(name)
+            }
+            Err(_) => None,
+        }
+    }
+}
+
 /// 当前是否处在需要"单屏 + GDI"的安全桌面状态下。
-/// 三个来源任一成立即可：桌面名是安全桌面、控制台会话已锁。
+///
+/// 判据按**输入桌面的名字**来（问不到才退回线程桌面名），再加上"控制台已锁"
+/// 与"没人登录"两条会话状态。名字这条路不依赖任何线程切换是否成功。
 pub fn secure_now() -> bool {
-    is_secure(&current_desktop_name()) || console_locked() || at_logon_screen()
+    let name = input_desktop_name().unwrap_or_else(current_desktop_name);
+    is_secure(&name) || console_locked() || at_logon_screen()
 }
 
 #[cfg(test)]

@@ -27,6 +27,11 @@ pub const MAX_SESSIONS: usize = 4;
 static SESSIONS: Mutex<Vec<(String, AnyWindowHandle)>> = Mutex::new(Vec::new());
 
 /// 屏幕显示方式：只显示一块屏 / 所有屏拼在一起。
+///
+/// 默认是**单屏**：多显示器机器上 `All` 是按各屏包围盒抓的，而包围盒只能走 GDI
+/// （`d.id == 0` 没有对应的 DXGI 输出），实测 3072×768 的包围盒一次 88–101 ms，
+/// 三屏时整链掉到 1–10 fps，画面基本不可用。单屏走 DXGI，2–4 ms。
+/// 需要同时看多屏时在工具条上切「所有屏」，那是 V2 的事（多路流）。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum Monitors {
     Single,
@@ -295,7 +300,7 @@ impl SessionWindow {
             target: target.clone(),
             key_name,
             intent,
-            monitors: Monitors::All,
+            monitors: Monitors::Single,
             scale: Scale::Fit,
             connected: false,
             control: None,
@@ -1811,7 +1816,7 @@ mod tests {
             target: "10.0.0.7:21118".into(),
             key_name: String::new(),
             intent: Intent::Control,
-            monitors: Monitors::All,
+            monitors: Monitors::Single,
             scale: Scale::Fit,
             connected: false,
             control: None,
@@ -1864,7 +1869,7 @@ mod tests {
             target: "t".into(),
             key_name: "值班密钥".into(),
             intent: Intent::Monitor,
-            monitors: Monitors::All,
+            monitors: Monitors::Single,
             scale: Scale::Fit,
             connected: false,
             control: None,

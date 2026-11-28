@@ -337,6 +337,7 @@ fn serve_conn_inner<B: HostBackend>(
     audit: Option<opsdesk_service::audit::Audit>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let peer = conn.remote_address().to_string();
+    log::info!("接入 {peer}");
     let mut plane = PlaneConnection::accept(conn, handle)?;
     let verifier = KeyVerifier::new(roles);
     let session = aerlyn_wire::server_handshake(&mut plane, cfg, &verifier)

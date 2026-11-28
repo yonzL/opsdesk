@@ -38,6 +38,12 @@ const UPGRADE_SCAN: Duration = Duration::from_secs(2);
 /// 所以这里放松到 2 秒——静止 10 秒的编码调用因此不超过 5 次。
 const STILL_RESEND: Duration = Duration::from_millis(2000);
 
+/// 安全桌面（锁屏 / 登录界面 / UAC）上静止帧的重发间隔。
+///
+/// 那几张画面天然是静止的，2 秒补一帧会让人以为"连上了但没反应"；
+/// 250 ms 足以看见光标的每次移动与输入回显，而编码一帧只要 8–28 ms。
+const SECURE_STILL_RESEND: Duration = Duration::from_millis(250);
+
 /// 协议允许的单条 `FileList.limit` 上限。
 const FILE_LIST_LIMIT_MAX: u32 = 2000;
 
@@ -1429,9 +1435,15 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         let arrival = self.backend.arrival_implies_change(v.display);
         let still = !arrival && self.still_prev.as_deref() == Some(fitted.pixels.as_slice());
         if still {
+            // 安全桌面静止时补帧要勤得多，见 `SECURE_STILL_RESEND`。
+            let resend = if self.video_secure {
+                SECURE_STILL_RESEND
+            } else {
+                STILL_RESEND
+            };
             let resend_due = self
                 .still_last_sent
-                .map_or(false, |t| now.duration_since(t) < STILL_RESEND);
+                .map_or(false, |t| now.duration_since(t) < resend);
             if resend_due {
                 v.note_skipped(now);
                 self.rate_skipped += 1;
