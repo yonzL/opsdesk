@@ -132,3 +132,17 @@ summary: arrived=14.2/s sent=37/s
 `--probe-monitor 0` 是所有屏的包围盒，**只能走 GDI**（包围盒不对应任何 DXGI 输出，抓屏 40–66 ms，帧率掉到 13–26 fps）；要测编码链路的真实上限就用 `--probe-monitor 1` 之类的单屏，那条路走 DXGI。
 
 控制端 HUD 显示的分辨率、帧率、码率、RTT 来自 `LinkEvent::Stats`，与被控端日志同源。
+
+## 输入不丢的实测（2026-11-28，VM 192.168.78.134）
+
+判据：连点 N 次，被控端 `inject.step` 里 `applied` 的总和等于发送的点击数，且没有 `failed=1`。
+
+做法：连跑 20 轮 `opsdesk-client.exe --input-probe --addr 192.168.78.134:21118 --key target/vmlogon/control.key --click --x 512 --y 440`（每轮一次完整握手 + 一对 down/up），然后从 VM 取回 `C:\opsDesk\inject.step` 统计。
+
+| 项 | 值 |
+|---|---|
+| 发送轮数 | 20 |
+| `applied=2 failed=0` 行数 | 22（含此前两轮留下的 2 行） |
+| `failed=1` 行数 | 0 |
+
+结论：这一轮 20 次点击全部落地，没有一次被丢，也没有 `ERROR_ACCESS_DENIED`。输入平层的容量与策略这一层不再静默丢事件（`9c00889`：满队返回 `WouldBlock`，不再挤掉最旧）。轮数受限于每轮 1 秒握手，不是节流；要压满 4096 的容量需要有长连接的压测客户端。
