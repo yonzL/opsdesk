@@ -136,3 +136,10 @@ Win11 虚拟机（3 显示器；服务以 `LocalSystem` 跑，代理用 SYSTEM �
 
 取图方式：把 `grab.request` 放进收件目录，代理在自己的会话里抓一张主屏 PNG 到 `grab.png`。安全桌面只有**会话内的进程**抓得到，从 SSH 或服务里抓必然 `NoDesktop`。
 
+### 结论补丁（同日第二轮实测）
+
+- **带时钟的整屏不等于安全桌面**。Win11 的空闲锁屏画在用户自己的 `Default` 上（`desktop=Default`、`SessionFlags=0`、`WTSUserName` 非空），一点输入就消失。只有 `desktop=Winlogon` 才是真安全桌面。
+- **抓屏与注入必须跑在没有窗口的线程上**。会话进程为剪贴板监听在 `Default` 建过消息窗口（`win/clipwatch.rs`），`SetThreadDesktop` 之后必然失败；`capture.rs` 与 `input.rs` 现在都在 `needs_switch()` 为真时把工作丢进 `desktop::on_input_desktop()` 起的临时线程。改完实测 `ready : 1024x768`、`frames=58`、`9.7 fps`。
+- **桌面句柄要带写权限**。`OpenInputDesktop` 掩码加 `0x0002`(CREATEWINDOW) 与 `0x4000_0000`(GENERIC_WRITE) 之后 `SendInput` 才被接受：之前 `applied=0 failed=1 err=5`（`ERROR_ACCESS_DENIED`），之后 `applied=2 failed=0`。
+- **代理要跟随控制台会话**。`tsdiscon`/注销会让控制台换会话号；服务守护循环每轮比对 `WTSGetActiveConsoleSessionId()`，变了就停旧代理、往新会话重投。否则输入会打给没人看的幽灵会话（表现为"发出去了但屏幕没反应"）。
+- 排查 marker：`<exe>\inject.step` 每次注入追加 `needs_switch=… desktop=… applied=… failed=… err=…`。
