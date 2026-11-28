@@ -153,6 +153,10 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub last_encode_ms: u16,
     /// 本次会话协商到的码率上限（`VideoConfig.max_kbps`），只用于 `HostStats`。
     pub video_kbps: u32,
+    /// 建立这次会话时，输入桌面是否安全桌面（Winlogon/锁屏/UAC）。
+    pub video_secure: bool,
+    /// 建立会话时用的那份配置，用来在桌面切换后原样再来一次协商。
+    pub video_cfg: Option<aerlyn_wire::VideoConfig>,
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 被控端权威审计。`None` 表示不记（测试与前台调试默认不落地）。
@@ -212,6 +216,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             last_capture_ms: 0,
             last_encode_ms: 0,
             video_kbps: 0,
+            video_secure: false,
+            video_cfg: None,
             rate_skipped: 0,
             force_idr: false,
             audit: None,
@@ -1114,14 +1120,14 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
 
         // 会话几何在这里一次定死：安全桌面（登录界面 / 锁屏 / UAC）只有一块屏在工作，
         // 报 `All` 的包围盒会让控制端按错误的尺寸建解码器，帧到了也出不来图。
-        let display = if self.backend.input_desktop_secure() {
+        let secure = self.backend.input_desktop_secure();
+        let display = if secure {
             DisplaySelector::Primary
         } else {
             selector_from_u8(cfg.display)
         };
-        if self.backend.input_desktop_secure() && !matches!(display, DisplaySelector::Primary) {
-            log::info!("安全桌面：强制按主屏采集");
-        }
+        self.video_secure = secure;
+        self.video_cfg = Some(cfg.clone());
         let frame = match self.backend.capture(display) {
             Ok(f) => f,
             Err(err) => {
@@ -1304,6 +1310,20 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     }
 
     pub fn on_tick(&mut self) -> Result<TickOutcome, ServiceError> {
+        // 桌面在会话中途切换（登录成功后 Winlogon → Default，或反过来锁屏）会让
+        // 建立时定下的几何失效：控制端还按旧尺寸解码，帧到了也出不来。这里只做
+        // 一件事——发现切换就带着原来的配置重新走一遍协商（重发 VideoReady +
+        // CodecConfig，重建编码器），然后让这一拍空转。
+        if self.video.is_some() && self.backend.input_desktop_secure() != self.video_secure {
+            let switched_to = if self.video_secure { "Default" } else { "Winlogon" };
+            log::info!("输入桌面切到 {switched_to}，按新桌面重新协商视频");
+            if let Some(cfg) = self.video_cfg.clone() {
+                if let Err(e) = self.start_video(cfg) {
+                    log::warn!("桌面切换后重新协商失败：{e:?}");
+                }
+            }
+            return Ok(TickOutcome::NotDue);
+        }
         let now = Instant::now();
         // 每秒一次的实测帧率。分段表说明"每帧花在哪"，这里说明"每秒真的出了几帧"。
         if now.duration_since(self.rate_start) >= Duration::from_secs(1) {
