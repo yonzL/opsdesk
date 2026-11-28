@@ -618,6 +618,8 @@ fn run_session(
     // 里键盘与点击永远 urgent），目的是让"手在动"不占用"手在点"的带宽与排队时间。
     let mut pending_move: Option<(aerlyn_wire::InputBatch, std::time::Instant)> = None;
     const MOVE_INTERVAL: Duration = Duration::from_millis(8);
+/// 超过这个时间的待发输入就算过期：丢掉它并补一次"释放所有按键"。
+const STALE_INPUT: Duration = Duration::from_secs(2);
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -696,10 +698,31 @@ fn run_session(
                 }
             }
         }
-        if let Some((_, at)) = pending_move.as_ref() {
-            if at.elapsed() >= MOVE_INTERVAL {
+        let move_age = pending_move.as_ref().map(|(_, at)| at.elapsed());
+        if let Some(age) = move_age {
+            if age >= MOVE_INTERVAL {
                 if let Some((batch, _)) = pending_move.take() {
-                    let _ = session.send_input(&batch);
+                    // 过期就不再补发：两秒前的位置现在发出去只会把光标拽回去。
+                    // 照 airHand 的做法改成补一次"释放所有按键"，避免卡住时把
+                    // 某个 down 留在被控端（粘键）。
+                    if age >= STALE_INPUT {
+                        let release = aerlyn_wire::InputBatch {
+                            seq: batch.seq,
+                            ts_us: batch.ts_us,
+                            monitor: batch.monitor,
+                            events: (0..3)
+                                .map(|button| aerlyn_wire::data::InputEvent::Button {
+                                    button,
+                                    down: false,
+                                    x: 0,
+                                    y: 0,
+                                })
+                                .collect(),
+                        };
+                        let _ = session.send_input(&release);
+                    } else {
+                        let _ = session.send_input(&batch);
+                    }
                 }
             }
         }
