@@ -613,6 +613,11 @@ fn run_session(
     // 状态是 (seq, format, 全部字节, 已发字节, 已确认字节, 对方给的在途额度)。
     let mut clip_up: Option<(u32, u16, Vec<u8>, usize, usize, usize)> = None;
     let mut clip_up_seq: u32 = 0;
+    // 只含移动的批次合并成"最新位置"，最多 8 ms 发一次；点击、滚轮、键盘立即发。
+    // airHand 就是这么分的（`input.ts` 的 `MOVE_INTERVAL_MS = 8`，`enqueue(events, urgent)`
+    // 里键盘与点击永远 urgent），目的是让"手在动"不占用"手在点"的带宽与排队时间。
+    let mut pending_move: Option<(aerlyn_wire::InputBatch, std::time::Instant)> = None;
+    const MOVE_INTERVAL: Duration = Duration::from_millis(8);
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -632,11 +637,28 @@ fn run_session(
                     }
                 }
                 LinkCommand::Input(batch) => {
-                    if let Err(e) = session.send_input(&batch) {
-                        let _ = evt_tx.send(LinkEvent::Closed {
-                            reason: format!("输入发送失败：{e:?}"),
+                    let move_only = !batch.events.is_empty()
+                        && batch.events.iter().all(|e| {
+                            matches!(
+                                e,
+                                aerlyn_wire::data::InputEvent::Move { .. }
+                                    | aerlyn_wire::data::InputEvent::MoveRel { .. }
+                            )
                         });
-                        return;
+                    if move_only {
+                        // 覆盖而不是排队：只要最新的位置，旧的没有保留价值。
+                        pending_move = Some((batch, std::time::Instant::now()));
+                    } else {
+                        // 点击/键盘之前先把待发的移动清掉，保证落点是最新的光标位置。
+                        if let Some((pending, _)) = pending_move.take() {
+                            let _ = session.send_input(&pending);
+                        }
+                        if let Err(e) = session.send_input(&batch) {
+                            let _ = evt_tx.send(LinkEvent::Closed {
+                                reason: format!("输入发送失败：{e:?}"),
+                            });
+                            return;
+                        }
                     }
                 }
                 LinkCommand::Clipboard { format, bytes } => {
@@ -671,6 +693,13 @@ fn run_session(
                     log::info!("剪贴板上行：发出 offer seq={seq} bytes={}", bytes.len());
                     // 已确认字节从 0 起，额度 0 也要先建状态——accept 到了才开始送。
                     clip_up = Some((seq, format, bytes, 0, 0, 0));
+                }
+            }
+        }
+        if let Some((_, at)) = pending_move.as_ref() {
+            if at.elapsed() >= MOVE_INTERVAL {
+                if let Some((batch, _)) = pending_move.take() {
+                    let _ = session.send_input(&batch);
                 }
             }
         }
