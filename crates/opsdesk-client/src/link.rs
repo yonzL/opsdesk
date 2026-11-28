@@ -619,7 +619,21 @@ fn run_session(
     let mut pending_move: Option<(aerlyn_wire::InputBatch, std::time::Instant)> = None;
     const MOVE_INTERVAL: Duration = Duration::from_millis(8);
 /// 超过这个时间的待发输入就算过期：丢掉它并补一次"释放所有按键"。
-const STALE_INPUT: Duration = Duration::from_secs(2);
+///
+/// 正常是 2 秒。`OPSDESK_STALE_INPUT_MS` 只为验证这条路径而存在：设成 0 时
+/// 每一帧 move 都算过期，被控端 `inject.step` 里应当只看到按键释放、看不到
+/// move。
+fn stale_input() -> Duration {
+    use std::sync::OnceLock;
+    static CACHED: OnceLock<Duration> = OnceLock::new();
+    *CACHED.get_or_init(|| {
+        std::env::var("OPSDESK_STALE_INPUT_MS")
+            .ok()
+            .and_then(|v| v.parse::<u64>().ok())
+            .map(Duration::from_millis)
+            .unwrap_or(Duration::from_secs(2))
+    })
+}
     loop {
         while let Ok(cmd) = cmd_rx.try_recv() {
             match cmd {
@@ -705,7 +719,7 @@ const STALE_INPUT: Duration = Duration::from_secs(2);
                     // 过期就不再补发：两秒前的位置现在发出去只会把光标拽回去。
                     // 照 airHand 的做法改成补一次"释放所有按键"，避免卡住时把
                     // 某个 down 留在被控端（粘键）。
-                    if age >= STALE_INPUT {
+                    if age >= stale_input() {
                         let release = aerlyn_wire::InputBatch {
                             seq: batch.seq,
                             ts_us: batch.ts_us,
