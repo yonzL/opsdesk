@@ -1251,13 +1251,36 @@ impl SessionWindow {
         if rw == 0 || rh == 0 {
             return;
         }
-        // 用窗口尺寸近似画面区（画面区占窗口绝大部分，误差可接受；
-        // 精确映射需要 canvas 记录矩形，留待后续）
-        let win = window.viewport_size();
-        let ww = win.width.as_f32().max(1.0);
-        let wh = win.height.as_f32().max(1.0);
-        let x = (pos.x.as_f32() * rw as f32 / ww).clamp(0.0, rw as f32 - 1.0) as i32;
-        let y = (pos.y.as_f32() * rh as f32 / wh).clamp(0.0, rh as f32 - 1.0) as i32;
+        // 按**画面区**的矩形换算，不能用窗口尺寸：窗口上方有工具条与 HUD，
+        // 用窗口高度会把每一次点击整体下移几十像素，落点全错（表现为
+        // "点了没反应、密码框拿不到焦点"）。矩形由 canvas 在绘制时写进
+        // `image_bounds`，拿不到时才退回窗口尺寸。
+        let (x, y) = match self.image_bounds.get() {
+            Some(b) => {
+                let ox = b.origin.x.as_f32();
+                let oy = b.origin.y.as_f32();
+                let bw = b.size.width.as_f32().max(1.0);
+                let bh = b.size.height.as_f32().max(1.0);
+                let fx = (pos.x.as_f32() - ox) / bw;
+                let fy = (pos.y.as_f32() - oy) / bh;
+                if !(0.0..=1.0).contains(&fx) || !(0.0..=1.0).contains(&fy) {
+                    return; // 落在工具条/HUD 上，不要当成远端点击
+                }
+                (
+                    (fx * rw as f32).clamp(0.0, rw as f32 - 1.0) as i32,
+                    (fy * rh as f32).clamp(0.0, rh as f32 - 1.0) as i32,
+                )
+            }
+            None => {
+                let win = window.viewport_size();
+                let ww = win.width.as_f32().max(1.0);
+                let wh = win.height.as_f32().max(1.0);
+                (
+                    (pos.x.as_f32() * rw as f32 / ww).clamp(0.0, rw as f32 - 1.0) as i32,
+                    (pos.y.as_f32() * rh as f32 / wh).clamp(0.0, rh as f32 - 1.0) as i32,
+                )
+            }
+        };
 
         let event = if button == 255 {
             opsdesk_client::InputEvent::Move { x, y }
