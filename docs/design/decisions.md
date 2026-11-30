@@ -195,8 +195,7 @@
 `crates/opsdesk-identity/src/openssh.rs`，允许行首选项（`no-pty ssh-ed25519 ...` 这种）
 与 `#` 注释，别家算法的行直接跳过而不是报错——运维从别处 copy 进来一坨也不会让服务起不来。
 
-**授权来源有两个，合并而不是覆盖**：安装脚本写进服务命令行的 `--control` / `--monitor`
-（装机时那几把），加上 `authorized_keys` 里运维后加的。`Roles::absorb` 做去重合并，
+**授权来源有两个，合并而不是覆盖**：安装脚本写进 `keys\control_authorized_keys` / `keys\monitor_authorized_keys` 的那几把（包里的 `defaultControl.pub` / `defaultMonitor.pub`），加上运维后加的。`Roles::absorb` 做去重合并，
 同一把钥匙同时出现在两处只算一把；同一把钥匙同时写进两个用户的文件会被 `overlaps()`
 拒绝启动（K3）——一个人不能既是控制又是监视。
 

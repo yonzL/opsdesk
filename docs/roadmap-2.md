@@ -29,8 +29,8 @@ supersedes: docs/roadmap.md
 
 ### V1 收尾
 
-- **R1 代理日志** — 依据：`lessons-sunshine.md` I20（单次 I/O 错误杀死后台线程后日志静默消失）。根因：服务投递代理时没把 `--session-agent` 拼进命令行，代理 `logfile::init(false)` 只写 stderr、被 SCM 丢掉。已修：`service::agent_cmdline` 补上该开关；服务与代理写同一个 `logs\opsdesk-host.<日期>.log`，每行单次 `write_all`（追加写只保证单次写原子）。
-  验收：一次会话结束后日志里有 `session`/`video tick` 行。
+- **R1 代理日志** — 依据：`lessons-sunshine.md` I20（单次 I/O 错误杀死后台线程后日志静默消失）。根因：服务投递代理时没把 `--session-agent` 拼进命令行，代理 `logfile::init(false)` 只写 stderr、被 SCM 丢掉。已修：`service::agent_cmdline` 补上该开关；代理写 `logs\opsdesk-host.agent.<pid>.log`（与服务按天切的日志分开，一个文件一个写者），每行单次 `write_all`。
+  验收：一次会话结束后代理日志里有 `session`/`video tick` 行。
 - **R2 设置窗口 DPI** — 依据：`known-issues` 第 5 条。
   验收：150% 缩放下「常规 / 密钥 / 审计」三个子页各有 ≥ 1 个可交互控件完整可见（截图比对），窗口 820×560 内无内容被裁切。
 - **R3 真实断网 2 s** — 依据：goal-5566cf04 ④ 只验了机制。

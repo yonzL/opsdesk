@@ -10,8 +10,8 @@
 
 | 脚本 | 用在 | 做什么 |
 |---|---|---|
-| `0_生成默认密钥对.bat` | 被控端 | 覆盖重建 `keys\defaultControl.*` / `defaultMonitor.*` |
-| `1_受控端安装.bat` | 被控端 | 停删旧服务 → 生成本机身份 → 合并授权文件 → `icacls` 给 `LocalSystem` → `sc create/start` → 按程序加防火墙规则 |
+| `0_生成默认密钥对.bat` | **运维机**（跑一次） | 生成 `keys\defaultControl.*` / `defaultMonitor.*`；只把两个 `.pub` 拷进分发目录，私钥留在运维机 |
+| `1_受控端安装.bat` | 被控端 | 检查控制公钥（缺了退出 7）→ 合并授权文件 → 把目录 owner 与 DACL 收紧到 `Administrators` / `SYSTEM` → `sc create/start` → 按程序加防火墙规则 |
 | `1_受控端卸载.bat` | 被控端 | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 |
 | `install-client.bat` | 控制端 | 把「连哪台被控端」写进目录，双击即连 |
 | `uninstall-client.bat` | 控制端 | 清掉控制端的配置 |
@@ -20,7 +20,7 @@
 
 被控端装完不出现界面，只注册一个服务；控制端只装界面程序。
 
-生产部署是**人工把整个目录放好**，位置固定二选一：`C:\opsDesk\` 或 `D:\opsDesk\`（系统盘紧张就放 D 盘，两者行为完全相同）。同一台机器可以两端都装（联调时就这么用），但现场铺开时一台只装一个角色。
+生产部署是**人工把整个目录放好**，位置固定二选一：`C:\opsDesk\` 或 `D:\opsDesk\`（系统盘紧张就放 D 盘，两者行为完全相同）。同一台机器可以两端都装（联调时就这么用），但现场铺开时一台只装一个角色；被控端安装会把目录 ACL 收紧到 `SYSTEM` + `Administrators`，所以两端同机时控制端要放在另一个目录（非提权的普通会话打不开被控端那个目录）。
 
 **不装到 `C:\Program Files\`**，原因有三条：
 
@@ -63,9 +63,11 @@ keys\
 
 所以重跑 `0_` 换掉默认密钥之后，再跑一次安装脚本就把旧公钥的行换掉了，第三方公钥不受影响。
 
-目录权限在授权写完**之后**收紧：`icacls "<目录>." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T`，失败就中止。`state\` / `inbox\` / `logs\` 由服务或代理创建时继承这套 ACL。
+目录权限在授权写完**之后**收紧：先把 owner 换成 `Administrators`（`icacls /setowner`，因为 NTFS 的 owner 永远隐含 `WRITE_DAC`，不换的话原来的创建者能把自己再加回去），再 `icacls "<目录>." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T`；任一步失败就中止。`state\` / `inbox\` / `logs\` 由服务或代理创建时继承这套 ACL。
 
-退出码：`2` 找不到 exe、`5` 不是管理员、`6` 服务没起来、`7` 没有控制公钥、`8` 收紧 ACL 失败、`9` 写授权文件失败——分发工具按非零即失败处理。
+> 收紧之后，**非提权**的普通会话（包括 UAC 过滤令牌下的本地管理员）打不开这个目录。同一台机器既装被控端又跑控制端时，控制端要放在另一个目录。
+
+退出码：`2` 找不到 exe、`4` 注册服务失败、`5` 不是管理员、`6` 服务没起来、`7` 没有控制公钥、`8` 收紧 owner/ACL 失败、`9` 写授权文件失败、`10` 目录里还留着私钥——分发工具按非零即失败处理。
 
 ## 被控端：两个用户与授权（1.2.0 起）
 
@@ -80,7 +82,7 @@ keys\
 同理：钥匙放进哪个用户的文件，它就拥有那个用户的权限。解析容忍 `#` 注释、行首选项与别家算法
 的行（跳过不报错），所以从别处整段粘进来不会让服务起不来。
 
-安装时这两份文件已经随包发布（内含 `defaultControl` / `defaultMonitor`），安装脚本还会把本机生成的身份公钥合并进去——"装完就能连"靠的是这一条，不依赖手工抄指纹。
+安装时这两份文件来自包里的 `keys\defaultControl.pub`（以及存在时的 `defaultMonitor.pub`），安装脚本把它们写进去——“装完就能连”指的就是**这一把**。用 `install-client.bat` 或设置窗另生成的控制密钥不在这两份里，要自己追加（见下面“加人分三步”）；没追加的连接会被被控端拒绝（`known-issues` 第 8 条）。
 
 加人分三步：
 
@@ -133,8 +135,15 @@ sc.exe stop opsdesk-host & net start opsdesk-host
    C:\opsDesk\1_受控端安装.bat
    ```
 
-   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`7` 缺公钥、`8` 收紧 ACL 失败、`9` 写授权失败，都是“没装上”，分发工具必须按非零判失败。
+   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败、`10` 目录里还有私钥，都是“没装上”，分发工具必须按非零判失败。
 2. **用 `opsdesk-host.exe --install-hint` 生成 `sc.exe` 命令**：打印出完整的 `sc create`（带 `--bind` / `--port` / `--state` / `--inbox`），复制到远程执行。
+
+   `--install-hint` **不做**收紧 ACL 与授权，走这条路时得自己补：
+
+   ```bat
+   icacls "C:\opsDesk." /setowner *S-1-5-32-544 /T /C /Q
+   icacls "C:\opsDesk." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q
+   ```
 
 两条路都要人手工绑授权：把控制端的 `keys\control.pub` 那一行追加到 `keys\control_authorized_keys`（或 `--authorize`）。服务命令行不再带 `--control`。
 

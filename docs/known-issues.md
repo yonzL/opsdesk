@@ -17,7 +17,7 @@
 | 7 | ~~锁屏时 `is_secure()` 仍报 false~~（那是空闲锁屏，本来就不是安全桌面） | 锁屏状态下探针给出 `ready : 1920x480`（All 的包围盒）而 `capture=120–127 ms`（说明抓的确实是安全桌面），两者矛盾：`desktop::attach()` 返回的是 `Default`。会话因此按 All 建几何，1b 的"切桌面就重协商"也永远不触发 | `grab.step` 已改成追加写并记录 `desktop <名字>` / `secure=<bool>`，实测锁屏时是 `secure=false` / `desktop Default`。下一步要在失败分支里落 `OpenInputDesktop` 的错误码，再决定是改掩码、改线程桌面还是换调用方式 |
 | 8 | 客户端私钥要手工绑到被控端 | 装控制端时打印的指纹得填进被控端的 `keys\control_authorized_keys` | 装机的最后一步人工动作；指纹打印在 `install-client.bat` 的结尾 |
 
-服务模式的日志落在 `<exe>\logs\opsdesk-host.<日期>.log`，跨天换文件、超过 8 MiB 滚成 `.1`，所以「服务在跑但没有任何记录」本身就该被当成故障信号。服务与会话代理写同一个文件：代理命令行带 `--session-agent`，两边都把一整行一次写出（追加写只保证单次 `WriteFile` 原子）。
+服务模式的日志落在 `<exe>\logs\opsdesk-host.<日期>.log`，跨天换文件、超过 8 MiB 滚成 `.1`，所以「服务在跑但没有任何记录」本身就该被当成故障信号。会话代理写自己的文件 `opsdesk-host.agent.<pid>.log`（一个文件只有一个写者，滚动不会跨进程改掉对方正在写的文件）；启动时顺手删七天前的代理日志。
 
 审计落在 `<exe>\audit\audit-<日期>.log`，一行一条 JSON，由**被控端**写：谁（公钥指纹 + 对端地址 + 角色）在什么时候做了什么、结果如何。控制端那份（`<exe>\audit` 同构）只当参考，两份冲突时以被控端为准。
 
