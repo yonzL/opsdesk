@@ -154,7 +154,7 @@ pub fn default_book_path() -> PathBuf {
 
 // ---------------------------------------------------------------- 内存 <-> JSON
 
-/// 内存结构 → JSON 结构。`note` 目前不参与 UI，写空串占位。
+/// 内存结构 → JSON 结构。备注是用户手填的，必须原样落盘。
 pub fn groups_to_json(groups: &[Group]) -> BookJson {
     BookJson {
         version: 1,
@@ -170,7 +170,7 @@ pub fn groups_to_json(groups: &[Group]) -> BookJson {
                         name: h.name.clone(),
                         addr: h.addr.clone(),
                         identity: h.identity.clone(),
-                        note: String::new(),
+                        note: h.note.clone(),
                     })
                     .collect(),
             })
@@ -527,9 +527,25 @@ mod tests {
         assert_eq!(back, groups, "分组/主机/身份应完全往返一致");
         // 折叠状态也要留住
         assert!(!back[1].open);
-        // note 字段落盘后仍在 JSON 里（不影响内存结构）
-        let text = std::fs::read_to_string(&path).expect("读文本");
-        assert!(text.contains("\"note\""), "HostJson.note 应被序列化");
+        cleanup(&dir);
+    }
+
+    /// 2b) 备注是用户手填的数据：落盘再读回必须一字不差。
+    ///
+    /// 旧实现把 `note` 恒写成空串，而 sample_groups 的备注全是空的，所以上面那条
+    /// 往返用例一直是绿的。这条专门把备注填上。
+    #[test]
+    fn notes_survive_save_and_load() {
+        let dir = temp_dir("notes");
+        let path = dir.join("book.json");
+        let mut groups = sample_groups();
+        groups[1].hosts[0].note = "3 号线-贴标机".into();
+        groups[1].hosts[1].note = "英文 note / with, comma".into();
+        save_book_json(&path, &groups).expect("写盘");
+
+        let back = load_book_with_legacy(&path, None).expect("读回");
+        assert_eq!(back, groups, "备注也要往返一致");
+        assert_eq!(back[1].hosts[0].note, "3 号线-贴标机");
         cleanup(&dir);
     }
 
