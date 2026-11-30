@@ -94,12 +94,18 @@ sc.exe failure %SVC% reset= 86400 actions= restart/5000/restart/10000/restart/30
 sc.exe start %SVC% >nul
 if errorlevel 1 goto :startfail
 
-rem ---------- 6. 防火墙：按程序放行 ----------
+rem ---------- 6. 防火墙：按程序 + UDP 放行 ----------
 echo [6/6] 防火墙规则
+rem 只按程序放行等于“这个程序的所有协议、所有端口、所有网卡都能进”；
+rem 这里再收窄到 UDP + 本机端口（出站只限程序 + UDP）。
+rem profile=any：工控机网卡常被 Windows 归为「公用」，只给 domain,private
+rem 会装完连不上（安装成功但不可达，现场排查很贵）。
 netsh advfirewall firewall delete rule name="opsDesk host in" >nul 2>&1
 netsh advfirewall firewall delete rule name="opsDesk host out" >nul 2>&1
-netsh advfirewall firewall add rule name="opsDesk host in" dir=in action=allow program="%EXE%" profile=any enable=yes >nul
-netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow program="%EXE%" profile=any enable=yes >nul
+netsh advfirewall firewall add rule name="opsDesk host in" dir=in action=allow program="%EXE%" protocol=UDP localport=%PORT% profile=any enable=yes >nul
+if errorlevel 1 goto :fwfail
+netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow program="%EXE%" protocol=UDP profile=any enable=yes >nul
+if errorlevel 1 goto :fwfail
 
 echo.
 echo 安装完成。
@@ -150,3 +156,9 @@ exit /b 4
 :startfail
 echo [错误] 服务注册了但没起来，查：sc.exe query %SVC%
 exit /b 6
+
+:fwfail
+echo [错误] 防火墙规则加不上（opsDesk host in / out）。
+echo         控制端会一直连不上；查组策略是否禁止本地规则，或手工执行：
+echo         netsh advfirewall firewall add rule name="opsDesk host in" dir=in action=allow program="%EXE%" protocol=UDP localport=%PORT%
+exit /b 11
