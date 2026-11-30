@@ -39,8 +39,10 @@ echo   %KEYS%\defaultMonitor.key  + .pub
 echo.
 echo 两个 pub 是默认密钥的公开部分，受控端安装时会自动写进授权文件。
 echo.
-echo 只把 .pub 拷进分发目录的 keys\，两个 .key 留在这台运维机上，不要随包分发：
+echo 建议把 0_ 和 exe 放在一个单独目录里跑（不要在分发包目录里跑）：本脚本写在
+echo 自己所在的 keys\。跑完只把两个 .pub 拷进分发目录的 keys\，.key 留在这台运维机：
 echo 同一份包铺 200 台时，包里带私钥就等于每台都存了一份全机队控制权。
+echo 分发包里留着 .key 时，1_受控端安装.bat 会以退出码 10 拒绝安装。
 echo 受控端执行 1_受控端安装.bat 会自动授权 keys\defaultControl.pub。
 exit /b 0
 

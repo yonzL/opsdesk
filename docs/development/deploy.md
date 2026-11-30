@@ -53,6 +53,8 @@ keys\
 
 私钥（`defaultControl.key` / `defaultMonitor.key`）**不随包分发**：同一份包铺到 200 台，里面带的就是同一把控制私钥，而且它会在每台的安装目录里存一份——拿到包的人或本机任何能读目录的人都能控制整个机队。现在只在运维机上生成，只把 `.pub` 分发下去。
 
+> `0_` 会写到它自己所在的 `keys\`。所以把它放在一个**单独目录**里跑（不要在分发包目录里跑），或者跑完把两个 `.key` 移出去；分发包里留着私钥时，`1_受控端安装.bat` 会以退出码 10 拒绝安装。
+
 打包时也可以直接带上：`tools\package.ps1 -ControlPub D:\keys\defaultControl.pub`。
 
 `1_受控端安装.bat` 用 `opsdesk-host.exe --authorize <文件> --add <pub>` 做**按指纹换行**：

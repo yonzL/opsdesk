@@ -126,9 +126,10 @@ if ($MonitorPub) {
 @"
 keys\ 里只放公钥与授权文件，不放私钥。
 
-生成默认密钥对（在一台运维机上做，只做一次）：
+生成默认密钥对（在一台运维机上做，只做一次；在**单独目录**里跑 0_，不要在本包目录里跑）：
   0_生成默认密钥对.bat  ->  keys\defaultControl.key/.pub, keys\defaultMonitor.key/.pub
   私钥留在那台运维机上，只把两份 .pub 拷进本目录的 keys\。
+  本包 keys\ 里发现 .key 时，1_受控端安装.bat 会以退出码 10 拒绝安装。
 
 被控端安装：
   1_受控端安装.bat 会把 keys\defaultControl.pub（以及存在时的 defaultMonitor.pub）
