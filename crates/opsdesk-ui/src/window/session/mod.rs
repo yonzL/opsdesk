@@ -288,21 +288,22 @@ fn hash64(bytes: &[u8]) -> u64 {
 }
 
 impl SessionWindow {
-    pub fn new(
+    /// 新建会话窗的初始状态（不需要 `Window`/`Cx`，默认值可以单测）。
+    ///
+    /// 默认抓“所有屏拼接”（决策 S4）。代价：多屏机上这个包围盒对不上任何 DXGI
+    /// 输出，只能走 GDI（三屏实测 88–101 ms/帧，整条链 1–10 fps）；要多屏流畅就在
+    /// 工具条切“单屏”。单屏主机上两者等价。
+    fn initial(
         target: String,
         key_name: String,
         key_path: std::path::PathBuf,
         intent: Intent,
-        window: &mut Window,
-        cx: &mut Context<Self>,
     ) -> Self {
-        let conn_slot: std::sync::Arc<std::sync::Mutex<Option<crate::infra::client::WireClient>>> =
-            std::sync::Arc::new(std::sync::Mutex::new(None));
-        let mut me = Self {
+        Self {
             target: target.clone(),
             key_name,
             intent,
-            monitors: Monitors::Single,
+            monitors: Monitors::All,
             scale: Scale::Fit,
             connected: false,
             control: None,
@@ -340,10 +341,21 @@ impl SessionWindow {
             frame_rect_seen: (0, 0, 0, 0),
             scale_factor: 1.0,
             logged_layout: false,
-            addr: target.clone(),
-            key_path: key_path.clone(),
+            addr: target,
+            key_path,
             status: "正在连接…".into(),
-        };
+        }
+    }
+
+    pub fn new(
+        target: String,
+        key_name: String,
+        key_path: std::path::PathBuf,
+        intent: Intent,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) -> Self {
+        let mut me = Self::initial(target, key_name, key_path, intent);
         let target_deferred = me.addr.clone();
         let key_deferred = me.key_path.clone();
         // 不能在 `new()` 里直接 spawn：此刻 entity 还没挂到窗口上，
@@ -1857,53 +1869,12 @@ mod tests {
     #[test]
     fn defaults_are_all_monitors_and_fit() {
         // 决策 S4：默认所有屏；缩放默认适应窗口
-        let w = SessionWindow {
-            target: "10.0.0.7:21118".into(),
-            key_name: String::new(),
-            intent: Intent::Control,
-            monitors: Monitors::Single,
-            scale: Scale::Fit,
-            connected: false,
-            control: None,
-            rtt_ms: None,
-            pending_trust: None,
-            cert_mismatch: None,
-            ping_seq: 0,
-            ping_sent_ms: 0,
-            ping_at: None,
-            frame_path: None,
-            last_render_ms: 0,
-            frame_size: None,
-            encoder_hw: None,
-            server_role: None,
-            host_fps: None,
-            host_encode_ms: None,
-            clip_watch: None,
-            last_clip_hash: None,
-            conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
-            mapped_once: false,
-            fps: None,
-            stats_at: None,
-            stats_frames: 0,
-            stats_bytes: 0,
-            frame_tx: None,
-            kf_tx: None,
-            frame_rx: None,
-            kf_rx: None,
-            mbps: None,
-            stream_tick: None,
-            sent_events: 0,
-            hook_started: false,
-            frame_sync_tick: 0,
-            frame_rect_seen: (0, 0, 0, 0),
-            scale_factor: 1.0,
-            logged_layout: false,
-
-            addr: String::new(),
-            key_path: std::path::PathBuf::new(),
-            status: String::new(),
-        };
+        let w = SessionWindow::initial(
+            "10.0.0.7:21118".into(),
+            String::new(),
+            std::path::PathBuf::new(),
+            Intent::Control,
+        );
         assert_eq!(w.monitors, Monitors::All);
         assert_eq!(w.scale, Scale::Fit);
         assert!(w.can_control());
@@ -1911,53 +1882,12 @@ mod tests {
 
     #[test]
     fn monitor_intent_disables_control_actions() {
-        let w = SessionWindow {
-            target: "t".into(),
-            key_name: "值班密钥".into(),
-            intent: Intent::Monitor,
-            monitors: Monitors::Single,
-            scale: Scale::Fit,
-            connected: false,
-            control: None,
-            rtt_ms: None,
-            pending_trust: None,
-            cert_mismatch: None,
-            ping_seq: 0,
-            ping_sent_ms: 0,
-            ping_at: None,
-            frame_path: None,
-            last_render_ms: 0,
-            frame_size: None,
-            encoder_hw: None,
-            server_role: None,
-            host_fps: None,
-            host_encode_ms: None,
-            clip_watch: None,
-            last_clip_hash: None,
-            conn: std::sync::Arc::new(std::sync::Mutex::new(None)),
-            image_bounds: std::rc::Rc::new(std::cell::Cell::new(None)),
-            mapped_once: false,
-            fps: None,
-            stats_at: None,
-            stats_frames: 0,
-            stats_bytes: 0,
-            frame_tx: None,
-            kf_tx: None,
-            frame_rx: None,
-            kf_rx: None,
-            mbps: None,
-            stream_tick: None,
-            sent_events: 0,
-            hook_started: false,
-            frame_sync_tick: 0,
-            frame_rect_seen: (0, 0, 0, 0),
-            scale_factor: 1.0,
-            logged_layout: false,
-
-            addr: String::new(),
-            key_path: std::path::PathBuf::new(),
-            status: String::new(),
-        };
+        let w = SessionWindow::initial(
+            "t".into(),
+            "值班密钥".into(),
+            std::path::PathBuf::new(),
+            Intent::Monitor,
+        );
         assert!(!w.can_control(), "监视会话里控制类按钮要置灰");
     }
 

@@ -4,6 +4,9 @@
 
 pub mod book;
 pub mod perm;
+// prefs 是 gpui 的 `Global`（设置窗直接读写它，`SettingField` 的闭包只能碰 App
+// 级状态），所以它是这个“不碰 gpui 类型”的模块里唯一的例外，只在 `ui` 特性下编译。
+#[cfg(feature = "ui")]
 pub mod prefs;
 pub mod push;
 pub mod transfer;
