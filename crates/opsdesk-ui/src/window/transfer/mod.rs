@@ -19,6 +19,22 @@ use gpui_kit::{App, Context, IntoElement, Render, Window, WindowOptions, div, pr
 use crate::state::push_run::{HostTransfer as _, SendOutcome, SendSpec};
 use crate::state::transfer::{Direction, TaskState, TransferQueue};
 
+/// 下载通道未接通时的统一说明。
+///
+/// `docs/design/ui.md` UI-17 / P-10 要求「下载走真协议」，而被控端生产路径（`HostRuntime`）
+/// 收到 `FileGet` 只回 `FileMeta`、不发分块。在它接通之前，下载必须**明确失败**，
+/// 不能退化成把源路径当成本机文件传上去——那会把“取文件”变成“往被控端写文件”。
+const DOWNLOAD_PENDING: &str =
+    "下载尚未接通：被控端收到 FileGet 只回文件信息、不发分块，本次没有传任何文件";
+
+/// 这个方向现在能不能跑？不能跑时给出原因，调用方据此直接判失败。
+fn unsupported_reason(dir: Direction) -> Option<&'static str> {
+    match dir {
+        Direction::Upload => None,
+        Direction::Download => Some(DOWNLOAD_PENDING),
+    }
+}
+
 /// 一栏的浏览状态。
 struct Pane {
     dir: PathBuf,
@@ -443,6 +459,14 @@ impl TransferWindow {
             let q = self.queue.lock().unwrap();
             q.tasks()[index].clone()
         };
+        if let Some(reason) = unsupported_reason(task.dir) {
+            if let Ok(mut q) = self.queue.lock() {
+                q.finish(index, false, reason);
+            }
+            self.status = reason.to_string();
+            cx.notify();
+            return;
+        }
         let sha = crate::infra::hash::sha256_file(&task.src).unwrap_or_default();
         let spec = SendSpec {
             file_name: task.name(),
@@ -728,6 +752,19 @@ impl Render for TransferWindow {
                             .text_color(color)
                             .child(t.state.label()),
                     )
+                    // 失败原因行内可见（`ui.md` UI-37）：只写进 `Task.note` 而没人渲染
+                    // 的话，多行失败时底部状态行只剩最后一条。
+                    .when(!t.note.is_empty(), |row| {
+                        row.child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .truncate()
+                                .text_xs()
+                                .text_color(color)
+                                .child(t.note.clone()),
+                        )
+                    })
                     .child(
                         gpui_component::button::Button::new(gpui_kit::SharedString::from(format!(
                             "tq-c-{idx}"
@@ -932,5 +969,18 @@ pub fn open(cx: &mut App, remote_base: PathBuf, addr: String, key_path: PathBuf)
     match opened {
         Ok(_) => tracing::info!("文件传输窗口已打开"),
         Err(e) => tracing::error!(error = %format!("{e:#}"), "文件传输窗口打开失败"),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// 下载在被控端能发块之前必须直接判失败，不能落到上传分支。
+    #[test]
+    fn download_fails_loudly_instead_of_uploading() {
+        assert_eq!(unsupported_reason(Direction::Upload), None);
+        let reason = unsupported_reason(Direction::Download).expect("下载当前不支持");
+        assert!(reason.contains("尚未接通"), "文案要说明为什么：{reason}");
     }
 }
