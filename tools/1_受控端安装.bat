@@ -47,6 +47,10 @@ set "PUB=%~1"
 if "%PUB%"=="" set "PUB=%KEYS%\defaultControl.pub"
 if not exist "%PUB%" goto :nopub
 echo      使用：%PUB%
+if exist "%KEYS%\defaultControl.key" (
+    echo [警告] 目录里有私钥 keys\defaultControl.key：装完请把它从被控端删掉。
+    echo         私钥只应留在运维机上：同一份包铺 200 台时，它等于全机队控制权。
+)
 
 rem ---------- 3. 授权文件（按指纹换行合并） ----------
 echo [3/6] 合并授权文件
