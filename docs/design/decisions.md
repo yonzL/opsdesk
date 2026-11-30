@@ -202,8 +202,9 @@
 
 **为什么生成密钥时要顺手写 `.pub`**：被控端认的是那一行文本。`opsdesk-host --gen-role`
 与控制端的「生成命名密钥对」都会写出 `keys/<name>.key` + `keys/<name>.pub`，运维要做的
-动作就是 `type controller.pub >> state\users\control\authorized_keys`，和装 SSH 公钥
-是同一件事。安装脚本还会把本次生成的控制密钥自动授权，所以"装完就能连"。
+动作就是 `type controller.pub >> C:\opsDesk\keys\control_authorized_keys`，和装 SSH 公钥
+是同一件事。安装脚本不再授权“本机生成的密钥”（那把私钥没人拿得走，授权了也只是多一份
+可读私钥）：它授权的是分发目录里的 `keys\defaultControl.pub`，没有就以退出码 7 停下。
 
 **控制端的密钥与审计收进了设置**：这两个原来是主窗工具条上的独立窗口，现在都是设置窗口
 的子标签（`常规` / `密钥` / `审计`）。理由不是省地方，而是它们都只影响这台机器——
@@ -214,7 +215,9 @@
 
 安装不是"装软件"，只是"注册一个服务"：包解开就是安装目录，`1_受控端安装.bat` 只做 `sc create` + 防火墙规则（按程序，按端口会让升级后的新 exe 被旧规则挡在外面），**不写** `HKLM\...\Uninstall`，不装运行库。`1_受控端卸载.bat` 对称地只停服务、`sc delete`、删那两条规则；程序、`keys\`、`state\`（审计）全部保留。
 
-授权文件与密钥同处 `keys\`（`control_authorized_keys` / `monitor_authorized_keys`），随包发布。安装脚本用 `opsdesk-host.exe --authorize <file> --add <pub>` **按指纹换行**：删掉本次要写那几把的旧行、保留其他行与注释、追加新行。这样"重跑 `0_` 换了默认密钥"与"手工加了第三方公钥"两件事不互相破坏。
+授权文件与密钥同处 `keys\`（`control_authorized_keys` / `monitor_authorized_keys`）。包里**只放公钥**：私钥不随包分发（同包 200 台共享一把控制私钥，而且每台都存了一份）。默认密钥对在运维机上用 `0_` 生成，只把 `.pub` 拷进分发目录。安装脚本用 `opsdesk-host.exe --authorize <file> --add <pub>` **按指纹换行**：删掉本次要写那几把的旧行、保留其他行与注释、追加新行。这样"重跑 `0_` 换了默认密钥"与"手工加了第三方公钥"两件事不互相破坏。
+
+安装脚本最后把目录 ACL 重设为 `SYSTEM` + `Administrators`（`icacls /inheritance:r ... /T`），失败就中止：从 `C:\` 解压出来的目录默认对 `Authenticated Users` 可写，而服务以 `LocalSystem` 跑同一个 exe，可写目录等于给本地用户一条 SYSTEM 提权路径。
 
 锁屏/登录界面这件事上，之前的设计有个硬缺陷：服务用 `WTSQueryUserToken` 拿会话用户令牌，**没人登录就失败**，于是端口都不监听。改法是上游三家服务模式共用的两步：
 

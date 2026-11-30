@@ -41,7 +41,7 @@ cargo test -p opsdesk-net           # 传输
 cargo test --workspace              # 注意：`opsdesk-ui` 不开 `ui` 时编不过，见下
 ```
 
-2026-11-30 实测：除 `opsdesk-ui` 外的 8 个 crate 共 **258 passed / 6 ignored**；`opsdesk-ui --features ui --lib` 是 **187 passed / 1 failed**（`defaults_are_all_monitors_and_fit`，默认屏数改成单屏后未同步）。`cargo test --workspace` 需要显式带 `--features opsdesk-ui/ui`，否则 `state/prefs.rs` 的 `use gpui_kit` 在没有 `ui` 特性时编不过。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
+2026-11-30 实测：除 `opsdesk-ui` 外的 8 个 crate 共 **260 passed / 6 ignored**；`opsdesk-ui --features ui --lib` 是 **187 passed / 1 failed**（`defaults_are_all_monitors_and_fit`，默认屏数改成单屏后未同步）。`cargo test --workspace` 需要显式带 `--features opsdesk-ui/ui`，否则 `state/prefs.rs` 的 `use gpui_kit` 在没有 `ui` 特性时编不过。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
 
 UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥裁决、抓屏参数、`SendInput` 调用序列、续传、分发调度、传输队列、审计轮转。它不能证明“窗口画得对”，只能证明“算得对”。
 

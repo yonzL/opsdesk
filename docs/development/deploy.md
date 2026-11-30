@@ -34,30 +34,38 @@
 
 | 脚本 | 做什么 | 何时跑 |
 |---|---|---|
-| `0_生成默认密钥对.bat` | **覆盖式重建** `keys\defaultControl.*` 与 `keys\defaultMonitor.*` | 需要用本机独有的默认密钥时（要隔离就重跑它） |
-| `1_受控端安装.bat` | 停删旧服务 → 生成/沿用主机身份 `<计算机名>_<IP>` → 合并授权文件 → `icacls` 给 `LocalSystem` → `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
+| `0_生成默认密钥对.bat` | **在运维机上跑一次**：生成 `keys\defaultControl.*` 与 `keys\defaultMonitor.*`。私钥留在那台机器，只把两个 `.pub` 拷进分装目录的 `keys\` | 首次准备发布包时（要换一把就重跑） |
+| `1_受控端安装.bat` | 检查控制公钥（缺了退出 7）→ 合并授权文件（退出 9）→ 把目录 ACL 收紧到 `SYSTEM` + `Administrators`（退出 8）→ `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
 | `1_受控端卸载.bat` | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 | 需要下线时，需管理员 |
 
 安装**不写** `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`，因为这不是"装软件"，只是"注册一个服务"。程序目录、`keys\`、`state\`（含审计日志）在卸载时全部保留，要彻底清掉就手工删目录。
 
-### 授权文件在 `keys\` 里，随包发布
+### 授权文件在 `keys\` 里，发布包只带公钥
 
 ```
 keys\
-  defaultControl.key / .pub      随包预置；0_ 可覆盖重建
-  defaultMonitor.key / .pub      同上
-  <计算机名>_<IP>.key / .pub      受控端安装时生成（本机身份）
-  control_authorized_keys        控制端可用的公钥（OpenSSH 行）
+  defaultControl.pub             运维机用 0_ 生成后拷进来的（安装时自动授权）
+  defaultMonitor.pub             同上，可选
+  control_authorized_keys        控制端可用的公钥（安装脚本创建/更新）
   monitor_authorized_keys        监视端可用的公钥
+  README.txt                     说明
 ```
+
+私钥（`defaultControl.key` / `defaultMonitor.key`）**不随包分发**：同一份包铺到 200 台，里面带的就是同一把控制私钥，而且它会在每台的安装目录里存一份——拿到包的人或本机任何能读目录的人都能控制整个机队。现在只在运维机上生成，只把 `.pub` 分发下去。
+
+打包时也可以直接带上：`tools\package.ps1 -ControlPub D:\keys\defaultControl.pub`。
 
 `1_受控端安装.bat` 用 `opsdesk-host.exe --authorize <文件> --add <pub>` 做**按指纹换行**：
 
-* 指纹属于本次要写的那几把（主机身份、`defaultControl` / `defaultMonitor`）→ 删掉旧行；
+* 指纹属于 `defaultControl` / `defaultMonitor` → 删掉旧行；
 * 其余行原样保留——手工粘进来的第三方公钥、`#` 注释、空行都不动；
-* 最后追加本次这几把的公钥行。
+* 最后追加本次的公钥行。
 
-所以重跑 `0_` 换掉默认密钥之后，再跑一次安装脚本就把旧默认公钥的行换掉了，第三方公钥不受影响。
+所以重跑 `0_` 换掉默认密钥之后，再跑一次安装脚本就把旧公钥的行换掉了，第三方公钥不受影响。
+
+目录权限在授权写完**之后**收紧：`icacls "<目录>." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T`，失败就中止。`state\` / `inbox\` / `logs\` 由服务或代理创建时继承这套 ACL。
+
+退出码：`2` 找不到 exe、`5` 不是管理员、`6` 服务没起来、`7` 没有控制公钥、`8` 收紧 ACL 失败、`9` 写授权文件失败——分发工具按非零即失败处理。
 
 ## 被控端：两个用户与授权（1.2.0 起）
 
@@ -115,20 +123,20 @@ sc.exe stop opsdesk-host & net start opsdesk-host
 
 改配置不必重装：重跑安装程序到配置页，或直接改被控端配置文件后重启服务。**配置文件与服务同一套字段**，安装向导只是它的图形化写入器。
 
-## 静默安装（50 台怎么铺）
+## 批量铺 50 台（没有向导式静默参数）
 
-逐台点向导不现实。安装包支持静默安装，把同一组字段写成参数：
+发布包里没有安装向导，也就没有 `/S /ROLE=...` 这类开关。批量铺开就是两种做法：
 
-```bat
-opsDeskSetup-0.6.1.exe /S /ROLE=host ^
-  /CONTROL=SHA256:xxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxxx ^
-  /MONITOR=SHA256:yyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyyy ^
-  /INBOX=C:\opsDesk\inbox /PORT=21118 /SERVICE=1 /FIREWALL=1
-```
+1. **统一分发 + 每台跑一次脚本**：把解开的目录拷到 `C:\opsDesk`（共享目录、组策略开机脚本或分发工具都行），然后在管理员上下文执行
 
-> 参数名以安装包正式发布为准；字段语义与上表一一对应。静默安装失败要有非零退出码和日志，否则分发工具会把“没装上”当成功。
+   ```bat
+   C:\opsDesk\1_受控端安装.bat
+   ```
 
-用共享目录 + 远程执行、组策略开机脚本或现成的软件分发工具推这条命令即可。**不同角色的机器用不同参数**：整批只做监视的填 `/MONITOR`，要能操作的填 `/CONTROL`，两个都填时按控制端实际用的那把密钥决定能得到什么。
+   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`7` 缺公钥、`8` 收紧 ACL 失败、`9` 写授权失败，都是“没装上”，分发工具必须按非零判失败。
+2. **用 `opsdesk-host.exe --install-hint` 生成 `sc.exe` 命令**：打印出完整的 `sc create`（带 `--bind` / `--port` / `--state` / `--inbox`），复制到远程执行。
+
+两条路都要人手工绑授权：把控制端的 `keys\control.pub` 那一行追加到 `keys\control_authorized_keys`（或 `--authorize`）。服务命令行不再带 `--control`。
 
 ## 运行身份
 
@@ -182,10 +190,11 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 | 安装时指定的 inbox | 被控端 | 收到的文件 |
 
 > **所有可变文件都在 exe 同目录**，没有例外：不写 `%ProgramData%`、不写 `%APPDATA%`、不读注册表。
-> 这条口径的收益是"拷目录即迁移"：把 `C:\opsDesk\` 整个拷到另一台机器、重装服务指向新路径即可，
-> 通讯录和已确认指纹跟着走。代价是**该目录必须对运行身份可写**——被控端服务以 `LocalSystem` 跑，
-> 人工放置的目录默认就满足；如果现场把 ACL 收紧到只给某个用户，服务会启动失败并把原因写进
-> `<exe>\logs\opsdesk-host.YYYY-MM-DD.log`。
+> 这条口径的收益是"拷目录即迁移"：把 `C:\opsDesk\` 整个拷到另一台机器、重跑 `1_受控端安装.bat` 即可，
+> 通讯录和已确认指纹跟着走。代价是**目录必须只给运行身份可写**：安装脚本把它重设为
+> `SYSTEM` + `Administrators`（断掉继承），因为服务以 `LocalSystem` 跑，而本地用户可写的目录
+> 意味着能换掉 `opsdesk-host.exe` 再让 SCM 以 SYSTEM 拉起。手工把目录搬到别处时，那个新目录
+> 不再有这套 ACL，记得重跑一次安装脚本。
 
 备份就是拷这几个文件；交接就是连同私钥一起交。私钥等于钥匙，别放在共享盘上。
 

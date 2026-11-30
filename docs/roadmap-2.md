@@ -13,7 +13,7 @@ supersedes: docs/roadmap.md
 - **V1 全部落地**：M0–M9 已交付；1.2.0 / 1.2.1 发布包在 VM 装-用-卸跑通（绿色安装、两个用户 + `keys\*_authorized_keys`、按程序防火墙规则、不写卸载注册表）。
 - **安全桌面已超出 V1 原计划**：登录界面可抓可输入（VM `qwinsta` → `console Admin N Active`）、UAC 同意框可见且点 Yes 有效。上游 Sunshine 这一项是空白（`lessons-sunshine.md` §九 末行），我们做成了，所以那一行要按"我们已有"读。
 - **输入即时性四条完成**（goal-5566cf04）：HUD RTT 595 → 98 ms、连点 20/20 全部 `applied`、点击到响应中位 14 ms、过期输入丢弃并补发三键释放（`applied=3` 对照组 `applied=1`）。
-- **未结项三条**：代理侧不写日志（`known-issues` 第 7 条）、设置窗口在本机 150% DPI 下渲染错位、真实链路中断 2 s 未单独验。
+- **未结项两条**：设置窗口在本机 150% DPI 下渲染错位、真实链路中断 2 s 未单独验。
 
 ## 阶段表
 
@@ -29,8 +29,8 @@ supersedes: docs/roadmap.md
 
 ### V1 收尾
 
-- **R1 代理日志** — 依据：`lessons-sunshine.md` I20（单次 I/O 错误杀死后台线程后日志静默消失）。做法：代理写独立文件 `logs\opsdesk-host.agent.<pid>.<日期>.log`，`set_boxed_logger` 失败时回落 marker 而非静默返回。
-  验收：一次会话结束后该文件存在且含 `session`/`video tick` 行 ≥ 1 条；服务日志行数与改动前一致（不因分流而减少）。
+- **R1 代理日志** — 依据：`lessons-sunshine.md` I20（单次 I/O 错误杀死后台线程后日志静默消失）。根因：服务投递代理时没把 `--session-agent` 拼进命令行，代理 `logfile::init(false)` 只写 stderr、被 SCM 丢掉。已修：`service::agent_cmdline` 补上该开关；服务与代理写同一个 `logs\opsdesk-host.<日期>.log`，每行单次 `write_all`（追加写只保证单次写原子）。
+  验收：一次会话结束后日志里有 `session`/`video tick` 行。
 - **R2 设置窗口 DPI** — 依据：`known-issues` 第 5 条。
   验收：150% 缩放下「常规 / 密钥 / 审计」三个子页各有 ≥ 1 个可交互控件完整可见（截图比对），窗口 820×560 内无内容被裁切。
 - **R3 真实断网 2 s** — 依据：goal-5566cf04 ④ 只验了机制。
@@ -72,7 +72,7 @@ supersedes: docs/roadmap.md
 
 - 输入即时性四条与 RTT：本轮 goal-5566cf04 的实测（`docs/development/performance.md` 末节「过期即释放」对照表）。
 - 上游依据：`docs/design/lessons-sunshine.md`（97 条已确认）与 `docs/design/input-latency-upstream.md`。
-- 未结项：`docs/known-issues.md` 第 5、7、8 条。
+- 未结项：`docs/known-issues.md` 第 5、7 条。
 - 产品与协议边界：`docs/roadmap.md` §0–§6 与 `docs/design/decisions.md` §7。
 
 ## 与旧计划的关系
