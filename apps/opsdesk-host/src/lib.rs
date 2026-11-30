@@ -125,12 +125,23 @@ pub fn merge_authorized(
     let mut lines: Vec<String> = Vec::new();
     for path in add {
         let text = std::fs::read_to_string(path)?;
-        let Some(first) = text.lines().map(str::trim).find(|l| !l.is_empty()) else {
-            continue;
-        };
+        let first = text
+            .lines()
+            .map(str::trim)
+            .find(|l| !l.is_empty())
+            .ok_or_else(|| {
+                std::io::Error::new(
+                    std::io::ErrorKind::InvalidData,
+                    format!("{} 是空的，不是公钥文件", path.display()),
+                )
+            })?;
+        // 读不出公钥就报错，不能 warn 一下就继续：调用方（安装脚本）会把
+        // 旧行删掉、新行写不进去，最后一次“安装完成”留下一台谁也连不上的机器。
         let Some(entry) = openssh::parse_line(first) else {
-            log::warn!("{} 不是合法的 ssh-ed25519 公钥行，跳过", path.display());
-            continue;
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::InvalidData,
+                format!("{} 不是合法的 ssh-ed25519 公钥行", path.display()),
+            ));
         };
         keep_keys.push(entry.key);
         lines.push(first.to_string());

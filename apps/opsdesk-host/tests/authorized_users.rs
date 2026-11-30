@@ -163,3 +163,33 @@ fn merge_replaces_the_row_of_a_regenerated_default_key() {
     );
     assert!(!got.contains("ssh-ed25519 ") || got.lines().filter(|l| l.starts_with("ssh-ed25519")).count() == 2);
 }
+
+/// `--add` 给错文件时必须报错，不能"删掉旧行、新行没写进去"还报成功。
+///
+/// 安装脚本会用这个返回值决定是否 `exit /b 9`；旧实现只 warn 一下就继续，
+/// 现场结果是"安装完成"但谁也连不上（known-issues 第 8 条）。
+#[test]
+fn a_pub_file_that_is_not_a_public_key_is_an_error() {
+    let keys = scratch("badpub");
+    let file = keys.join("control_authorized_keys");
+    let kp = opsdesk_identity::KeyPair::from_seed(&[5u8; 32]);
+    let body = format!(
+        "{}\n{}\n",
+        opsdesk_identity::openssh::public_line(&kp.public_bytes(), "defaultControl"),
+        opsdesk_identity::openssh::public_line(&kp.public_bytes(), "someone@laptop"),
+    );
+    std::fs::write(&file, &body).unwrap();
+
+    let bad = keys.join("defaultControl.pub");
+    // 典型的拿错文件：私钥（hex 种子）而不是 .pub。
+    std::fs::write(&bad, kp.seed_hex()).unwrap();
+
+    let err = opsdesk_host_app::merge_authorized(&file, &[bad], &["defaultControl".to_string()])
+        .expect_err("非法公钥必须报错");
+    assert_eq!(err.kind(), std::io::ErrorKind::InvalidData);
+    assert_eq!(
+        std::fs::read_to_string(&file).unwrap(),
+        body,
+        "报错时不能动原授权文件"
+    );
+}
