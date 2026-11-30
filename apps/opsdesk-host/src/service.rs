@@ -279,17 +279,7 @@ pub fn spawn_session_agent(exe: &std::path::Path, extra_args: &[String]) -> Resu
     let env_ok = unsafe { CreateEnvironmentBlock(&mut env, Some(primary), false) }.is_ok();
 
     // 3) 命令行：exe + `--session-agent` + 调用方给的参数。
-    let mut cmdline: Vec<u16> = Vec::new();
-    cmdline.push(b'"' as u16);
-    cmdline.extend(exe.to_string_lossy().encode_utf16());
-    cmdline.push(b'"' as u16);
-    for arg in extra_args {
-        cmdline.push(b' ' as u16);
-        cmdline.push(b'"' as u16);
-        cmdline.extend(arg.encode_utf16());
-        cmdline.push(b'"' as u16);
-    }
-    cmdline.push(0);
+    let mut cmdline = agent_cmdline(exe, extra_args);
 
     // 4) 桌面必须是 `winsta0\default`，否则进程起来了但看不到那个屏幕。
     let mut desktop: Vec<u16> = "winsta0\\default\0".encode_utf16().collect();
@@ -461,5 +451,58 @@ pub fn terminate(pid: u32) {
             let _ = TerminateProcess(handle, 1);
             let _ = CloseHandle(handle);
         }
+    }
+}
+
+/// 会话代理的命令行：`"exe" --session-agent <extra…>`，逐项加引号，以 NUL 结尾。
+///
+/// `--session-agent` 必须在这里补上：服务自己带的是 `--service`，而代理进程要靠
+/// 这个开关才知道"我也要落文件日志"（`main.rs` 的 `logfile::init(service || session_agent)`）。
+/// 少了它，代理的每一行 `log::*` 都进 SCM 丢掉的 stderr —— `known-issues` 第 7 条。
+fn agent_cmdline(exe: &std::path::Path, extra_args: &[String]) -> Vec<u16> {
+    let mut cmdline: Vec<u16> = Vec::new();
+    cmdline.push(b'"' as u16);
+    cmdline.extend(exe.to_string_lossy().encode_utf16());
+    cmdline.push(b'"' as u16);
+    cmdline.push(b' ' as u16);
+    cmdline.extend("--session-agent".encode_utf16());
+    for arg in extra_args {
+        cmdline.push(b' ' as u16);
+        cmdline.push(b'"' as u16);
+        cmdline.extend(arg.encode_utf16());
+        cmdline.push(b'"' as u16);
+    }
+    cmdline.push(0);
+    cmdline
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn agent_cmdline_carries_the_session_agent_flag() {
+        let exe = std::path::Path::new(r"C:\opsDesk\opsdesk-host.exe");
+        let extra = vec![
+            "--bind".to_string(),
+            "0.0.0.0".to_string(),
+            "--inbox".to_string(),
+            r"C:\opsDesk\inbox".to_string(),
+        ];
+        let wide = agent_cmdline(exe, &extra);
+        assert_eq!(*wide.last().unwrap(), 0, "命令行必须以 NUL 结尾");
+        let text = String::from_utf16_lossy(&wide[..wide.len() - 1]);
+        assert_eq!(
+            text,
+            r#""C:\opsDesk\opsdesk-host.exe" --session-agent "--bind" "0.0.0.0" "--inbox" "C:\opsDesk\inbox""#,
+            "代理命令行必须带 --session-agent，且调用方参数原样保留"
+        );
+    }
+
+    #[test]
+    fn agent_cmdline_without_extra_args_still_has_the_flag() {
+        let wide = agent_cmdline(std::path::Path::new("host.exe"), &[]);
+        let text = String::from_utf16_lossy(&wide[..wide.len() - 1]);
+        assert_eq!(text, "\"host.exe\" --session-agent");
     }
 }

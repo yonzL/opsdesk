@@ -49,9 +49,12 @@ impl Sink {
     }
 }
 
-/// 服务与它投出来的会话代理都往同一个日志文件里写；默认的打开方式不带共享位，
-/// 后起来的那个会 `ERROR_SHARING_VIOLATION` 静默失败，于是"服务模式有日志"这件事
-/// 只对先启动的服务成立、代理的每一行都丢。这里显式允许读写共享。
+/// 服务与它投出来的会话代理都往同一个日志文件里写，所以要显式打开共享。
+///
+/// Rust 的 `OpenOptions` 在 Windows 上默认就用 `FILE_SHARE_READ|WRITE|DELETE`
+/// （`share_mode` 默认值 0x7），所以代理日志消失不是因为共享位——原因是代理
+/// 根本没拿到 `--session-agent`（见 `service::agent_cmdline`）。这里写出来只是
+/// 把意图固定在代码里，不靠默认值。
 #[cfg(windows)]
 fn open_shared(path: &std::path::Path) -> std::io::Result<std::fs::File> {
     use std::os::windows::fs::OpenOptionsExt;
