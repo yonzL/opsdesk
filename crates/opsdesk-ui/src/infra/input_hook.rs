@@ -419,6 +419,9 @@ pub use imp::{take_stats, HookStats};
 mod tests {
     use super::*;
 
+    /// `ACTIVE` 是进程级状态；两个用例都改它，必须串行。
+    static ACTIVE_LOCK: std::sync::Mutex<()> = std::sync::Mutex::new(());
+
     #[test]
     fn hook_event_is_copyable() {
         let a = HookEvent::Move { x: 1, y: 2 };
@@ -430,6 +433,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn active_session_switches_and_clears_only_itself() {
+        let _guard = ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (tx1, _r1) = std::sync::mpsc::channel();
         let (tx2, _r2) = std::sync::mpsc::channel();
         set_active(101, tx1);
@@ -446,6 +450,7 @@ mod tests {
     #[cfg(windows)]
     #[test]
     fn router_forwards_only_to_the_active_session() {
+        let _guard = ACTIVE_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let (a_tx, a_rx) = std::sync::mpsc::channel();
         let (b_tx, b_rx) = std::sync::mpsc::channel();
         let (evt_tx, evt_rx) = std::sync::mpsc::channel();

@@ -560,7 +560,13 @@ impl SessionWindow {
     /// 连上之后起剪贴板监听。只起一次；已经在跑就不重复起。
     fn start_clip_watch(&mut self) {
         if self.clip_watch.is_none() {
-            self.clip_watch = crate::infra::clipboard::Watcher::start();
+            let watch = crate::infra::clipboard::Watcher::start();
+            // watcher 起点是"不活跃"；创建时窗口可能已经在前台（会话窗通常是
+            // 前台建起来的），那就直接登记，不然要等一次失焦→回焦才会开始推送。
+            if let Some(watch) = &watch {
+                watch.set_active(self.active);
+            }
+            self.clip_watch = watch;
         }
     }
 
@@ -693,6 +699,11 @@ impl SessionWindow {
                 crate::infra::input_hook::disable_mouse();
                 tracing::info!("会话：输入钩子已安装（鼠标走窗口事件）");
                 // 正在前台就把自己登记为活动会话；否则等 render 里翻转时再登记。
+                // 会话窗通常一建就在前台：`sync_active_session` 的翻转早于
+                // `hook_tx` 建成，所以这里必须补一次登记，否则键盘事件无人接收。
+                if self.active {
+                    crate::infra::input_hook::set_active(self.hook_id, tx.clone());
+                }
                 self.hook_tx = Some(tx);
             }
             Err(e) => tracing::warn!(error = %e, "输入钩子安装失败"),

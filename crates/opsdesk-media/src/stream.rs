@@ -10,7 +10,6 @@
 //! 线程规则：MFT 是 COM 对象，调用前该线程必须 `CoInitializeEx(MTA)`。本模块不做这件事——
 //! 由调用方（`HostRuntime` 所在的 `spawn_blocking` 线程）负责，库偷偷替线程定 COM 套间是坏味道。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 
 use windows::core::{Interface, GUID};

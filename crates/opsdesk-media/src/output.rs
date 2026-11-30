@@ -18,7 +18,8 @@
 //! }
 //! ```
 //!
-//! `Drop` 里也做一次 `take`：即使某个分支忘了取，COM 对象也不会泄漏。
+//! `Drop` 里也会把剩下的输出收走：即使某条分支忘了取，COM 对象也不会泄漏；
+//! 取走时把槽位换成 `None`，同一个 sample 不会被释放第二次。
 
 use std::mem::ManuallyDrop;
 
@@ -55,12 +56,15 @@ impl OutputBuffer {
     }
 
     fn take_outputs(&mut self) -> (Option<IMFSample>, Option<IMFCollection>) {
-        // SAFETY: 两个字段只在本类型里以 ManuallyDrop 保存，且只会被取出一次。
-        unsafe {
-            let sample = ManuallyDrop::take(&mut self.buffers[0].pSample);
-            let events = ManuallyDrop::take(&mut self.buffers[0].pEvents);
-            (sample, events)
-        }
+        let buf = &mut self.buffers[0];
+        (take_slot(&mut buf.pSample), take_slot(&mut buf.pEvents))
+    }
+
+    /// 取过之后槽位是否真的空了（`Drop` 依赖这个不变量）。
+    #[cfg(test)]
+    fn slots_are_empty(&self) -> bool {
+        let buf = &self.buffers[0];
+        (*buf.pSample).is_none() && (*buf.pEvents).is_none()
     }
 }
 
@@ -70,16 +74,50 @@ impl Drop for OutputBuffer {
     }
 }
 
+/// 把一个 `ManuallyDrop` 槽位里的值取走，并把槽位换成 `None`。
+///
+/// 不能用 `ManuallyDrop::take`：它只做 `ptr::read`，槽里还留着同一个指针，
+/// `Drop` 时会把已经交出去的对象再释放一次（COM 的 `Release` 会被调两遍）。
+fn take_slot<T>(slot: &mut ManuallyDrop<Option<T>>) -> Option<T> {
+    ManuallyDrop::into_inner(std::mem::replace(slot, ManuallyDrop::new(None)))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+    use std::rc::Rc;
 
-    /// 空缓冲取两次都不能 panic：`ManuallyDrop` 已经被 `take_outputs` 置空。
+    /// 空缓冲取两次都不能 panic。
     #[test]
     fn empty_buffer_takes_nothing_twice() {
         let mut buf = OutputBuffer::new(None);
         assert!(buf.take_sample().is_none());
         assert!(buf.take_sample().is_none());
+        assert!(buf.slots_are_empty());
         drop(buf);
+    }
+
+    struct Counted(Rc<Cell<u32>>);
+
+    impl Drop for Counted {
+        fn drop(&mut self) {
+            self.0.set(self.0.get() + 1);
+        }
+    }
+
+    /// 取走即清空：交出去的值只被释放一次，`Drop` 不会再重复释放。
+    #[test]
+    fn take_slot_moves_the_value_out_once() {
+        let drops = Rc::new(Cell::new(0));
+        let mut slot = ManuallyDrop::new(Some(Counted(drops.clone())));
+
+        let first = take_slot(&mut slot);
+        assert!(first.is_some());
+        assert_eq!(drops.get(), 0, "取走时不应释放");
+
+        assert!(take_slot(&mut slot).is_none(), "第二次必须取到空");
+        drop(first);
+        assert_eq!(drops.get(), 1, "只释放一次");
     }
 }
