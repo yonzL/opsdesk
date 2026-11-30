@@ -23,11 +23,18 @@ const DEFAULT_INBOX: &str = r"C:\opsDesk\inbox";
 fn main() -> anyhow::Result<()> {
     let args = Args::parse(std::env::args().skip(1))?;
 
-    // 服务与代理的 stderr 都被 SCM 丢掉，装完机器上什么都看不到。这两种形态
-    // 一律写 `<exe>/logs/opsdesk-host.<日期>.log`；手工跑时仍只走 stderr。
-    let logged = logfile::init(args.service || args.session_agent);
+    // 服务与代理的 stderr 都被 SCM 丢掉，装完机器上什么都看不到。服务写
+    // `logs\opsdesk-host.<日期>.log`，代理写 `logs\opsdesk-host.agent.<pid>.log`
+    // （一个文件一个写者，滚动不会跨进程打架）；手工跑时仍只走 stderr。
+    let log_target = if args.service {
+        logfile::Target::Service
+    } else if args.session_agent {
+        logfile::Target::Agent
+    } else {
+        logfile::Target::Console
+    };
+    let logged = logfile::init(log_target);
     if let Some(path) = logged.as_ref() {
-        // 服务与代理写同一个文件，行里没有 pid，先自报一次身份再干活。
         log::info!("进程 {} 开始写入 {}", std::process::id(), path.display());
     }
 
