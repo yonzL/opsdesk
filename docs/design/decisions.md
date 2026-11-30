@@ -121,7 +121,14 @@
 | 会话接受循环 | `apps/opsdesk-host/src/main.rs::accept_loop` | 代理已经起来了（服务把 host 拉进了会话 1） |
 | 单条连接的 tick | `crates/opsdesk-service/src/runtime.rs::on_tick` | 正在有人连着的会话 |
 
-判定函数只有一个：`opsdesk_service::runtime::find_upgrade(root)`，它只认 `inbox/upgrade/upgrade.bat` 这一个路径——升级脚本会被执行，所以它不能从收件目录以外的地方被捡起来。
+判定函数只有一个：`opsdesk_service::runtime::find_upgrade(root)`，它只认 `inbox\upgrade\opsdesk-host.exe`，而且要求同目录下有 `.approved` 授权标记：
+
+- 标记由 `FILE_END` 在整文件 SHA-256 校验之后写（内容是摘要、大小、推送者公钥指纹与时间），同时落一条 `upgrade.pushed` 审计；
+- 手工拷进来、或本地别的工具丢进来的同名 exe 没有标记，**不会被捡起来**；
+- 真正执行前还有一道 `check_upgrade_package`：`MZ` 头、64 KiB 下限、与标记一致的摘要。**不执行未知二进制做预检**（旧实现先跑一次 `--help`，等于让未认证的包先执行一遍）；
+- `inbox\upgrade\.approved` 是保留名，文件平面拒绝写入（否则会话能给自己签一张授权）。
+
+所以“落在收件目录里”和“一个认证过的控制会话把它传完并校验过”是两件事，只有后者会触发升级。
 
 ### 7.5 换版本这件事由新版本自己干，脚本只是看门狗
 
@@ -165,7 +172,7 @@
 
 - **收件目录必须对运行身份可写**：服务以 `LocalSystem` 跑，`inbox` 在 exe 同目录，默认满足。
 - **升级期间会话中断**：`sc stop` 到 `sc start` 之间 UDP 端口是关的，正在进行的远程会话会断，重连即可。
-- **没有校验签名**：推送平面的 SHA-256 只保证"传输没坏"，不保证"这个包是我授权的"。密钥体系能保证"下这条 `FileOffer` 的人有控制权限"，用它作为授权就够了；不引入代码签名。
+- **没有校验签名**：推送平面的 SHA-256 只保证"传输没坏"，不保证"这个包是我授权的"。密钥体系能保证"下这条 `FileOffer` 的人有控制权限"，用它作为授权就够了；不引入代码签名。代价是**控制密钥等于在被控端以 LocalSystem 执行代码的能力**，这一点写在 `development/security.md` 里。
 
 ### 7.8 服务模式要自己写日志文件
 

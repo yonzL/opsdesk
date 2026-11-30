@@ -232,6 +232,8 @@ netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow
 
 不做静默自动升级：升级由人触发（或分发工具触发），见[已知限制](../known-issues.md)。
 
+升级包只认**走完控制会话推送**的那份：`FILE_END` 验完 SHA-256 后会写 `inbox\upgrade\.approved`（含摘要与推送者指纹），被控端只执行带这个标记的包；手工把 exe 解压进 `inbox\upgrade\` 不写标记，**不会触发升级**（要手工换版就在被控端跑 `opsdesk-host.exe --apply-upgrade`）。
+
 ## 卸载
 
 走安装程序自带的卸载项（控制面板 → 程序和功能）：
@@ -256,7 +258,7 @@ powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild -ControlPu
 | 包 | 内容 | 用途 |
 |---|---|---|
 | `opsDesk-<版本>-win64.zip` | 两个 exe、五个 bat、`keys\`（只有 `.pub` + README）、`ffmpeg\ffmpeg.exe`、`README.txt` | 首次装机 |
-| `opsDesk-<版本>-upgrade.zip` | `opsdesk-host.exe` + `upgrade.bat` | 已装机器换版本，解到被控端 `inbox\upgrade\` 即可 |
+| `opsDesk-<版本>-upgrade.zip` | `opsdesk-host.exe` + `upgrade.bat` | 已装机器换版本：用控制端的推送（界面或 `--push`）把它推到被控端 `inbox\upgrade\` |
 
 zip 里**不带外层目录**（压的是 `stage\*`），解压到 `C:\opsDesk` 或 `D:\opsDesk` 就行。版本号在 `Cargo.toml` 的 `[workspace.package] version`；`package.ps1` 的 `-Version` 参数跟着改。包内没有任何 `.key`：`-ControlPub` / `-MonitorPub` 只接受 `ssh-ed25519` 开头的公钥行，给错文件直接报错。
 

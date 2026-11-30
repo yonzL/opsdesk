@@ -134,7 +134,7 @@ Win11 虚拟机（3 显示器；服务以 `LocalSystem` 跑，代理用 SYSTEM �
 1. **先点焦点，再输入。** 第一次点击可能只解除锁屏；目标框没有焦点时，后续 `Text`/`Key` 事件会被静默丢弃——`SendInput` 仍返回成功、`inject-failed` 一条不报。判据要用 OS 状态（`qwinsta` 的 USERNAME）与会话内抓图，不要看返回值，也不要依赖外部截图工具（它可能长时间返回同一张旧帧）。
 2. **UAC 同意框不会由被控端自己弹出。** 代理是 SYSTEM，`ShellExecuteW("runas")` 不经 UAC 过滤、直接提权；要复现弹框得从普通用户会话发起，且 `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Policies\System\ConsentPromptBehaviorAdmin` 非 0（测试机默认是 0 = 直接提权，验完已改回 0）。
 
-取图方式：把 `grab.request` 放进收件目录，代理在自己的会话里抓一张主屏 PNG 到 `grab.png`。安全桌面只有**会话内的进程**抓得到，从 SSH 或服务里抓必然 `NoDesktop`。
+取图方式（仅 debug 构建）：把 `grab.request` 放进收件目录，代理在自己的会话里抓一张主屏 PNG 到 `grab.png`。release 包里没有这条路径（`grab.request` / `uac.request` 只在 `#[cfg(debug_assertions)]` 下编译）。安全桌面只有**会话内的进程**抓得到，从 SSH 或服务里抓必然 `NoDesktop`。
 
 ### 结论补丁（同日第二轮实测）
 
