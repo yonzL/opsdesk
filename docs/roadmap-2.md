@@ -92,13 +92,13 @@ supersedes: docs/roadmap.md
 | 升级入口 | `inbox\upgrade\opsdesk-host.exe` 必须有 `.approved`（`FILE_END` 验完摘要后写，含推送者指纹与 `upgrade.pushed` 审计）；执行前查 `MZ`/64 KiB/摘要，不再跑 `--help` 预检；`.approved` 是文件平面保留名 | `5086897`；`upgrade_scan` 11 项 + 上传写标记用例 |
 | 调试触发器 | `grab.request` / `uac.request` 只在 `#[cfg(debug_assertions)]` 下编译；release 二进制里 grep 不到这两个字符串 | `5086897`；release `grep -c` = 0、debug = 1 |
 | 批量分发入口 | 推送窗「选择主机」现在开 `HostPicker` 独立窗口（确认回写勾选、按通讯录顺序成行）；主窗工具栏有 primary「推送」（无预选，`ui.md` UI-08） | `7932cd0`；`ordered_targets` 两条单测 + UI 190 passed |
+| 会话超时 | 建面+握手有 8 s 截止（`OPSDESK_HANDSHAKE_DEADLINE_MS` 可调），到点关 QUIC 连接；`accept_loop` 接上 `AdmissionLimiter`（全局 64 / 每 IP 8）；客户端会话建立 10 s 预算，超时送 `Closed` | `b57d81c` `c8a5de8` `e98de61`；`handshake_timeout` 用例 ~0.3 s 返回 |
+| 文件传输挂死 | 文件等待认控制面 `Error`（`req_id` = task）与 `Bye`；`FileOffer`/`FileGet` 回复 5 s、块/ack 静默 10 s 即失败 | `e98de61`；两条单测 + VM 推同名目录 0.6 s 内 `failed:1`（以前永挂） |
 
 ### 仍开着的 P0
 
 - **会话单例**：输入钩子与剪贴板监听是进程级单例；第二个会话窗的按键会发给第一个会话，关掉再开则所有会话收不到键盘；剪贴板上行在 16 ms 泵里自动推。
   判据：两个会话窗同时开，按键只到焦点那个；关掉一个再开新的仍能输入；本机复制不再无提示写进远端。
-- **超时与挂死**：应用层握手/建面无截止时间；文件等待循环不认 `ControlMessage::Error`，下载不存在的文件会永久挂住。
-  判据：未认证连接 10 s 内被关；下载不存在文件 5 s 内报错；断线后 `LinkEvent::Failed` 一定送达。
 - **媒体句柄**：`MFT_OUTPUT_DATA_BUFFER.pSample` 在非 `Ok` 分支泄漏；异步 MFT 未判定；ffmpeg 解码失败被吞成“没新帧”。
   判据：60 fps 解码 10 分钟 RSS 平稳；AMD MFT 机器不黑屏（激活后读 `MF_TRANSFORM_ASYNC`）；ffmpeg 退出后解码器重建而不是画面永久冻结。
 
