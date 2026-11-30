@@ -38,9 +38,11 @@ pub use backpressure::{
 };
 pub use plane_io::{DecodedPlaneEvent, PlaneEvent, PlaneIo};
 pub use tcp_conn::{TCP_MAX_VIDEO_FPS, TCP_MAX_VIDEO_KBPS};
+pub use deadline::DeadlineGuard;
 pub use transport_trait::Transport;
 
 pub mod backpressure;
+pub mod deadline;
 pub mod pacer;
 pub mod plane_conn;
 pub mod plane_io;
