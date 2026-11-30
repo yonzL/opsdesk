@@ -4,51 +4,79 @@ setlocal enabledelayedexpansion
 cd /d "%~dp0"
 
 set "SVC=opsdesk-host"
-set "EXE=%~dp0opsdesk-host.exe"
 
-echo === 1) 受控端卸载（绿色：只卸载服务） ===
+echo === 1) 受控端卸载（绿色：只注销服务） ===
 echo.
 
+rem ---------- 0. 必须管理员 ----------
 net session >nul 2>&1
 if errorlevel 1 goto :noadmin
 
+rem ---------- 1. 停止服务 ----------
 echo [1/4] 停止服务
 sc.exe query %SVC% >nul 2>&1
-if errorlevel 1 (
-    echo      没有已注册的服务，跳过
-    goto :deleted
-)
+if errorlevel 1 goto :afterstop
 sc.exe stop %SVC% >nul 2>&1
+rem 最多等 30 秒。`sc query` 的状态符号（RUNNING/STOPPED）在中文系统上也是英文，
+rem 只有前面的标题会本地化，所以按符号匹配是稳的；等不到就靠下面的 taskkill 兜底。
 set /a n=0
 :waitstop
 sc.exe query %SVC% | findstr /c:"STOPPED" >nul 2>&1
-if not errorlevel 1 goto :killed
+if not errorlevel 1 goto :afterstop
 set /a n+=1
-if !n! geq 30 goto :killed
+if !n! geq 30 goto :afterstop
 ping -n 2 127.0.0.1 >nul
 goto :waitstop
 
-:killed
-echo [2/4] 结束残留的代理进程
+:afterstop
+echo [2/4] 结束残留的会话代理
 taskkill /f /im opsdesk-host.exe >nul 2>&1
+ping -n 2 127.0.0.1 >nul
 
 echo [3/4] 删除服务
+sc.exe query %SVC% >nul 2>&1
+if errorlevel 1 goto :svcgone
 sc.exe delete %SVC% >nul 2>&1
+rem SCM 对刚停下的服务有自己的退避，delete 之后最多等几秒才真消失。
+ping -n 4 127.0.0.1 >nul
+sc.exe query %SVC% >nul 2>&1
+if not errorlevel 1 goto :deletefail
 
-:deleted
+:svcgone
 echo [4/4] 删除防火墙规则
-netsh advfirewall firewall delete rule name="opsDesk host in" >nul 2>&1
-netsh advfirewall firewall delete rule name="opsDesk host out" >nul 2>&1
-rem 旧版本（install.bat）与早期演示留下过别的规则名：opsDesk 被控端 / opsDesk 被控端 出站 /
-rem opsdesk-lan-9443…9451、opsdesk-realtime-9472。按显示名前缀清一遍，语言无关。
-powershell -NoProfile -Command "Get-NetFirewallRule | Where-Object { $_.DisplayName -like 'opsDesk*' -or $_.DisplayName -like 'opsdesk-*' } | Remove-NetFirewallRule" >nul 2>&1
+call :delrule "opsDesk host in"
+if errorlevel 1 goto :fwfail
+call :delrule "opsDesk host out"
+if errorlevel 1 goto :fwfail
 
 echo.
-echo 卸载完成：服务与防火墙规则已移除。
-echo 程序目录、keys\（主机身份与控制端密钥）、state\（含审计日志）全部保留，
-echo 需要彻底清理就手工删掉这个目录。
+echo 卸载完成：服务已删除，两条防火墙规则已移除。
+echo 程序目录、keys\（授权文件与密钥）、state\（身份与审计日志）全部保留，
+echo 要彻底清理就手工删掉这个目录。
+echo 旧版脚本（install.bat 那一代）留下的其它 opsDesk* 规则不在本脚本范围，
+echo 用 netsh advfirewall firewall show rule name=all 自己认。
+exit /b 0
+
+rem 删一条规则：不存在算成功；删完再查一次，还在就算失败。
+rem 不能用 powershell 清 opsDesk*：有的主机禁脚本执行，卸载不能依赖它。
+:delrule
+netsh advfirewall firewall show rule name="%~1" >nul 2>&1
+if errorlevel 1 exit /b 0
+netsh advfirewall firewall delete rule name="%~1" >nul 2>&1
+netsh advfirewall firewall show rule name="%~1" >nul 2>&1
+if not errorlevel 1 exit /b 1
 exit /b 0
 
 :noadmin
 echo [错误] 需要管理员权限：右键本脚本 → 以管理员身份运行。
 exit /b 5
+
+:deletefail
+echo [错误] 服务删不掉：sc.exe query %SVC% 仍能查到它。
+echo         等一两分钟再跑一次；仍不行就看事件日志里的 SCM 报错。
+exit /b 6
+
+:fwfail
+echo [错误] 防火墙规则删不掉（opsDesk host in / out）。
+echo         手工删：netsh advfirewall firewall delete rule name="opsDesk host in"
+exit /b 7
