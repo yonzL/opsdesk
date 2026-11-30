@@ -42,7 +42,12 @@ pub fn append_line(
                 .create(true)
                 .append(true)
                 .open(&path)?;
-            writeln!(f, "{line}")?;
+            // 一次 write_all 写出正文 + 换行：追加写在 Windows 上只保证单次 WriteFile
+            // 原子，分成两次写时两个写者（多窗口/后台线程）会把两行粘在一起。
+            let mut buf = String::with_capacity(line.len() + 1);
+            buf.push_str(line);
+            buf.push('\n');
+            f.write_all(buf.as_bytes())?;
             return Ok(path);
         }
         seq = seq.saturating_add(1);
