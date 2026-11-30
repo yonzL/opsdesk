@@ -83,7 +83,7 @@ UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥�
 - **每个 PR 的检查表**在 [`docs/27`](../archive/27-refactor-execution.md) §6。
 - **依赖只加必要的**：GUI 只有 `gpui-kit` 一栈，版本硬钉；`serde`/`anyhow`/`log` 是基础件。
 - **`scripts/` 只有截图与标定脚本**：`_shot.ps1`、`_shot-all.ps1`、`_shot-screen.ps1`、`_shot-title.ps1`、`_calib-input.ps1`。没有构建脚本，构建就是 cargo 命令。
-- **被控端的服务封装在 `apps/opsdesk-host/`**：`service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己停服务/换文件/起服务）、`logfile.rs`（服务模式落文件）。服务不自己调 `CreateServiceW`——装卸走 `tools/1_受控端安装.bat` / `tools/1_受控端卸载.bat`。
+- **被控端的服务封装在 `apps/opsdesk-host/`**：`service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己停服务/换文件/起服务）、`logfile.rs`（服务模式落文件）。服务不自己调 `CreateServiceW`——装卸走 `tools/1-install-host.bat` / `tools/1-uninstall-host.bat`。
 
 ## 调试远程会话
 

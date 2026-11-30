@@ -83,7 +83,7 @@ cargo build -p opsdesk-client-app --features ui --release   # 加 RUSTFLAGS='-C 
 
 控制端与被控端是两个独立程序。被控端可以装成 Windows 服务：服务在 Session 0 常驻，把会话代理拉进已登录的桌面会话，抓屏、注入、剪贴板、文件都在那里完成。
 
-已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、被控端绿色安装（`0_生成默认密钥对.bat` / `1_受控端安装.bat` / `1_受控端卸载.bat`）与控制端装卸（`install-client.bat` / `uninstall-client.bat`）。
+已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、被控端绿色安装（`0-gen-default-keys.bat` / `1-install-host.bat` / `1-uninstall-host.bat`）与控制端装卸（`install-client.bat` / `uninstall-client.bat`）。
 
 回归现状（2026-11-30，本机）：`cargo test -p opsdesk-ui --features ui --lib` 187 passed / 1 failed；其余 crate 262 passed / 6 ignored；`tools/check_layering.sh` → `LAYERING_OK`。`cargo test --workspace` 目前编不过——`opsdesk-ui` 不开 `ui` 特性时 `state/prefs.rs` 仍 `use gpui_kit`。本机回环 `video rate` 48–50 帧/秒，分段耗时与优化顺序见[性能](docs/development/performance.md)。
 

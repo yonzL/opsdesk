@@ -59,7 +59,7 @@ rem ---------- 3. 授权文件（按指纹换行合并） ----------
 echo [3/6] 合并授权文件
 set "CONTROL_AUTH=%KEYS%\control_authorized_keys"
 set "MONITOR_AUTH=%KEYS%\monitor_authorized_keys"
-rem 按指纹换行 + 按注释丢弃旧行：重跑 0_ 换了默认密钥、或换了运维机，
+rem 按指纹换行 + 按注释丢弃旧行：重跑 0-gen-default-keys 换了默认密钥、或换了运维机，
 rem 都能被替换掉；第三方公钥与 # 注释原样保留。
 "%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment defaultControl --drop-comment opsdesk-host@installer --add "%PUB%"
 if errorlevel 1 goto :authfail
@@ -112,9 +112,9 @@ echo 控制端用运维机上的 keys\defaultControl.key 连接（它的 .pub 已写进「控制授权
 echo 若用 install-client.bat 另生成了一把 control.key，先把它对应的 .pub 追加进来：
 echo   opsdesk-host.exe --authorize "%CONTROL_AUTH%" --add control.pub
 echo 再加一把钥匙：opsdesk-host.exe --authorize "%CONTROL_AUTH%" --add 新公钥.pub
-echo 私钥不随发布包分发：默认密钥对在运维机上用 0_生成默认密钥对.bat 生成，
+echo 私钥不随发布包分发：默认密钥对在运维机上用 0-gen-default-keys.bat 生成，
 echo 只把 keys\defaultControl.pub / defaultMonitor.pub 拷进分发目录的 keys\ 再装。
-echo 卸载：执行 1_受控端卸载.bat（只停止并删除服务，程序目录与密钥全部保留）。
+echo 卸载：执行 1-uninstall-host.bat（只停止并删除服务，程序目录与密钥全部保留）。
 exit /b 0
 
 :noadmin
@@ -127,9 +127,9 @@ exit /b 2
 
 :nopub
 echo [错误] 找不到控制公钥：%PUB%
-echo         先在运维机上跑 0_生成默认密钥对.bat，把 keys\defaultControl.pub
+echo         先在运维机上跑 0-gen-default-keys.bat，把 keys\defaultControl.pub
 echo         拷进本目录的 keys\ 再重跑；或直接传一个 .pub 路径：
-echo         1_受控端安装.bat D:\keys\controller.pub
+echo         1-install-host.bat D:\keys\controller.pub
 exit /b 7
 
 :authfail

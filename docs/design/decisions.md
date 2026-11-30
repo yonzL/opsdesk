@@ -212,9 +212,9 @@
 
 ### 7.10 绿色安装，以及"没人登录也要能看到登录界面"
 
-安装不是"装软件"，只是"注册一个服务"：包解开就是安装目录，`1_受控端安装.bat` 只做 `sc create` + 防火墙规则（按程序，按端口会让升级后的新 exe 被旧规则挡在外面），**不写** `HKLM\...\Uninstall`，不装运行库。`1_受控端卸载.bat` 对称地只停服务、`sc delete`、删那两条规则；程序、`keys\`、`state\`（审计）全部保留。
+安装不是"装软件"，只是"注册一个服务"：包解开就是安装目录，`1-install-host.bat` 只做 `sc create` + 防火墙规则（按程序，按端口会让升级后的新 exe 被旧规则挡在外面），**不写** `HKLM\...\Uninstall`，不装运行库。`1-uninstall-host.bat` 对称地只停服务、`sc delete`、删那两条规则；程序、`keys\`、`state\`（审计）全部保留。
 
-授权文件与密钥同处 `keys\`（`control_authorized_keys` / `monitor_authorized_keys`）。包里**只放公钥**：私钥不随包分发（同包 200 台共享一把控制私钥，而且每台都存了一份）。默认密钥对在运维机上用 `0_` 生成，只把 `.pub` 拷进分发目录。安装脚本用 `opsdesk-host.exe --authorize <file> --add <pub>` **按指纹换行**：删掉本次要写那几把的旧行、保留其他行与注释、追加新行。这样"重跑 `0_` 换了默认密钥"与"手工加了第三方公钥"两件事不互相破坏。
+授权文件与密钥同处 `keys\`（`control_authorized_keys` / `monitor_authorized_keys`）。包里**只放公钥**：私钥不随包分发（同包 200 台共享一把控制私钥，而且每台都存了一份）。默认密钥对在运维机上用 `0-gen-default-keys` 生成，只把 `.pub` 拷进分发目录。安装脚本用 `opsdesk-host.exe --authorize <file> --add <pub>` **按指纹换行**：删掉本次要写那几把的旧行、保留其他行与注释、追加新行。这样"重跑 `0-gen-default-keys` 换了默认密钥"与"手工加了第三方公钥"两件事不互相破坏。
 
 安装脚本最后把目录 ACL 重设为 `SYSTEM` + `Administrators`（`icacls /inheritance:r ... /T`），失败就中止：从 `C:\` 解压出来的目录默认对 `Authenticated Users` 可写，而服务以 `LocalSystem` 跑同一个 exe，可写目录等于给本地用户一条 SYSTEM 提权路径。
 

@@ -35,7 +35,7 @@ graph LR
   SVC --> INBOX
 ```
 
-两端跑的是**两个不同的可执行文件**：控制端 `opsdesk-client.exe`（有界面），被控端 `opsdesk-host.exe`（常驻服务）。两者封装在**同一个发布包**里，被控端是绿色安装：解包后跑 `1_受控端安装.bat` 注册服务，控制/监视公钥、inbox、端口写在 `keys\` 与 `state\` 里。为什么必须成对发布：两端 `proto_version 400` 与 ALPN `aerlyn/4` 必须一致，分开发就会出现一端新一端旧、直接拒连。两条链路（分发和会话）共用同一个 QUIC 连接。
+两端跑的是**两个不同的可执行文件**：控制端 `opsdesk-client.exe`（有界面），被控端 `opsdesk-host.exe`（常驻服务）。两者封装在**同一个发布包**里，被控端是绿色安装：解包后跑 `1-install-host.bat` 注册服务，控制/监视公钥、inbox、端口写在 `keys\` 与 `state\` 里。为什么必须成对发布：两端 `proto_version 400` 与 ALPN `aerlyn/4` 必须一致，分开发就会出现一端新一端旧、直接拒连。两条链路（分发和会话）共用同一个 QUIC 连接。
 
 ## 一次连接里的六步
 

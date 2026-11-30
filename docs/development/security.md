@@ -98,7 +98,7 @@ SSH 风格确认解决的是“之后有没有变”，**不是“第一次是�
 
 1. 私钥只放在运维电脑，不进共享盘、不进版本库，也**不随发布包分发**（`tools\package.ps1` 只带 `.pub`）。
 2. 指纹清单随安装下发，不要等第一次连接再现场核对。
-3. 被控端以 `LocalSystem` 运行时，程序目录与 `--inbox` 目录的 ACL 只留 `SYSTEM` 与 `Administrators`；`1_受控端安装.bat` 已用 `icacls /inheritance:r` 做到，失败就以退出码 8 中止。
+3. 被控端以 `LocalSystem` 运行时，程序目录与 `--inbox` 目录的 ACL 只留 `SYSTEM` 与 `Administrators`；`1-install-host.bat` 已用 `icacls /inheritance:r` 做到，失败就以退出码 8 中止。
 4. 防火墙规则按**程序 + UDP 端口**放行，不要整段开放。
 5. 交接时同时交接“谁有哪把密钥”，`keys.json` 里没有这个信息，得靠文档。
 

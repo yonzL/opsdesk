@@ -10,9 +10,9 @@
 
 | 脚本 | 用在 | 做什么 |
 |---|---|---|
-| `0_生成默认密钥对.bat` | **运维机**（跑一次） | 生成 `keys\defaultControl.*` / `defaultMonitor.*`；只把两个 `.pub` 拷进分发目录，私钥留在运维机 |
-| `1_受控端安装.bat` | 被控端 | 检查控制公钥（缺了退出 7）→ 合并授权文件 → 把目录 owner 与 DACL 收紧到 `Administrators` / `SYSTEM` → `sc create/start` → 按程序加防火墙规则 |
-| `1_受控端卸载.bat` | 被控端 | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 |
+| `0-gen-default-keys.bat` | **运维机**（跑一次） | 生成 `keys\defaultControl.*` / `defaultMonitor.*`；只把两个 `.pub` 拷进分发目录，私钥留在运维机 |
+| `1-install-host.bat` | 被控端 | 检查控制公钥（缺了退出 7）→ 合并授权文件 → 把目录 owner 与 DACL 收紧到 `Administrators` / `SYSTEM` → `sc create/start` → 按程序加防火墙规则 |
+| `1-uninstall-host.bat` | 被控端 | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 |
 | `install-client.bat` | 控制端 | 把「连哪台被控端」写进目录，双击即连 |
 | `uninstall-client.bat` | 控制端 | 清掉控制端的配置 |
 
@@ -28,15 +28,15 @@
 2. 运维现场要能进去看日志、改配置、换证书，Program Files 的虚拟化会让人找不到文件；
 3. 卸载 = 停服务 + 删目录，不留残渣。
 
-## 被控端：绿色安装（`0_` / `1_` 三个脚本）
+## 被控端：绿色安装（三个脚本）
 
 包解开就是安装目录，不写注册表卸载项、不装 VC++ 运行库、不拷到 `Program Files`。三个脚本按名字排序执行：
 
 | 脚本 | 做什么 | 何时跑 |
 |---|---|---|
-| `0_生成默认密钥对.bat` | **在运维机上跑一次**：生成 `keys\defaultControl.*` 与 `keys\defaultMonitor.*`。私钥留在那台机器，只把两个 `.pub` 拷进分装目录的 `keys\` | 首次准备发布包时（要换一把就重跑） |
-| `1_受控端安装.bat` | 检查控制公钥（缺了退出 7）→ 合并授权文件（退出 9）→ 把目录 ACL 收紧到 `SYSTEM` + `Administrators`（退出 8）→ `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
-| `1_受控端卸载.bat` | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 | 需要下线时，需管理员 |
+| `0-gen-default-keys.bat` | **在运维机上跑一次**：生成 `keys\defaultControl.*` 与 `keys\defaultMonitor.*`。私钥留在那台机器，只把两个 `.pub` 拷进分装目录的 `keys\` | 首次准备发布包时（要换一把就重跑） |
+| `1-install-host.bat` | 检查控制公钥（缺了退出 7）→ 合并授权文件（退出 9）→ 把目录 ACL 收紧到 `SYSTEM` + `Administrators`（退出 8）→ `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
+| `1-uninstall-host.bat` | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 | 需要下线时，需管理员 |
 
 安装**不写** `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`，因为这不是"装软件"，只是"注册一个服务"。程序目录、`keys\`、`state\`（含审计日志）在卸载时全部保留，要彻底清掉就手工删目录。
 
@@ -44,7 +44,7 @@
 
 ```
 keys\
-  defaultControl.pub             运维机用 0_ 生成后拷进来的（安装时自动授权）
+  defaultControl.pub             运维机用 0-gen-default-keys 生成后拷进来的（安装时自动授权）
   defaultMonitor.pub             同上，可选
   control_authorized_keys        控制端可用的公钥（安装脚本创建/更新）
   monitor_authorized_keys        监视端可用的公钥
@@ -53,17 +53,17 @@ keys\
 
 私钥（`defaultControl.key` / `defaultMonitor.key`）**不随包分发**：同一份包铺到 200 台，里面带的就是同一把控制私钥，而且它会在每台的安装目录里存一份——拿到包的人或本机任何能读目录的人都能控制整个机队。现在只在运维机上生成，只把 `.pub` 分发下去。
 
-> `0_` 会写到它自己所在的 `keys\`。所以把它放在一个**单独目录**里跑（不要在分发包目录里跑），或者跑完把两个 `.key` 移出去；分发目录里留着私钥时，`1_受控端安装.bat` 会在第 1 步打印警告（不阻断：已经在跑的机器 `keys\` 里本来就有旧包留下的 `.key`），打包脚本 `package.ps1` 则会在发现 `.key` 时直接报错。
+> `0-gen-default-keys` 会写到它自己所在的 `keys\`。所以把它放在一个**单独目录**里跑（不要在分发包目录里跑），或者跑完把两个 `.key` 移出去；分发目录里留着私钥时，`1-install-host.bat` 会在第 1 步打印警告（不阻断：已经在跑的机器 `keys\` 里本来就有旧包留下的 `.key`），打包脚本 `package.ps1` 则会在发现 `.key` 时直接报错。
 
 打包时也可以直接带上：`tools\package.ps1 -ControlPub D:\keys\defaultControl.pub`。
 
-`1_受控端安装.bat` 用 `opsdesk-host.exe --authorize <文件> --add <pub>` 做**按指纹换行**：
+`1-install-host.bat` 用 `opsdesk-host.exe --authorize <文件> --add <pub>` 做**按指纹换行**：
 
 * 指纹属于 `defaultControl` / `defaultMonitor` → 删掉旧行；
 * 其余行原样保留——手工粘进来的第三方公钥、`#` 注释、空行都不动；
 * 最后追加本次的公钥行。
 
-所以重跑 `0_` 换掉默认密钥之后，再跑一次安装脚本就把旧公钥的行换掉了，第三方公钥不受影响。
+所以重跑 `0-gen-default-keys` 换掉默认密钥之后，再跑一次安装脚本就把旧公钥的行换掉了，第三方公钥不受影响。
 
 目录权限在授权写完**之后**收紧：先把 owner 换成 `Administrators`（`icacls /setowner`，因为 NTFS 的 owner 永远隐含 `WRITE_DAC`，不换的话原来的创建者能把自己再加回去），再 `icacls "<目录>." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T`；任一步失败就中止。`state\` / `inbox\` / `logs\` 由服务或代理创建时继承这套 ACL。
 
@@ -92,7 +92,7 @@ keys\
 REM 1) 控制端生成命名密钥对（设置 → 密钥 → 输入 controller → 生成命名密钥对）
 REM    得到 keys\controller.key 与 keys\controller.pub
 REM 2) 把公钥那一行追加到被控端对应用户下
-REM    1_受控端安装.bat 也可以用 --authorize 按指纹换行
+REM    1-install-host.bat 也可以用 --authorize 按指纹换行
 <exe>\opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add C:\opsDesk\keys\controller.pub
 REM 3) 重启服务让它重读（或在服务管理器里重启 opsdesk-host）
 sc.exe stop opsdesk-host & net start opsdesk-host
@@ -104,7 +104,7 @@ sc.exe stop opsdesk-host & net start opsdesk-host
 ## 被控端：安装时配置（早期设计稿，尚未实现）
 
 > 下面这张表描述的是一页式安装向导（`opsDeskSetup-*.exe`），目前发布包里**没有**这个程序。
-> 现在安装被控端用 `install.bat`（见「一键安装」一节），字段通过参数传。
+> 现在安装被控端用 `1-install-host.bat`（见「一条命令装完」一节）。
 > 表格保留是为了记录目标形态，不要照着它操作。
 
 
@@ -134,7 +134,7 @@ sc.exe stop opsdesk-host & net start opsdesk-host
 1. **统一分发 + 每台跑一次脚本**：把解开的目录拷到 `C:\opsDesk`（共享目录、组策略开机脚本或分发工具都行），然后在管理员上下文执行
 
    ```bat
-   C:\opsDesk\1_受控端安装.bat
+   C:\opsDesk\1-install-host.bat
    ```
 
    控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败，都是“没装上”，分发工具必须按非零判失败。
@@ -157,7 +157,7 @@ sc.exe stop opsdesk-host & net start opsdesk-host
 - 只有服务才能在没人登录时继续工作、开机自启、崩溃后按服务策略重启；
 - 抓屏与注入发生在活动控制台会话里，服务负责协议与生命周期（见 [Windows 平台](windows.md)）。
 
-服务化是产品形态的一部分，代码在 `apps/opsdesk-host/src/service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己换文件）、`logfile.rs`（服务模式落文件）；装卸走 `tools\1_受控端安装.bat` / `tools\1_受控端卸载.bat`。
+服务化是产品形态的一部分，代码在 `apps/opsdesk-host/src/service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己换文件）、`logfile.rs`（服务模式落文件）；装卸走 `tools\1-install-host.bat` / `tools\1-uninstall-host.bat`。
 
 ## 端口与防火墙
 
@@ -201,7 +201,7 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 | 安装时指定的 inbox | 被控端 | 收到的文件 |
 
 > **所有可变文件都在 exe 同目录**，没有例外：不写 `%ProgramData%`、不写 `%APPDATA%`、不读注册表。
-> 这条口径的收益是"拷目录即迁移"：把 `C:\opsDesk\` 整个拷到另一台机器、重跑 `1_受控端安装.bat` 即可，
+> 这条口径的收益是"拷目录即迁移"：把 `C:\opsDesk\` 整个拷到另一台机器、重跑 `1-install-host.bat` 即可，
 > 通讯录和已确认指纹跟着走。代价是**目录必须只给运行身份可写**：安装脚本把它重设为
 > `SYSTEM` + `Administrators`（断掉继承），因为服务以 `LocalSystem` 跑，而本地用户可写的目录
 > 意味着能换掉 `opsdesk-host.exe` 再让 SCM 以 SYSTEM 拉起。手工把目录搬到别处时，那个新目录
@@ -238,54 +238,28 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 3. 删程序目录；
 4. 询问是否保留配置与数据（默认保留，重装时还能接上原有角色与通讯录）。
 
-## 一键安装：`install.bat`
-
-发行的 zip 里带两个脚本，装和卸都不需要手工敲 `sc.exe`：
-
-```
-install.bat    安装（默认装到 C:\opsDesk，可传参装到 D:\opsDesk）
-uninstall.bat  卸载（传 /keep 则保留程序与身份证书）
-```
-
-`install.bat` 做完这些事，全程一次走完：
-
-1. 停掉并删除同名旧服务（等它真停，否则下一步覆盖 exe 会失败）
-2. 拷文件到安装目录
-3. **生成主机身份与证书**（已存在则沿用，重复安装不换身份）
-4. **生成控制角色密钥**，指纹打到屏幕上，直接配进服务的 `--control`
-5. 写服务（LocalSystem、自动启动、失败自动重启）
-6. 注册卸载项（控制面板「应用」里能看到并卸载）
-7. **按程序**加防火墙规则（入站 + 出站），不是按端口——换端口不用重配
-
-装完屏幕会打印两行指纹，抄进控制端：
-
-```
-主机证书指纹（控制端首次连接时核对）: SHA256:…
-控制角色指纹（控制端 --control 用）  : SHA256:…
-```
-
-静默安装（批量铺开时用）：
-
-```bat
-set OPSDESK_SILENT=1
-C:\opsDesk\install.bat
-```
-
 ## 打一个发布包
 
 ```powershell
-powershell -ExecutionPolicy Bypass -File tools\package.ps1            # 构建 + 打包
-powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild  # 复用已构建的 release
+# 构建 + 打包；只把运维机的公钥带进包（私钥不随包分发）
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -ControlPub D:\keys\defaultControl.pub
+
+# 复用已构建的 release
+powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild -ControlPub D:\keys\defaultControl.pub
 ```
 
 产出两个包（都在 `dist\`）：
 
 | 包 | 内容 | 用途 |
 |---|---|---|
-| `opsDesk-<版本>-win64.zip` | 两个 exe、四个 bat、`ffmpeg\ffmpeg.exe`、`README.txt` | 首次装机 |
+| `opsDesk-<版本>-win64.zip` | 两个 exe、五个 bat、`keys\`（只有 `.pub` + README）、`ffmpeg\ffmpeg.exe`、`README.txt` | 首次装机 |
 | `opsDesk-<版本>-upgrade.zip` | `opsdesk-host.exe` + `upgrade.bat` | 已装机器换版本，解到被控端 `inbox\upgrade\` 即可 |
 
-zip 里**不带外层目录**（压的是 `stage\*`），解压到 `C:\opsDesk` 或 `D:\opsDesk` 就行。版本号在 `Cargo.toml` 的 `[workspace.package] version`；`package.ps1` 的 `-Version` 参数与 `install.bat` 的 `DisplayVersion` 要跟着改，否则控制面板里显示的版本与实际程序不一致。
+zip 里**不带外层目录**（压的是 `stage\*`），解压到 `C:\opsDesk` 或 `D:\opsDesk` 就行。版本号在 `Cargo.toml` 的 `[workspace.package] version`；`package.ps1` 的 `-Version` 参数跟着改。包内没有任何 `.key`：`-ControlPub` / `-MonitorPub` 只接受 `ssh-ed25519` 开头的公钥行，给错文件直接报错。
+
+## 一条命令装完（受控端）
+
+`1-install-host.bat` 六步：前置检查（公钥、私钥）→ 停删旧服务 → 合并授权 → 收紧 owner/ACL → `sc create/start` → 按程序 + UDP 放行防火墙。不写注册表、不注册卸载项；装完屏幕打印授权文件、公钥路径与退出码含义。
 
 ## 一键配置控制端：`install-client.bat`
 
@@ -304,44 +278,45 @@ install-client.bat 192.168.78.134:21118 SHA256:70MkpOBuRV...
 | `keys\control.key` + `keys.json` | 生成客户端私钥并设为默认密钥；已有就复用（换钥匙等于换身份） |
 | `known_hosts.json` | 只在给了证书指纹时写，用来跳过首次连接的确认 |
 
-脚本结尾会打印这把私钥的**指纹**。它必须绑到被控端上，否则被控端拒连：
+脚本结尾会打印这把私钥的**指纹**。它必须绑到被控端上，否则被控端拒连（`known-issues` 第 8 条）：
 
 ```bat
-opsdesk-host.exe --bind 0.0.0.0 --port 21118 --control SHA256:wl9VmwadK9VT...
+opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add control.pub
 ```
+
+服务命令行不带 `--control`：服务安装读的是 `keys\control_authorized_keys`。
 
 `uninstall-client.bat` 删掉上面这几份配置（`/all` 连程序目录一起删），程序与登录项不受影响。
 
 客户端启动时的顺序是：环境变量 `AERLYN_AUTOCONNECT_HOST` → `autoconnect.txt`。两者都没有就停在通讯录，等你双击。
 
-## 一键卸载：`uninstall.bat`
+## 一键卸载（受控端）：`1-uninstall-host.bat`
 
-以管理员运行 `C:\opsDesk\uninstall.bat`：
+以管理员运行 `C:\opsDesk\1-uninstall-host.bat`：
 
-1. 停服务（最多等 40 秒）→ 删服务
-2. 删防火墙规则（入站 + 出站）
-3. 删卸载注册项
-4. 删安装目录
+1. 停服务（最多等 30 秒，不靠输出文本判断，中文系统也能等对）；
+2. 结束残留的会话代理；
+3. `sc delete` 并**复核**：服务仍存在就退出 `6`；
+4. 删两条防火墙规则（不存在视为已删；删不掉退出 `7`）。
 
-保留身份（重装后控制端的 TOFU 记录仍然有效）：
+程序目录、`keys\`（授权文件与密钥）、`state\`（身份与审计）全部保留——卸载是“注销服务”，不是“删文件”。要彻底清理就手工删目录；没有 `/keep` 开关，因为本来就不删数据。
 
-```bat
-C:\opsDesk\uninstall.bat /keep
-```
+旧版脚本（`install.bat` 那一代）可能在开发机上留下过 `opsDesk 被控端`、`opsdesk-lan-*` 这类规则；本脚本不依赖 PowerShell，只删自己那两条，其余的用 `netsh advfirewall firewall show rule name=all` 手工认。
 
-### 实测（2026-11-25，Windows 11，干净 VM）
+### 实测（2026-11-30，Windows 11 VM，1.2.0 绿色安装）
 
 | 检查项 | 装完之后 |
 |---|---|
-| 服务 | `STATE: 4 RUNNING` |
-| 服务进程 | SessionId **0** |
-| 代理进程 | SessionId **1**（抓屏在代理里做） |
+| 服务 | `STATE: 4 RUNNING`，`sc qc` 的 binPath 指向 `C:\opsDesk\opsdesk-host.exe` |
+| 服务进程 | SessionId **0**（LocalSystem） |
+| 代理进程 | SessionId **1**，命令行含 `--session-agent` |
 | 端口 | `UDP 0.0.0.0:21118` 由**代理**持有 |
-| 防火墙 | 两条程序规则，`program=C:\opsDesk\opsdesk-host.exe` |
-| 卸载项 | 已注册，`UninstallString="C:\opsDesk\uninstall.bat"` |
-| 回连 | `--probe` 拿到 `1024x768 codec=0 frames=162 fps=20.2 mbps=0.5` |
+| 防火墙 | 两条规则，均 `program=C:\opsDesk\opsdesk-host.exe`、协议 UDP |
+| 目录 ACL | owner `Administrators`；只有 `SYSTEM` + `Administrators` 可读写 |
+| 日志 | 服务 `opsdesk-host.<日期>.log` + 代理 `opsdesk-host.agent.<pid>.log` |
+| 回连 | `--probe` 拿到 `1024x768 codec=0 frames=50 fps=8.3 mbps=0.5`（安全桌面 GDI） |
 
-卸载后：服务查询无输出、无进程、无端口、`opsDesk*` 程序规则已删、卸载项消失、目录已删。
+卸载后：`sc query opsdesk-host` 报 1060（服务不存在）、无代理进程、`UDP 21118` 消失、两条规则已删；程序目录与 `keys\` 保留。
 
 ### 装机时容易踩的两个坑
 
@@ -418,6 +393,6 @@ opsDesk-1.1.0\
 
 ## 安装脚本覆盖到什么程度
 
-`install.bat` 做七件事：停删旧服务、拷文件、生成主机身份与证书、生成控制角色密钥、`sc create` + 失败重启策略 + 启动、写卸载注册项、按程序加两条防火墙规则。`uninstall.bat` 反向拆掉这些（`/keep` 保留 `state\` 里的身份）。
+`1-install-host.bat` 做六件事：检查前置条件（公钥/私钥）、停删旧服务、合并授权文件、收紧目录 owner/ACL、`sc create` + 失败重启策略 + 启动、按程序 + UDP 加两条防火墙规则。`1-uninstall-host.bat` 反向拆掉服务与规则，**不删**目录、`keys\` 与 `state\`。
 
-没有做的是图形安装页与静默参数。要图形化的话，安装器面向的字段就是脚本今天写在开头的那几个：安装目录、端口、控制/监视角色指纹、收件目录。
+没有做的是图形安装页与静默参数（也不打算做：发布包就是绿色目录 + 脚本）。要图形化的话，安装器面向的字段就是脚本今天用的那几个：安装目录、端口、控制/监视公钥、收件目录。

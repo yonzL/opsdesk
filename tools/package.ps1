@@ -47,9 +47,9 @@ Copy-Item "target\release\opsdesk-client.exe" $stage
 Copy-Item "target\release\opsdesk-host.exe"   $stage
 
 # 安装/卸载脚本随包分发；被控端装机就用它们。
-Copy-Item "tools\0_生成默认密钥对.bat" $stage
-Copy-Item "tools\1_受控端安装.bat"     $stage
-Copy-Item "tools\1_受控端卸载.bat"     $stage
+Copy-Item "tools\0-gen-default-keys.bat" $stage
+Copy-Item "tools\1-install-host.bat"     $stage
+Copy-Item "tools\1-uninstall-host.bat"   $stage
 # 控制端的两份：安装时把「连哪台被控端」写进目录，双击即连。
 Copy-Item "tools\install-client.bat"   $stage
 Copy-Item "tools\uninstall-client.bat" $stage
@@ -84,14 +84,14 @@ opsDesk $Version（win64）
       --control  <控制端公钥指纹> --monitor <监视公钥指纹> ^
       --inbox    .\inbox --state .\state
   .\opsdesk-client.exe
-（指纹在运维机上跑 0_生成默认密钥对.bat 后打印，或 opsdesk-host.exe --gen-role 打印）
+（指纹在运维机上跑 0-gen-default-keys.bat 后打印，或 opsdesk-host.exe --gen-role 打印）
 
 被控端启动时会打印 host cert 指纹（TLS 证书），控制端首次连接时核对这一行。
 
 以 Windows 服务安装：
-  1. 先在运维机上跑 0_生成默认密钥对.bat，得到 keys\defaultControl.key/.pub
+  1. 先在运维机上跑 0-gen-default-keys.bat，得到 keys\defaultControl.key/.pub
      （私钥留在运维机，只把 .pub 拷到本包的 keys\）
-  2. 把本目录整个拷到 C:\opsDesk，右键 1_受控端安装.bat 以管理员运行
+  2. 把本目录整个拷到 C:\opsDesk，右键 1-install-host.bat 以管理员运行
   3. 装完用运维机上的 keys\defaultControl.key 连接，首次连接核对 host cert；
      用 install-client.bat 另生成 control.key 的，要先把它的 .pub 授权到控制授权文件里
 
@@ -99,7 +99,7 @@ opsDesk $Version（win64）
 "@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
 
 # keys\：只放公钥与授权文件。私钥不随包发布——否则同包 200 台共享一把控制私钥，
-# 而且每一台都能读到它。运维机跑 0_ 生成密钥对，只把 .pub 放进这里（或打包时用
+# 而且每一台都能读到它。运维机跑 0-gen-default-keys 生成密钥对，只把 .pub 放进这里（或打包时用
 # -ControlPub / -MonitorPub 直接带进来）。
 Write-Host "[5/6] 预置 keys（只放公钥）"
 $keys = Join-Path $stage "keys"
@@ -126,13 +126,13 @@ if ($MonitorPub) {
 @"
 keys\ 里只放公钥与授权文件，不放私钥。
 
-生成默认密钥对（在一台运维机上做，只做一次；在**单独目录**里跑 0_，不要在本包目录里跑）：
-  0_生成默认密钥对.bat  ->  keys\defaultControl.key/.pub, keys\defaultMonitor.key/.pub
+生成默认密钥对（在一台运维机上做，只做一次；在**单独目录**里跑 0-gen-default-keys，不要在本包目录里跑）：
+  0-gen-default-keys.bat  ->  keys\defaultControl.key/.pub, keys\defaultMonitor.key/.pub
   私钥留在那台运维机上，只把两份 .pub 拷进本目录的 keys\。
   本包 keys\ 里发现 .key 时，安装脚本会打印警告（不阻断升级）；私钥应当留在运维机。
 
 被控端安装：
-  1_受控端安装.bat 会把 keys\defaultControl.pub（以及存在时的 defaultMonitor.pub）
+  1-install-host.bat 会把 keys\defaultControl.pub（以及存在时的 defaultMonitor.pub）
   写进 control_authorized_keys / monitor_authorized_keys。
   没有 .pub 时安装会以退出码 7 停下，不会“装上了但谁也连不上”。
 "@ | Set-Content -Path (Join-Path $keys "README.txt") -Encoding UTF8
