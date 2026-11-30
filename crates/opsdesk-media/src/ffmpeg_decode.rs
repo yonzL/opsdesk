@@ -24,6 +24,8 @@ pub struct FfmpegDecoder {
     frames: Receiver<Vec<u8>>,
     width: u32,
     height: u32,
+    /// 管道或子进程已经废了（写失败、短写、进程退出）。
+    dead: bool,
 }
 
 impl FfmpegDecoder {
@@ -96,6 +98,7 @@ impl FfmpegDecoder {
             frames,
             width: w,
             height: h,
+            dead: false,
         })
     }
 
@@ -105,18 +108,49 @@ impl FfmpegDecoder {
 
     /// 喂一个访问单元（Annex B 字节），有就绪帧时返回一帧 BGRA。
     ///
-    /// 非阻塞：ffmpeg 还没解出来就返回 `None`，调用方丢帧。
-    pub fn decode(&mut self, au: &[u8]) -> Option<Vec<u8>> {
+    /// 非阻塞：ffmpeg 还没解出来就返回 `Ok(None)`，调用方丢帧。
+    ///
+    /// `Err` 表示这个解码器**已经废了**：管道写失败、只收下半条 AU（字节流错位）、
+    /// 或 ffmpeg 进程退出。旧实现把三种情况都归到“没有新帧”，于是 ffmpeg 死掉后
+    /// 画面永久冻结、日志里只有 debug 级的“解码无输出”。调用方拿到 `Err` 应该
+    /// 丢掉并重建解码器（并请一个 IDR）。
+    pub fn decode(&mut self, au: &[u8]) -> Result<Option<Vec<u8>>, String> {
+        if self.dead {
+            return Err("解码器已失效".into());
+        }
         {
-            let si = self.stdin.as_mut()?;
-            // 管道满了会让 write_all 阻塞，所以用 write + 忽略短写：
-            // H.264 少几个字节最多丢一帧，不会卡住整条流。
-            let _ = si.write(au);
-            let _ = si.flush();
+            let si = self
+                .stdin
+                .as_mut()
+                .ok_or_else(|| "ffmpeg stdin 已关闭".to_string())?;
+            // 不用 `write_all`：管道满时它会阻塞整条解码线程。短写意味着这条 AU
+            // 已经被截断，字节流错位，继续喂只会让解码器乱掉——直接当作失效。
+            match si.write(au) {
+                Ok(n) if n == au.len() => {}
+                Ok(n) => {
+                    self.dead = true;
+                    return Err(format!(
+                        "ffmpeg 管道只收下 {n}/{} 字节（AU 被截断）",
+                        au.len()
+                    ));
+                }
+                Err(e) => {
+                    self.dead = true;
+                    return Err(format!("写 ffmpeg 失败：{e}"));
+                }
+            }
+            if let Err(e) = si.flush() {
+                self.dead = true;
+                return Err(format!("ffmpeg 管道 flush 失败：{e}"));
+            }
         }
         match self.frames.try_recv() {
-            Ok(f) => Some(f),
-            Err(TryRecvError::Empty) | Err(TryRecvError::Disconnected) => None,
+            Ok(f) => Ok(Some(f)),
+            Err(TryRecvError::Empty) => Ok(None),
+            Err(TryRecvError::Disconnected) => {
+                self.dead = true;
+                Err("ffmpeg 解码进程已退出".into())
+            }
         }
     }
 }

@@ -212,24 +212,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             transform.ProcessInput(0, &sample, 0)?;
         }
         loop {
-            let mut outputs = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: ManuallyDrop::new(None),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            }];
-            if !provides {
+            let caller = if provides {
+                None
+            } else {
                 unsafe {
                     let buffer = MFCreateMemoryBuffer(out_info.cbSize.max(1))?;
                     let sample = MFCreateSample()?;
                     sample.AddBuffer(&buffer)?;
-                    outputs[0].pSample = ManuallyDrop::new(Some(sample));
+                    Some(sample)
                 }
-            }
+            };
+            let mut out_buf = opsdesk_media::output::OutputBuffer::new(caller);
             let mut status = 0u32;
-            match unsafe { transform.ProcessOutput(0, &mut outputs, &mut status) } {
+            match unsafe { transform.ProcessOutput(0, out_buf.buffers_mut(), &mut status) } {
                 Ok(()) => {
-                    let sample = unsafe { ManuallyDrop::take(&mut outputs[0].pSample) };
+                    let sample = out_buf.take_sample();
                     if let Some(sample) = sample {
                         unsafe {
                             let buf = sample.ConvertToContiguousBuffer()?;

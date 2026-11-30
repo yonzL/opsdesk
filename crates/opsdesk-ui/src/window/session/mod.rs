@@ -846,6 +846,10 @@ impl SessionWindow {
             .name("opsdesk-encoder".into())
             .spawn(move || {
                 let mut decoder: Option<opsdesk_media::ffmpeg_decode::FfmpegDecoder> = None;
+                // 重建解码器要用：`find_ffmpeg()` 只在 Init 里查一次，别每帧查。
+                let mut ffmpeg_exe: Option<std::path::PathBuf> = None;
+                // 解码器失效时要知道输出多大，重建时用（Init 里的期望尺寸）。
+                let mut out_size: Option<(u32, u32)> = None;
                 // 连续解不出图的帧数：到 3 就请被控端补 IDR。
                 let mut fail_streak: u32 = 0;
                 while let Ok(work) = raw_rx.recv() {
@@ -858,7 +862,10 @@ impl SessionWindow {
                             // 解码走 ffmpeg 子进程（见 crates/opsdesk-media/src/ffmpeg_decode.rs）。
                             // 不用 MFT：本机那个 decoder 不 DRAIN 就不出帧、DRAIN 后又只吐首帧。
                             let _ = &extradata;
-                            match opsdesk_media::ffmpeg_decode::find_ffmpeg() {
+                            let exe = opsdesk_media::ffmpeg_decode::find_ffmpeg();
+                            ffmpeg_exe = exe.clone();
+                            out_size = Some((width, height));
+                            match exe {
                                 Some(exe) => match opsdesk_media::ffmpeg_decode::FfmpegDecoder::new(
                                     &exe, width, height,
                                 ) {
@@ -892,7 +899,36 @@ impl SessionWindow {
                             };
                             // 先取尺寸，再 decode（decode 借 &mut self，返回借用）。
                             let (w, h) = dec.dimensions();
-                            let Some(bgra) = dec.decode(&au) else {
+                            let outcome = dec.decode(&au);
+                            // 借用到此结束，下面可能要重建解码器。
+                            let bgra = match outcome {
+                                Ok(Some(f)) => Some(f),
+                                Ok(None) => None,
+                                Err(e) => {
+                                    // 写失败 / 短写 / ffmpeg 退出：这个解码器已废。
+                                    // 旧实现把它归到“没新帧”，于是画面永久冻结；
+                                    // 现在重建一个，并请一个 IDR 把参考链接上。
+                                    tracing::warn!("H.264 解码器失效，重建：{e}");
+                                    decoder = None;
+                                    if let (Some(exe), Some((iw, ih))) = (&ffmpeg_exe, out_size) {
+                                        match opsdesk_media::ffmpeg_decode::FfmpegDecoder::new(
+                                            exe, iw, ih,
+                                        ) {
+                                            Ok(d) => {
+                                                tracing::info!("ffmpeg 解码器已重建 {iw}x{ih}");
+                                                decoder = Some(d);
+                                            }
+                                            Err(e2) => {
+                                                tracing::warn!("ffmpeg 解码器重建失败：{e2}")
+                                            }
+                                        }
+                                    }
+                                    let _ = kf_tx_thread.try_send(());
+                                    fail_streak = 0;
+                                    None
+                                }
+                            };
+                            let Some(bgra) = bgra else {
                                 if n % 30 == 0 {
                                     tracing::debug!("H.264 解码无输出 n={}", n);
                                 }

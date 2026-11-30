@@ -2,7 +2,6 @@
 //!
 //! 这是 clip-level 到 per-frame 的过渡：传输层可以给每个 sample 打 36B 头。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 use std::time::Instant;
 
@@ -12,7 +11,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFCreateSinkWriterFromURL,
     MFMediaType_Video, MFStartup, MFShutdown, MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_STREAM_INFO,
     MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264,
     MFVideoFormat_NV12, MFVideoFormat_YV12, MFVideoInterlace_Progressive, MF_MT_AVG_BITRATE,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
@@ -180,22 +179,19 @@ pub fn encode_h264_samples(
                 }
             }
             loop {
-                let mut outs = [MFT_OUTPUT_DATA_BUFFER {
-                    dwStreamID: 0,
-                    pSample: ManuallyDrop::new(None),
-                    dwStatus: 0,
-                    pEvents: ManuallyDrop::new(None),
-                }];
-                if !provides {
+                let caller = if provides {
+                    None
+                } else {
                     let b = MFCreateMemoryBuffer(info.cbSize.max(1))?;
                     let s = MFCreateSample()?;
                     s.AddBuffer(&b)?;
-                    outs[0].pSample = ManuallyDrop::new(Some(s));
-                }
+                    Some(s)
+                };
+                let mut out_buf = crate::output::OutputBuffer::new(caller);
                 let mut status = 0u32;
-                match transform.ProcessOutput(0, &mut outs, &mut status) {
+                match transform.ProcessOutput(0, out_buf.buffers_mut(), &mut status) {
                     Ok(()) => {
-                        let sample = ManuallyDrop::take(&mut outs[0].pSample);
+                        let sample = out_buf.take_sample();
                         if let Some(sample) = sample {
                             let buf = sample.ConvertToContiguousBuffer()?;
                             let len = buf.GetCurrentLength()? as usize;
