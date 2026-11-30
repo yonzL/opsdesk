@@ -94,6 +94,7 @@ supersedes: docs/roadmap.md
 | 批量分发入口 | 推送窗「选择主机」现在开 `HostPicker` 独立窗口（确认回写勾选、按通讯录顺序成行）；主窗工具栏有 primary「推送」（无预选，`ui.md` UI-08） | `7932cd0`；`ordered_targets` 两条单测 + UI 190 passed |
 | 会话超时 | 建面+握手有 8 s 截止（`OPSDESK_HANDSHAKE_DEADLINE_MS` 可调），到点关 QUIC 连接；`accept_loop` 接上 `AdmissionLimiter`（全局 64 / 每 IP 8）；客户端会话建立 10 s 预算，超时送 `Closed` | `b57d81c` `c8a5de8` `e98de61`；`handshake_timeout` 用例 ~0.3 s 返回 |
 | 文件传输挂死 | 文件等待认控制面 `Error`（`req_id` = task）与 `Bye`；`FileOffer`/`FileGet` 回复 5 s、块/ack 静默 10 s 即失败 | `e98de61`；两条单测 + VM 推同名目录 0.6 s 内 `failed:1`（以前永挂） |
+| 媒体句柄 | `OutputBuffer` 接管 `ProcessOutput` 的输出 sample（提前返回也由 Drop 释放）；激活后读 `MF_TRANSFORM_ASYNC`，异步 MFT 跳过；ffmpeg 写失败/退出上报，UI 侧重建解码器并要 IDR | `820de38` `e6c8bb4`；media 11 passed；真机 MFT 与解码侧未实测 |
 
 ### 仍开着的 P0
 

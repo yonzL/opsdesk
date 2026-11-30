@@ -85,6 +85,6 @@ cargo build -p opsdesk-client-app --features ui --release   # 加 RUSTFLAGS='-C 
 
 已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、被控端绿色安装（`0-gen-default-keys.bat` / `1-install-host.bat` / `1-uninstall-host.bat`）与控制端装卸（`install-client.bat` / `uninstall-client.bat`）。
 
-回归全绿（2026-11-30，本机）：`cargo test --workspace` 与 `tools/check_layering.sh` → `LAYERING_OK`；UI 另跑 `cargo test -p opsdesk-ui --features ui --lib` → 190 passed。本机回环 `video rate` 48–50 帧/秒，分段耗时与优化顺序见[性能](docs/development/performance.md)。
+回归全绿（2026-11-30，本机）：`cargo test --workspace` 与 `tools/check_layering.sh` → `LAYERING_OK`；UI 另跑 `cargo test -p opsdesk-ui --features ui --lib` → 192 passed。本机回环 `video rate` 48–50 帧/秒，分段耗时与优化顺序见[性能](docs/development/performance.md)。
 
 还开着的能力见[已知问题](docs/known-issues.md)。
