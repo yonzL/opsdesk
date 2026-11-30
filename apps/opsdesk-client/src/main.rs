@@ -107,7 +107,10 @@ fn push_cli(args: &[String]) -> Result<()> {
             .cloned()
     };
     let file = get("--file").ok_or_else(|| anyhow::anyhow!("缺少 --file"))?;
-    let base = get("--base").unwrap_or_else(|| "push-targets".to_string());
+    let base_arg = get("--base");
+    // 两个 ``--base`` 语义：本地模式是落盘目录（默认 `push-targets`），
+    // 真协议模式是被控端收件目录下的子目录（空 = 收件根）。
+    let base = base_arg.clone().unwrap_or_else(|| "push-targets".to_string());
     let targets = get("--to").ok_or_else(|| anyhow::anyhow!("缺少 --to"))?;
     let concurrency: usize = get("--concurrency")
         .and_then(|s| s.parse().ok())
@@ -152,11 +155,12 @@ fn push_cli(args: &[String]) -> Result<()> {
         };
         let known_hosts =
             opsdesk_ui::infra::book_io::book_json_path().with_file_name("known_hosts.json");
+        let remote_dir = base_arg.clone().unwrap_or_default();
         let mut transfer = opsdesk_ui::infra::net_transfer::NetTransfer::new(
             key_path,
             known_hosts,
             src.clone(),
-            String::new(),
+            remote_dir,
         );
         if trust_new {
             transfer = transfer.with_trust_new();

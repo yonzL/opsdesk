@@ -51,7 +51,7 @@ UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥�
 
 | 参数 | 用途 |
 |---|---|
-| `--push` | 走真实链路做一次分发：`--push --file X --base DIR --to a,b,c [--concurrency N]`。stdout 打一行 JSON：`{file,bytes,sha256,concurrency,done,failed,skipped,cancelled}` |
+| `--push` | 走真实链路做一次分发：`--push --file X --base DIR --to a,b,c [--concurrency N] [--key k] [--trust-new]`。`--base` 是被控端收件目录下的**子目录**（省略 = 收件根；升级包用 `--base upgrade`）。stdout 打一行 JSON：`{file,bytes,sha256,concurrency,done,failed,skipped,cancelled}` |
 | `--perm-check` | 打印密钥表与被控端指纹的匹配情况：`--perm-check --keys keys.json --target ip:port --host-fp FP [--key-name N] [--intent control/monitor]`。它会明确告诉你“权限由服务端按公钥绑定角色决定” |
 | `--agent-serve` | 起被控端（临时入口；产品形态里由 `opsdesk-host.exe` 提供）：`--agent-serve --control SHA256:... --monitor SHA256:... --inbox DIR [--port 0]`。**当前只绑 `127.0.0.1`** |
 | `--agent-put` | 联调：把文件推到 `--agent-serve` 的 inbox |
