@@ -76,7 +76,13 @@ rem 而且只改 DACL 也不够：NTFS 的 owner 永远隐含 WRITE_DAC，原来的创建者能把自己
 rem 加回去。先把 owner 换成 Administrators，再断继承重设权限。
 icacls "%~dp0." /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
 if errorlevel 1 goto :aclfail
-icacls "%~dp0." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q >nul 2>&1
+rem 根目录：断继承，只留 SYSTEM 与 Administrators（OI/CI 让将来新建的文件继承）。
+icacls "%~dp0." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /Q >nul 2>&1
+if errorlevel 1 goto :aclfail
+rem 已有子项：重置成从根继承。不能在上一条里带 /T——icacls 把带对象继承位
+rem 的授权用在**文件**上时不生效，结果每个文件拿到空 DACL，连管理员都读不了
+rem （VM 上实测：脚本跑到下一行就 “Access is denied.”，服务没装成）。
+icacls "%~dp0*" /reset /T /C /Q >nul 2>&1
 if errorlevel 1 goto :aclfail
 
 rem ---------- 5. 注册并启动服务 ----------
