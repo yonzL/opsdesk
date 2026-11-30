@@ -25,25 +25,11 @@ pub struct KeyPair {
 impl KeyPair {
     /// 生成新密钥对。
     ///
-    /// 熵源是系统时间 + 进程号 + 一个进程内单调计数器，混进 SHA-256 取 32 字节。
-    /// 这不是密码学级随机源，但同一台机器上连续生成不会撞车；被控端的密钥
-    /// 正常路径是从安装参数注入的，走不到这里。
+    /// 种子直接取操作系统 CSPRNG（`getrandom`）：ed25519 的安全性完全押在
+    /// “种子不可预测”上，时间戳 / pid / 计数器这类可枚举量替代不了熵源。
     pub fn generate() -> Self {
-        use std::sync::atomic::{AtomicU64, Ordering};
-        static COUNTER: AtomicU64 = AtomicU64::new(0);
-
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        let n = COUNTER.fetch_add(1, Ordering::Relaxed);
-        let mut h = Sha256::new();
-        h.update(t.to_be_bytes());
-        h.update(std::process::id().to_be_bytes());
-        h.update(n.to_be_bytes());
-        h.update(stack_address_entropy().to_be_bytes());
         let mut seed = [0u8; SEED_LEN];
-        seed.copy_from_slice(&h.finalize()[..SEED_LEN]);
+        getrandom::fill(&mut seed).expect("操作系统随机源不可用，拒绝生成弱密钥");
         Self {
             signing: SigningKey::from_bytes(&seed),
         }
@@ -181,12 +167,6 @@ pub fn public_from_b64(s: &str) -> Option<[u8; PUBLIC_LEN]> {
     Some(out)
 }
 
-/// 给栈上变量的地址取点熵，让同一纳秒内的两次调用也不会得到同一个种子。
-fn stack_address_entropy() -> u64 {
-    let marker = 0u8;
-    (&marker as *const u8) as usize as u64
-}
-
 /// 一条挑战应答的完整校验：指纹必须在服务端绑定表里，且签名必须对。
 pub fn authenticate(
     offered_public_b64: &str,
@@ -224,6 +204,17 @@ mod tests {
         let a = KeyPair::generate();
         let b = KeyPair::generate();
         assert_ne!(a.public_bytes(), b.public_bytes());
+    }
+
+    /// 种子必须来自 CSPRNG：连续生成 32 把互不相同，且没有一把是全零。
+    #[test]
+    fn generated_seeds_are_random() {
+        let mut seeds = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let k = KeyPair::generate();
+            assert_ne!(k.seed_hex(), "00".repeat(SEED_LEN), "种子不能是全零");
+            assert!(seeds.insert(k.seed_hex()), "两次生成撞出了同一个种子");
+        }
     }
 
     #[test]

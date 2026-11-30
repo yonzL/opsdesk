@@ -20,18 +20,11 @@ pub struct KeyPair {
 
 impl KeyPair {
     /// 生成新密钥对。
+    ///
+    /// 种子直接取操作系统 CSPRNG（`getrandom`）。
     pub fn generate() -> Self {
         let mut seed = [0u8; SEED_LEN];
-        // nanos 只作熵的一部分，主体仍用系统的随机源混合，避免两把钥匙撞车
-        let t = std::time::SystemTime::now()
-            .duration_since(std::time::UNIX_EPOCH)
-            .map(|d| d.as_nanos() as u64)
-            .unwrap_or(0);
-        let mut h = Sha256::new();
-        h.update(seed);
-        h.update(t.to_be_bytes());
-        h.update(std::process::id().to_be_bytes());
-        seed.copy_from_slice(&h.finalize()[..SEED_LEN]);
+        getrandom::fill(&mut seed).expect("操作系统随机源不可用，拒绝生成弱密钥");
         Self {
             signing: SigningKey::from_bytes(&seed),
         }
@@ -177,6 +170,17 @@ mod tests {
         assert_eq!(fp1, fp2);
         assert!(fp1.starts_with("SHA256:"));
         assert!(!fp1.contains('='), "指纹不该带 base64 填充");
+    }
+
+    /// 种子必须来自 CSPRNG：连续生成 32 把互不相同，且没有一把是全零。
+    #[test]
+    fn generated_seeds_are_random() {
+        let mut seeds = std::collections::HashSet::new();
+        for _ in 0..32 {
+            let k = KeyPair::generate();
+            assert_ne!(k.seed_hex(), "00".repeat(SEED_LEN), "种子不能是全零");
+            assert!(seeds.insert(k.seed_hex()), "两次生成撞出了同一个种子");
+        }
     }
 
     #[test]
