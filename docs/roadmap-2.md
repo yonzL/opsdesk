@@ -89,13 +89,11 @@ supersedes: docs/roadmap.md
 | 脚本命名 | 三个受控端脚本改英文 `.bat`（不引入 `.ps1`） | `fce13bd`；`package.ps1` 产物 |
 | 审计写入 | 进程一个写者；每条一次 `write_all`；100 MiB 滚 `.1`；按文件名日期清 90 天 | `92b24ff` `448611e`；VM 两会话 `bad=0`、103.8 MiB 触发 `.1` |
 | 回归全绿 | `cargo test --workspace` 可编译全绿（`prefs` 只在 `ui` 特性下编译）；默认屏数回到决策 S4 的 `All`，单测改用真实构造 | `71dc888`；本机 `cargo test --workspace` + UI 188 passed |
+| 升级入口 | `inbox\upgrade\opsdesk-host.exe` 必须有 `.approved`（`FILE_END` 验完摘要后写，含推送者指纹与 `upgrade.pushed` 审计）；执行前查 `MZ`/64 KiB/摘要，不再跑 `--help` 预检；`.approved` 是文件平面保留名 | `5086897`；`upgrade_scan` 11 项 + 上传写标记用例 |
+| 调试触发器 | `grab.request` / `uac.request` 只在 `#[cfg(debug_assertions)]` 下编译；release 二进制里 grep 不到这两个字符串 | `5086897`；release `grep -c` = 0、debug = 1 |
 
 ### 仍开着的 P0
 
-- **升级入口**：`inbox/upgrade/opsdesk-host.exe` 在文件平面根内、无签名/摘要，任何 control 会话都能推一个 PE 上来换版本（SYSTEM 执行）。
-  判据：文件平面拒绝写入 `upgrade/`（或升级位置移出 `inbox`），且非授权来源的包不会被执行。
-- **调试后门**：`grab.request`（SYSTEM 截当前桌面）与 `uac.request`（SYSTEM 在交互桌面起进程）留在发布构建里。
-  判据：发布构建里两个触发器不生效（`#[cfg(debug_assertions)]` 或显式开关）。
 - **批量分发入口**：推送窗「选择主机」零调用、主窗没有推送按钮，只能右键逐台推。
   判据：主窗能开推送窗并纯鼠标多选（50 台），不必右键逐台。
 - **会话单例**：输入钩子与剪贴板监听是进程级单例；第二个会话窗的按键会发给第一个会话，关掉再开则所有会话收不到键盘；剪贴板上行在 16 ms 泵里自动推。
