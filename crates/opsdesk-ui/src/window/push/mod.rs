@@ -32,6 +32,22 @@ pub struct PushHost {
     pub note: String,
 }
 
+/// 勾选的主机，按**通讯录顺序**（分组内原顺序）排列。
+///
+/// 表格行的顺序不能跟着点选的先后走，否则同一批机器的行序每次都不一样；
+/// 不在通讯录里的地址也不会被带出来。
+fn ordered_targets(
+    groups: &[(String, Vec<String>)],
+    picked: &std::collections::HashSet<String>,
+) -> Vec<String> {
+    groups
+        .iter()
+        .flat_map(|(_, hosts)| hosts.iter())
+        .filter(|h| picked.contains(*h))
+        .cloned()
+        .collect()
+}
+
 /// 冲突策略（D6）。
 #[derive(Clone, Copy, PartialEq, Eq)]
 pub enum Conflict {
@@ -92,8 +108,6 @@ pub struct PushWindow {
     /// 勾选状态
     picked: std::collections::HashSet<String>,
     status: String,
-    /// 是否展开主机勾选面板
-    show_picker: bool,
     _tick: Option<gpui_kit::Task<()>>,
 }
 
@@ -137,20 +151,13 @@ impl PushWindow {
             meta,
             picked,
             status: "选择文件与主机后点「开始分发」".into(),
-            show_picker: false,
             _tick: Some(task),
         }
     }
 
     /// 勾选变化时同步队列：未开始分发时，表格行就等于勾选的主机。
     fn sync_rows_from_picks(&mut self) {
-        let targets: Vec<String> = self
-            .groups
-            .iter()
-            .flat_map(|(_, hosts)| hosts.iter())
-            .filter(|h| self.picked.contains(*h))
-            .cloned()
-            .collect();
+        let targets = ordered_targets(&self.groups, &self.picked);
         if let Ok(mut s) = self.shared.lock() {
             if s.running {
                 return;
@@ -377,8 +384,9 @@ impl Render for PushWindow {
                 gpui_component::button::Button::new("pickhosts")
                     .label(format!("选择主机（已选 {}）", self.picked.len()))
                     .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
-                        this.show_picker = !this.show_picker;
-                        cx.notify();
+                        // 在真实 UI 回调里开独立窗口；面板不再在原地展开
+                        // （`ui.md` 禁止用浮层做表单，选择主机也是表单）。
+                        this.open_picker(cx);
                     })),
             )
             .child(
@@ -888,4 +896,41 @@ fn default_key_path() -> Result<std::path::PathBuf, String> {
         return Err(format!("密钥「{}」没有填文件路径", entry.name));
     }
     Ok(std::path::PathBuf::from(entry.path.clone()))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::collections::HashSet;
+
+    fn book() -> Vec<(String, Vec<String>)> {
+        vec![
+            (
+                "A".into(),
+                vec!["10.0.0.1:21118".into(), "10.0.0.2:21118".into()],
+            ),
+            ("B".into(), vec!["10.0.0.3:21118".into()]),
+        ]
+    }
+
+    /// 表格行按通讯录顺序，不按点选顺序。
+    #[test]
+    fn targets_follow_the_book_order_not_the_click_order() {
+        let picked: HashSet<String> = ["10.0.0.3:21118", "10.0.0.2:21118"]
+            .iter()
+            .map(|s| s.to_string())
+            .collect();
+        assert_eq!(
+            ordered_targets(&book(), &picked),
+            vec!["10.0.0.2:21118".to_string(), "10.0.0.3:21118".to_string()]
+        );
+    }
+
+    #[test]
+    fn nothing_picked_means_no_targets() {
+        assert!(ordered_targets(&book(), &HashSet::new()).is_empty());
+        // 不在通讯录里的地址不能被带进表格（勾选集合只由通讯录填）。
+        let stray: HashSet<String> = ["9.9.9.9:1".to_string()].into_iter().collect();
+        assert!(ordered_targets(&book(), &stray).is_empty());
+    }
 }

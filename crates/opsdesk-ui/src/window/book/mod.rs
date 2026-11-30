@@ -419,7 +419,7 @@ impl BookWindow {
                     .map(|p| p.to_path_buf())
                     .unwrap_or_else(std::env::temp_dir);
                 tracing::info!(?addr, "菜单：打开推送窗口");
-                crate::window::push::open(&mut *cx, groups, addr, data_dir);
+                self.open_push(addr, cx);
             }
             I::Transfer => {
                 let (addr, key_name) = self
@@ -611,6 +611,32 @@ impl BookWindow {
             }
         }
         cx.notify();
+    }
+
+    /// 打开推送窗（主窗工具条的「推送」与主机菜单的「推送…」共用）。
+    ///
+    /// `preselect` 为 `None` 时一台都不预勾——主窗工具栏走这条；右键某台主机时只预勾那一台。
+    fn open_push(&mut self, preselect: Option<String>, cx: &mut Context<Self>) {
+        let groups: Vec<crate::window::push::PushHost> = self
+            .state
+            .groups()
+            .iter()
+            .flat_map(|g| {
+                g.hosts.iter().map(|h| crate::window::push::PushHost {
+                    group: g.name.clone(),
+                    name: h.name.clone(),
+                    addr: h.addr.clone(),
+                    note: h.note.clone(),
+                })
+            })
+            .collect();
+        let data_dir = self
+            .state
+            .path()
+            .parent()
+            .map(|p| p.to_path_buf())
+            .unwrap_or_else(std::env::temp_dir);
+        crate::window::push::open(&mut *cx, groups, preselect, data_dir);
     }
 
     fn on_blank_action(&mut self, a: &menu::BlankAction, _w: &mut Window, cx: &mut Context<Self>) {
@@ -1002,6 +1028,15 @@ impl Render for BookWindow {
                             .child(format!("{total} 台")),
                     )
                     .child(div().flex_1())
+                    .child(
+                        gpui_component::button::Button::new("push")
+                            .label("推送")
+                            .primary()
+                            .on_click(cx.listener(|this: &mut Self, _e, _w, cx| {
+                                // 决策 U6 推论：从主窗开推送窗时不带预选主机。
+                                this.open_push(None, cx);
+                            })),
+                    )
                     .child(
                         gpui_component::button::Button::new("settings")
                             .label("设置")
