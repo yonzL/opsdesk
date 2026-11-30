@@ -13,7 +13,7 @@ supersedes: docs/roadmap.md
 - **V1 全部落地**：M0–M9 已交付；1.2.0 / 1.2.1 发布包在 VM 装-用-卸跑通（绿色安装、两个用户 + `keys\*_authorized_keys`、按程序防火墙规则、不写卸载注册表）。
 - **安全桌面已超出 V1 原计划**：登录界面可抓可输入（VM `qwinsta` → `console Admin N Active`）、UAC 同意框可见且点 Yes 有效。上游 Sunshine 这一项是空白（`lessons-sunshine.md` §九 末行），我们做成了，所以那一行要按"我们已有"读。
 - **输入即时性四条完成**（goal-5566cf04）：HUD RTT 595 → 98 ms、连点 20/20 全部 `applied`、点击到响应中位 14 ms、过期输入丢弃并补发三键释放（`applied=3` 对照组 `applied=1`）。
-- **未结项两条**：设置窗口在本机 150% DPI 下渲染错位、真实链路中断 2 s 未单独验。
+- **未结项**：V1 收尾只剩 R2（设置窗口 DPI）、R3（真实断网 2 s）、R4（帧率下限）未验；2026-11-30 评审的 P0/P1 收尾情况见「评审收尾」一节。
 
 ## 阶段表
 
@@ -67,6 +67,53 @@ supersedes: docs/roadmap.md
   验收：未签名脚本被拒且审计留记录；白名单外调用被拒并计数；一次合法脚本在 3 台机器上结果一致。
 - **11.3 灰度下发** — 分批 + 逐台 ack。
   验收：50 台按 10/20/20 三批推进，任一批失败率 > 0 即停并回滚，最终 50/50 版本一致。
+
+## 评审收尾：P0 / P1（2026-11-30）
+
+> 来源：当日全仓库评审（报告与 VM 记录在 `.thinkrail/context/`，不入库；这里只留可判真假的条目）。部署、日志、审计类已在 VM 上跑过；其余由单测锁住，行尾给提交号。
+
+### 已交付（原 P0）
+
+| 项 | 现在的行为 | 证据 |
+|---|---|---|
+| 监视角色数据面 | monitor 会话发 `InputBatch` / `ClipData` / `FileChunk` / `FileEnd` 一律丢弃，首条输入记一条 `denied` 审计 | `7bc3e98`；`full_plane_with_fake::monitor_cannot_write_on_the_data_plane` |
+| 私钥熵 | `KeyPair::generate` 取 OS CSPRNG（`getrandom`），取不到就拒绝生成 | `df8898b`；两处 32 次生成不重复测试 |
+| 两栏窗方向 | `Download` 直接判失败并给原因，不发任何网络写请求、不读本地文件 | `f859fd5`；`window::transfer` 单测 |
+| 备注落盘 | 保存后 `book.json` 的 `note` 原样保留（CSV 导入/导出同链路） | `3b39195`；`book_io::tests::notes_survive_save_and_load` |
+| 安装前置检查 | 缺公钥时 `exit 7` 且**旧服务仍在跑**（检查在停服务之前） | `520e0e7`；VM 实测 |
+| 安装目录 ACL | owner = Administrators；根 `SYSTEM + Administrators:(OI)(CI)F`，子项继承 `(I)(F)`；无 `Users` / `Authenticated Users` | `7fefd1e`；VM `icacls` |
+| 发布包私钥 | 包内 `keys\` 只有 `.pub` + README；`-ControlPub` / `-MonitorPub` 只收公钥行，给错直接报错 | `9046564` `cb2e8da`；本机打包 + zip 清单 |
+| 代理日志 | 命令行带 `--session-agent`；代理写 `opsdesk-host.agent.<pid>.log`，每行单次 `write_all` | `1ee7bca` `abbb053`；VM 里 `session` / `video tick` 行 |
+| 卸载可验证 | `sc delete` / 规则删除后复核；失败 `exit 6/7`；无 PowerShell；重复卸载幂等 | `c9abbd6`；VM 三轮 |
+| 防火墙 | 入站程序 + UDP + 21118，出站程序 + UDP，`profile=any`；加不上 `exit 11` | `9ce2829`；VM `netsh … verbose` |
+| 脚本命名 | 三个受控端脚本改英文 `.bat`（不引入 `.ps1`） | `fce13bd`；`package.ps1` 产物 |
+| 审计写入 | 进程一个写者；每条一次 `write_all`；100 MiB 滚 `.1`；按文件名日期清 90 天 | `92b24ff` `448611e`；VM 两会话 `bad=0`、103.8 MiB 触发 `.1` |
+
+### 仍开着的 P0
+
+- **编译与回归红**：`cargo test --workspace` 编不过（`opsdesk-ui` 不开 `ui` 时 `state/prefs.rs` 仍 `use gpui_kit`）；`defaults_are_all_monitors_and_fit` 断言默认 `All` 而 `SessionWindow::new` 是 `Single`。
+  判据：`cargo test --workspace` 与 `-p opsdesk-ui --features ui --lib` 全绿，且默认屏数在 `ui.md` / `decisions.md` / 代码三处是一个说法。
+- **升级入口**：`inbox/upgrade/opsdesk-host.exe` 在文件平面根内、无签名/摘要，任何 control 会话都能推一个 PE 上来换版本（SYSTEM 执行）。
+  判据：文件平面拒绝写入 `upgrade/`（或升级位置移出 `inbox`），且非授权来源的包不会被执行。
+- **调试后门**：`grab.request`（SYSTEM 截当前桌面）与 `uac.request`（SYSTEM 在交互桌面起进程）留在发布构建里。
+  判据：发布构建里两个触发器不生效（`#[cfg(debug_assertions)]` 或显式开关）。
+- **批量分发入口**：推送窗「选择主机」零调用、主窗没有推送按钮，只能右键逐台推。
+  判据：主窗能开推送窗并纯鼠标多选（50 台），不必右键逐台。
+- **会话单例**：输入钩子与剪贴板监听是进程级单例；第二个会话窗的按键会发给第一个会话，关掉再开则所有会话收不到键盘；剪贴板上行在 16 ms 泵里自动推。
+  判据：两个会话窗同时开，按键只到焦点那个；关掉一个再开新的仍能输入；本机复制不再无提示写进远端。
+- **超时与挂死**：应用层握手/建面无截止时间；文件等待循环不认 `ControlMessage::Error`，下载不存在的文件会永久挂住。
+  判据：未认证连接 10 s 内被关；下载不存在文件 5 s 内报错；断线后 `LinkEvent::Failed` 一定送达。
+- **媒体句柄**：`MFT_OUTPUT_DATA_BUFFER.pSample` 在非 `Ok` 分支泄漏；异步 MFT 未判定；ffmpeg 解码失败被吞成“没新帧”。
+  判据：60 fps 解码 10 分钟 RSS 平稳；AMD MFT 机器不黑屏（激活后读 `MF_TRANSFORM_ASYNC`）；ffmpeg 退出后解码器重建而不是画面永久冻结。
+
+### 仍开着的 P1
+
+- **审计与文件平面**：审计在动作执行前就以 `ok` 落盘（失败不写 `failed`）、`FileList` 无审计；文件平面 `offset/size` 无上界、`FileCancel` 不取消、暂存文件按 name 不按 dir。
+- **生产路径没有 ABR/准入**：`FrameAck` / `NetReport` / `SliceNack` 被 `_ =>` 丢弃，`AdmissionLimiter` 只在 `lan_probe` 里用。
+- **`opsdesk-net` 生命周期**：`PlaneConnection` 无 `Drop`（每次重连漏一个 20 Hz 线程）、视频邮箱会丢 IDR/`StreamHello`、`read_loop` 把错误吞成对端关闭、DATAGRAM 契约不成立、`release_task` 无人调用。
+- **UI**：滚动容器与 `StatusBar` 为 0（`ui.md` D-UI-12）、设置四项只写不读、删除主机无二次确认、审计时间戳恒为当天零点、编辑表单硬编码深色。
+- **部署与检查**：`--install-hint` 路线不收紧 ACL、不写授权；`check_layering.sh` 不覆盖 `apps/*` 与 `crates/opsdesk-client`。
+- **文档**：`decisions.md` S4 的“默认所有屏”与代码默认单屏不一致；`host-backend-contract` §34/§46 仍是 1.1.0 安装器口径（历史记录，勿当现状）。
 
 ## 数据来源
 
