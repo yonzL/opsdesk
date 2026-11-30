@@ -334,8 +334,8 @@ inbox 路径与监听端口。成对发布不是打包偏好——两端的 `pro
 |---|---|
 | Aerlyn Wire | **1.0.0 已冻结**（2026-11-21，tag `v1.0.0`），316 个测试 + 4 ignored；线格式变更需 2.0.0 |
 | 产品层 L2–L4 | 按 [`docs/64`](../roadmap.md) 重建，M0–M7；**M3 结束**才有第一个可用品（能看画面、能操作键鼠） |
-| 交付形态 | 控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe` 是两个独立程序，打成一个 zip；被控端用 zip 里的 `install.bat` 装成服务 |
-| 对外交付物 | zip 包 `opsDesk-<版本>-win64.zip`，含两端程序、`ffmpeg`、`install.bat`、`uninstall.bat` |
+| 交付形态 | 控制端 `opsdesk-client.exe` 与被控端 `opsdesk-host.exe` 是两个独立程序，打成一个 zip；被控端用 zip 里的 `1-install-host.bat` 装成服务（不需要 PowerShell） |
+| 对外交付物 | zip 包 `opsDesk-<版本>-win64.zip`，含两端程序、`ffmpeg`、`1-install-host.bat`、`1-uninstall-host.bat`、`0-gen-default-keys.bat` 与 `keys\`（只有公钥） |
 
 因此本文的定位是：**给客户/现场负责人看的产品定义，给工程师看的验收口径**。
 每一项能力都能在 §4 找到判据，在 §14 找到对应的用户故事。

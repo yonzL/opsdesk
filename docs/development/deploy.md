@@ -69,7 +69,7 @@ keys\
 
 > 收紧之后，**非提权**的普通会话（包括 UAC 过滤令牌下的本地管理员）打不开这个目录。同一台机器既装被控端又跑控制端时，控制端要放在另一个目录。
 
-退出码：`2` 找不到 exe、`4` 注册服务失败、`5` 不是管理员、`6` 服务没起来、`7` 没有控制公钥、`8` 收紧 owner/ACL 失败、`9` 写授权文件失败——分发工具按非零即失败处理。
+退出码：`2` 找不到 exe、`4` 注册服务失败、`5` 不是管理员、`6` 服务没起来、`7` 没有控制公钥、`8` 收紧 owner/ACL 失败、`9` 写授权文件失败、`11` 防火墙规则加不上——分发工具按非零即失败处理。
 
 ## 被控端：两个用户与授权（1.2.0 起）
 
@@ -137,7 +137,7 @@ sc.exe stop opsdesk-host & net start opsdesk-host
    C:\opsDesk\1-install-host.bat
    ```
 
-   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败，都是“没装上”，分发工具必须按非零判失败。
+   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败、`11` 防火墙规则加不上，都是“没装上”，分发工具必须按非零判失败。
 2. **用 `opsdesk-host.exe --install-hint` 生成 `sc.exe` 命令**：打印出完整的 `sc create`（带 `--bind` / `--port` / `--state` / `--inbox`），复制到远程执行。
 
    `--install-hint` **不做**收紧 ACL 与授权，走这条路时得自己补：
@@ -161,15 +161,18 @@ sc.exe stop opsdesk-host & net start opsdesk-host
 
 ## 端口与防火墙
 
-QUIC 走 **UDP**。安装程序按**程序**加入站规则，而不是按端口全域开放：
+QUIC 走 **UDP**。安装脚本按**程序 + UDP + 本机端口**放行，不再“按程序全开”：
 
 ```bat
-netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow ^
-  program="C:\opsDesk\opsdesk-host.exe" ^
-  protocol=UDP localport=21118 profile=domain,private
+netsh advfirewall firewall add rule name="opsDesk host in" dir=in action=allow ^
+  program="C:\opsDesk\opsdesk-host.exe" protocol=UDP localport=21118 profile=any
+netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow ^
+  program="C:\opsDesk\opsdesk-host.exe" protocol=UDP profile=any
 ```
 
-规则加不上（没有管理员权限、组策略禁止本地规则）时安装程序应当报错退出，而不是静默继续——否则表现是“控制端一直连不上”，排查会绕很远。端口逐台可改，改了两边都要改：被控端安装参数 / 控制端通讯录里那台主机的端口。
+`profile=any` 是故意的：工控机的网卡常被 Windows 归为「公用」，只给 `domain,private` 会装完连不上（安装成功但不可达，现场排查很贵）；风险由“只放这一个程序的 UDP”抵掉。
+
+规则加不上（没有管理员权限、组策略禁止本地规则）时安装脚本以退出码 `11` 中止，并在屏幕上打出应手工执行的那条命令——而不是静默继续。端口逐台可改，改了两边都要改：被控端重跑 `1-install-host.bat` / 控制端通讯录里那台主机的端口。
 
 ## 控制端
 
@@ -294,10 +297,10 @@ opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add contr
 
 以管理员运行 `C:\opsDesk\1-uninstall-host.bat`：
 
-1. 停服务（最多等 30 秒，不靠输出文本判断，中文系统也能等对）；
+1. 停服务（最多等 30 秒；`sc query` 的状态符号在中文系统上也是 `RUNNING`/`STOPPED`，等不到就用 `taskkill` 兑底）；
 2. 结束残留的会话代理；
 3. `sc delete` 并**复核**：服务仍存在就退出 `6`；
-4. 删两条防火墙规则（不存在视为已删；删不掉退出 `7`）。
+4. 删两条防火墙规则（不存在视为已删；删完再查一次，还在就退出 `7`）。
 
 程序目录、`keys\`（授权文件与密钥）、`state\`（身份与审计）全部保留——卸载是“注销服务”，不是“删文件”。要彻底清理就手工删目录；没有 `/keep` 开关，因为本来就不删数据。
 

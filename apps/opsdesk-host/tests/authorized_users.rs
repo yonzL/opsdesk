@@ -117,7 +117,7 @@ fn a_missing_file_is_empty_not_an_error() {
 
 #[test]
 fn merge_replaces_the_row_of_a_regenerated_default_key() {
-    // 场景：包里的默认公钥换了一版（重跑 0_ 或换发布包），旧默认公钥那一行必须消失，
+    // 场景：包里的默认公钥换了一版（重跑 0-gen-default-keys 或换发布包），旧默认公钥那一行必须消失，
     // 但第三方公钥与 # 注释要原样留着。
     let dir = scratch("merge-default");
     let keys = dir.join("keys");
