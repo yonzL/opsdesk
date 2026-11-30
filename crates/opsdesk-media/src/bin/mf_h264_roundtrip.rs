@@ -271,17 +271,15 @@ fn avcc_sequence_header(sample: &[u8]) -> Option<Vec<u8>> {
     Some(out)
 }
 unsafe fn set_any_output(transform: &IMFTransform) -> Result<(), Box<dyn std::error::Error>> {
-    for i in 0..32 {
-        let t = match transform.GetOutputAvailableType(0, i) {
-            Ok(t) => t,
-            Err(_) => break,
-        };
-        set_size_fps(&t);
-        transform.SetOutputType(0, &t, 0)?;
-        println!("  decoder renegotiated output[{i}]");
-        return Ok(());
-    }
-    Err("no output type after stream change".into())
+    // 只设第一个可用输出类型：调用方已经处在“stream change”分支，
+    // 不再遍历（早先的 for 循环第一轮就 return，clippy 会报 never_loop）。
+    let t = transform
+        .GetOutputAvailableType(0, 0)
+        .map_err(|_| "no output type after stream change")?;
+    set_size_fps(&t);
+    transform.SetOutputType(0, &t, 0)?;
+    println!("  decoder renegotiated output[0]");
+    Ok(())
 }
 fn decode_samples(samples: &[Vec<u8>]) -> Result<(usize, u128), Box<dyn std::error::Error>> {
     unsafe {

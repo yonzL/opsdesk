@@ -1157,11 +1157,9 @@ fn focus_loss_updates_actual_fps_and_throttles_video() {
 
     let mut client = ClientSession::connect(client_conn, &client_cfg, &FakeSigner).unwrap();
     let started = Instant::now();
-    let adjusted = loop {
-        match client.recv().unwrap() {
-            PlaneEvent::Control(ControlMessage::VideoAdjusted(adjusted)) => break adjusted,
-            other => panic!("expected focus VideoAdjusted, got {other:?}"),
-        }
+    let adjusted = match client.recv().unwrap() {
+        PlaneEvent::Control(ControlMessage::VideoAdjusted(adjusted)) => adjusted,
+        other => panic!("expected focus VideoAdjusted, got {other:?}"),
     };
     assert_eq!(adjusted.display, 1);
     assert_eq!(adjusted.max_fps, 60);
@@ -1181,11 +1179,9 @@ fn focus_loss_updates_actual_fps_and_throttles_video() {
     }
     assert_eq!(throttled, vec![1]);
 
-    let restored = loop {
-        match client.recv().unwrap() {
-            PlaneEvent::Control(ControlMessage::VideoAdjusted(adjusted)) => break adjusted,
-            other => panic!("expected focus restore, got {other:?}"),
-        }
+    let restored = match client.recv().unwrap() {
+        PlaneEvent::Control(ControlMessage::VideoAdjusted(adjusted)) => adjusted,
+        other => panic!("expected focus restore, got {other:?}"),
     };
     assert_eq!(restored.actual_fps, 60);
 
