@@ -81,7 +81,7 @@ impl KeyPair {
     /// 保存成一对：`<stem>.key`（私钥）+ `<stem>.pub`（OpenSSH 公钥一行）。
     ///
     /// 为什么要 `.pub`：被控端把「哪个用户允许哪把公钥」存在
-    /// `users/<user>/authorized_keys` 里，运维要做的事就是把这一行粘进去，
+    /// `keys/<user>_authorized_keys` 里，运维要做的事就是把这一行粘进去，
     /// 与 `ssh-keygen` 的手感一致。返回私钥实际落盘路径。
     pub fn save_pair(
         &self,
@@ -97,7 +97,7 @@ impl KeyPair {
 
     /// 公钥的 OpenSSH 一行：`ssh-ed25519 <base64> <comment>`。
     ///
-    /// 直接粘进被控端 `users/control/authorized_keys` 或 `users/monitor/...`。
+    /// 直接粘进被控端 `keys/control_authorized_keys` 或 `keys/monitor_authorized_keys`。
     pub fn public_line(&self, comment: &str) -> String {
         opsdesk_identity::openssh::public_line(&self.public_bytes(), comment)
     }

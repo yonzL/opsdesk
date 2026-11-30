@@ -47,10 +47,10 @@ set "PUB=%~1"
 if "%PUB%"=="" set "PUB=%KEYS%\defaultControl.pub"
 if not exist "%PUB%" goto :nopub
 echo      使用：%PUB%
-if exist "%KEYS%\defaultControl.key" (
-    echo [警告] 目录里有私钥 keys\defaultControl.key：装完请把它从被控端删掉。
-    echo         私钥只应留在运维机上：同一份包铺 200 台时，它等于全机队控制权。
-)
+rem 私钥一旦跟着包走，等于每台机器上都存了一份全机队控制权。
+rem 不警告而直接停：警告会被忽略，“安装成功”不会被忽略。
+if exist "%KEYS%\defaultControl.key" goto :privkey
+if exist "%KEYS%\defaultMonitor.key" goto :privkey
 
 rem ---------- 3. 授权文件（按指纹换行合并） ----------
 echo [3/6] 合并授权文件
@@ -58,7 +58,7 @@ set "CONTROL_AUTH=%KEYS%\control_authorized_keys"
 set "MONITOR_AUTH=%KEYS%\monitor_authorized_keys"
 rem 按指纹换行 + 按注释丢弃旧行：重跑 0_ 换了默认密钥、或换了运维机，
 rem 都能被替换掉；第三方公钥与 # 注释原样保留。
-"%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment defaultControl --add "%PUB%"
+"%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment defaultControl --drop-comment opsdesk-host@installer --add "%PUB%"
 if errorlevel 1 goto :authfail
 if exist "%KEYS%\defaultMonitor.pub" (
     "%EXE%" --authorize "%MONITOR_AUTH%" --drop-comment defaultMonitor --add "%KEYS%\defaultMonitor.pub"
@@ -69,7 +69,10 @@ rem ---------- 4. 目录权限：只留 SYSTEM 与 Administrators ----------
 echo [4/6] 目录权限（只留 SYSTEM 与 Administrators）
 rem 只“追加 SYSTEM 权限”不够：从 C:\ 解压出来的目录带 Authenticated Users 可写，
 rem 本地任意用户能换掉 opsdesk-host.exe，SCM 再拉起就是 SYSTEM 执行。
-rem 先断继承，再把本目录树重设为 SYSTEM + Administrators。
+rem 而且只改 DACL 也不够：NTFS 的 owner 永远隐含 WRITE_DAC，原来的创建者能把自己
+rem 加回去。先把 owner 换成 Administrators，再断继承重设权限。
+icacls "%~dp0." /setowner *S-1-5-32-544 /T /C /Q >nul 2>&1
+if errorlevel 1 goto :aclfail
 icacls "%~dp0." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q >nul 2>&1
 if errorlevel 1 goto :aclfail
 
@@ -96,7 +99,9 @@ echo   控制授权 : %CONTROL_AUTH%
 echo   监视授权 : %MONITOR_AUTH%
 echo   控制公钥 : %PUB%
 echo.
-echo 控制端用自己机器上的 keys\control.key 连接；它的 .pub 已经写进「控制授权」。
+echo 控制端用运维机上的 keys\defaultControl.key 连接（它的 .pub 已写进「控制授权」）。
+echo 若用 install-client.bat 另生成了一把 control.key，先把它对应的 .pub 追加进来：
+echo   opsdesk-host.exe --authorize "%CONTROL_AUTH%" --add control.pub
 echo 再加一把钥匙：opsdesk-host.exe --authorize "%CONTROL_AUTH%" --add 新公钥.pub
 echo 私钥不随发布包分发：默认密钥对在运维机上用 0_生成默认密钥对.bat 生成，
 echo 只把 keys\defaultControl.pub / defaultMonitor.pub 拷进分发目录的 keys\ 再装。
@@ -124,10 +129,16 @@ echo         查目录是否可写、公钥文件是否是 opsdesk-host.exe 生成的 .pub。
 exit /b 9
 
 :aclfail
-echo [错误] 收紧目录权限失败。
+echo [错误] 收紧目录权限失败（owner 或 DACL）。
 echo         服务以 LocalSystem 跑，程序目录必须只留给 SYSTEM 与 Administrators；
 echo         这一步失败就不要继续装（否则本地用户能替换 exe）。
 exit /b 8
+
+:privkey
+echo [错误] keys\ 里有私钥（defaultControl.key 或 defaultMonitor.key）。
+echo         私钥只应留在运维机上；同一份包铺 200 台时，它就是全机队的控制权。
+echo         把 .key 移出安装目录（只留 .pub），再重跑本脚本。
+exit /b 10
 
 :createfail
 echo [错误] sc.exe create 失败。

@@ -23,8 +23,10 @@ if exist "%EXE_C%" (
     "%EXE_C%" --keygen --out "%KEYS%\defaultControl.key" --comment defaultControl >nul
     "%EXE_C%" --keygen --out "%KEYS%\defaultMonitor.key" --comment defaultMonitor >nul
 ) else (
-    "%EXE_H%" --gen-role "%KEYS%\defaultControl.key" >nul
-    "%EXE_H%" --gen-role "%KEYS%\defaultMonitor.key" >nul
+    rem 回退分支也要带 --comment：安装脚本按注释 defaultControl/defaultMonitor
+    rem 换行，注释不对的话重跑 0_ 后旧公钥行留在授权文件里没被替掉。
+    "%EXE_H%" --gen-role "%KEYS%\defaultControl.key" --comment defaultControl >nul
+    "%EXE_H%" --gen-role "%KEYS%\defaultMonitor.key" --comment defaultMonitor >nul
 )
 
 if not exist "%KEYS%\defaultControl.pub" goto :failed

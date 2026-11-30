@@ -84,15 +84,16 @@ opsDesk $Version（win64）
       --control  <控制端公钥指纹> --monitor <监视公钥指纹> ^
       --inbox    .\inbox --state .\state
   .\opsdesk-client.exe
+（指纹在运维机上跑 0_生成默认密钥对.bat 后打印，或 opsdesk-host.exe --gen-role 打印）
 
-被控端启动时会打印两行指纹：
-  host cert  TLS 证书（控制端首次连接时要核对这一行）
+被控端启动时会打印 host cert 指纹（TLS 证书），控制端首次连接时核对这一行。
 
 以 Windows 服务安装：
   1. 先在运维机上跑 0_生成默认密钥对.bat，得到 keys\defaultControl.key/.pub
      （私钥留在运维机，只把 .pub 拷到本包的 keys\）
   2. 把本目录整个拷到 C:\opsDesk，右键 1_受控端安装.bat 以管理员运行
-  3. 装完用控制端的 keys\control.key（或 defaultControl.key）连接，首次连接核对 host cert
+  3. 装完用运维机上的 keys\defaultControl.key 连接，首次连接核对 host cert；
+     用 install-client.bat 另生成 control.key 的，要先把它的 .pub 授权到控制授权文件里
 
 版本 $Version
 "@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
@@ -104,10 +105,21 @@ Write-Host "[5/6] 预置 keys（只放公钥）"
 $keys = Join-Path $stage "keys"
 New-Item -ItemType Directory -Path $keys | Out-Null
 if ($ControlPub) {
+    # 只接受公钥行：-ControlPub 拿错成 .key 就会把私钥打进包，正是本次要防的事。
+    $first = (Get-Content -Path $ControlPub -TotalCount 1 -ErrorAction Stop)
+    if (-not ($first -match '^ssh-ed25519\s+')) {
+        throw "-ControlPub 不是 ssh-ed25519 公钥行：$ControlPub（应当是 .pub，不是 .key）"
+    }
     Copy-Item $ControlPub (Join-Path $keys "defaultControl.pub") -Force
     Write-Host "  keys\defaultControl.pub <- $ControlPub"
+} else {
+    Write-Warning "没有 -ControlPub：包内 keys\ 里没有控制公钥，每台装到第 2 步都会以退出码 7 停下"
 }
 if ($MonitorPub) {
+    $first = (Get-Content -Path $MonitorPub -TotalCount 1 -ErrorAction Stop)
+    if (-not ($first -match '^ssh-ed25519\s+')) {
+        throw "-MonitorPub 不是 ssh-ed25519 公钥行：$MonitorPub（应当是 .pub，不是 .key）"
+    }
     Copy-Item $MonitorPub (Join-Path $keys "defaultMonitor.pub") -Force
     Write-Host "  keys\defaultMonitor.pub <- $MonitorPub"
 }

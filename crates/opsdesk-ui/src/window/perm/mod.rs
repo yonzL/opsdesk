@@ -69,7 +69,7 @@ impl PermWindow {
 
     /// 生成一对**命名**密钥：`keys/<name>.key` + `keys/<name>.pub`。
     ///
-    /// 公钥文件就是被控端 `users/<user>/authorized_keys` 里要的那一行，
+    /// 公钥文件就是被控端 `keys/<user>_authorized_keys` 里要的那一行，
     /// 与 `ssh-keygen -f keys/controller` 手感一致。
     fn generate_named(&mut self, w: &mut Window, cx: &mut Context<Self>) {
         let name = self
@@ -116,7 +116,7 @@ impl PermWindow {
                 }
                 self.save();
                 self.status = format!(
-                    "已生成 {name}（{fp}）；公钥在 {}，把它粘到被控端 users/<用户>/authorized_keys",
+                    "已生成 {name}（{fp}）；公钥在 {}，把它粘到被控端 keys\\<control|monitor>_authorized_keys",
                     pub_path.display()
                 );
                 self.new_name.update(cx, |i, cx| i.set_value("", w, cx));

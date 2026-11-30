@@ -107,7 +107,7 @@ impl KeyPair {
 
     /// 保存成一对：私钥 + 同名的 `.pub`（OpenSSH 一行）。返回 `.pub` 路径。
     ///
-    /// 被控端认的是 `users/<user>/authorized_keys` 里的那一行，所以生成密钥时
+    /// 被控端认的是 `keys/<user>_authorized_keys` 里的那一行，所以生成密钥时
     /// 顺手把公钥文件写出来，运维直接 `type x.key.pub >> authorized_keys`，
     /// 与 `ssh-keygen` 的手感一致。
     pub fn save_pair(
