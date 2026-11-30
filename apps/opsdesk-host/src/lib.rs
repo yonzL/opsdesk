@@ -334,6 +334,18 @@ fn shared_audit() -> Option<Arc<Mutex<opsdesk_service::audit::Audit>>> {
         .clone()
 }
 
+/// 未认证阶段的截止时间：建面 + 应用层握手。
+///
+/// 默认 8 s（评审判据是“未认证连接 10 s 内被关”，留 2 s 余量）；
+/// `OPSDESK_HANDSHAKE_DEADLINE_MS` 可覆盖——测试用它把预算缩到几百毫秒。
+pub fn handshake_budget() -> std::time::Duration {
+    std::env::var("OPSDESK_HANDSHAKE_DEADLINE_MS")
+        .ok()
+        .and_then(|v| v.parse::<u64>().ok())
+        .map(std::time::Duration::from_millis)
+        .unwrap_or_else(|| std::time::Duration::from_secs(8))
+}
+
 /// 同上，但后端由调用方给（测试用 `FakeHost`）。
 pub fn serve_conn_with<B: HostBackend>(
     conn: quinn::Connection,
@@ -358,10 +370,23 @@ fn serve_conn_inner<B: HostBackend>(
 ) -> anyhow::Result<Option<PathBuf>> {
     let peer = conn.remote_address().to_string();
     log::info!("接入 {peer}");
+    // 认证之前的两个阶段都没有读超时：建面（等 8 条流）与应用层握手（等 Hello/Auth）。
+    // 守卫到点就关掉 QUIC 连接，让阻塞中的 `recv` 以错误返回——否则一个只完成 TLS、
+    // 不开流也不发 Hello 的对端就能把这个 blocking 线程钉死。
+    let budget = handshake_budget();
+    let guard = opsdesk_net::DeadlineGuard::start(budget, {
+        let conn = conn.clone();
+        move || {
+            log::warn!("未认证阶段超过 {:?}，关闭连接", budget);
+            conn.close(0u32.into(), b"handshake timeout");
+        }
+    });
     let mut plane = PlaneConnection::accept(conn, handle)?;
     let verifier = KeyVerifier::new(roles);
     let session = aerlyn_wire::server_handshake(&mut plane, cfg, &verifier)
         .map_err(|e| anyhow::anyhow!("handshake: {e:?}"))?;
+    // 握手过了：后面是长会话，不再受这个预算约束。
+    guard.disarm();
     let role = roles.role_of(&session.public_key).ok_or_else(|| {
         anyhow::anyhow!(
             "public key {} is not bound to any role",

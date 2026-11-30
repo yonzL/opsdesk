@@ -264,6 +264,7 @@ async fn accept_loop<F>(
 ) where
     F: Fn() -> bool,
 {
+    let admission = opsdesk_service::admission::AdmissionLimiter::new();
     // 升级包探测放在接受连接的循环里，而不是 `serve_conn` 里：控制端一天到晚
     // 可能一个连接都不建，替换版本不能等它先连一次。两秒一次，与
     // `opsdesk_service::runtime::UPGRADE_SCAN` 同一个节奏。
@@ -298,7 +299,21 @@ async fn accept_loop<F>(
         let cfg = cfg.clone();
         let roles = roles.clone();
         let inbox = inbox.clone();
+        // 未认证握手的配额（全局 64 / 每 IP 8 / 30 s 宽限）：只在 `lan_probe` 里用过，
+        // 生产 accept 循环以前没有上限——一条只完成 QUIC 握手就不动的对端能占住一个
+        // blocking 线程。配额租约随这个任务的生命期释放。
+        let lease = match admission.try_admit(
+            incoming.remote_address().ip(),
+            std::time::Instant::now(),
+        ) {
+            Ok(lease) => lease,
+            Err(e) => {
+                log::warn!("拒接入 {}：{e}", incoming.remote_address());
+                continue;
+            }
+        };
         tokio::spawn(async move {
+            let _lease = lease;
             let conn = match incoming.await {
                 Ok(c) => c,
                 Err(err) => {
