@@ -857,7 +857,7 @@ impl PushWindow {
         let weak = cx.entity().downgrade();
         let bounds = gpui_kit::WindowBounds::Windowed(gpui_kit::Bounds::centered(
             None,
-            gpui_kit::size(gpui_kit::px(420.0), gpui_kit::px(560.0)),
+            gpui_kit::size(gpui_kit::px(520.0), gpui_kit::px(640.0)),
             cx,
         ));
         let opts = WindowOptions {
