@@ -12,7 +12,7 @@ license = "AGPL-3.0-only"
 # 协议基座：Aerlyn Wire（独立协议库，git 依赖）。
 # 逻辑绑定在 tag 上，不在本机路径上：谁 clone 都能构建，本仓库不保存副本。
 # 升级 = 改这里的 tag；构建机需对 github 有 SSH 读权限（全局 cargo 已配 git-fetch-with-cli）。
-aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1" }
+aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.2" }
 
 # UI（锁定版本：0.10.0，见 docs/development/gpui.md）
 gpui-kit = "=0.10.0"

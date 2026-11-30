@@ -94,14 +94,13 @@ supersedes: docs/roadmap.md
 | 批量分发入口 | 推送窗「选择主机」现在开 `HostPicker` 独立窗口（确认回写勾选、按通讯录顺序成行）；主窗工具栏有 primary「推送」（无预选，`ui.md` UI-08） | `7932cd0`；`ordered_targets` 两条单测 + UI 190 passed |
 | 会话超时 | 建面+握手有 8 s 截止（`OPSDESK_HANDSHAKE_DEADLINE_MS` 可调），到点关 QUIC 连接；`accept_loop` 接上 `AdmissionLimiter`（全局 64 / 每 IP 8）；客户端会话建立 10 s 预算，超时送 `Closed` | `b57d81c` `c8a5de8` `e98de61`；`handshake_timeout` 用例 ~0.3 s 返回 |
 | 文件传输挂死 | 文件等待认控制面 `Error`（`req_id` = task）与 `Bye`；`FileOffer`/`FileGet` 回复 5 s、块/ack 静默 10 s 即失败 | `e98de61`；两条单测 + VM 推同名目录 0.6 s 内 `failed:1`（以前永挂） |
-| 媒体句柄 | `OutputBuffer` 接管 `ProcessOutput` 的输出 sample（提前返回也由 Drop 释放）；激活后读 `MF_TRANSFORM_ASYNC`，异步 MFT 跳过；ffmpeg 写失败/退出上报，UI 侧重建解码器并要 IDR | `820de38` `e6c8bb4`；media 11 passed；真机 MFT 与解码侧未实测 |
+| 媒体句柄 | `OutputBuffer` 接管 `ProcessOutput` 的输出 sample：取走时把槽位换成 `None`（不是 `ptr::read`），提前返回或 `Drop` 都只释放一次；三个诊断 bin 一并迁过去。激活后读 `MF_TRANSFORM_ASYNC`，异步 MFT 跳过；ffmpeg 写失败/退出上报，UI 侧重建解码器并要 IDR | `820de38` `e6c8bb4`；media 12 passed / 1 ignored；真机 MFT 与解码侧未实测 |
+| 会话单例 | 输入钩子仍是进程级单钩子，但事件经 router 只送“活动会话”；剪贴板 watcher 按会话注册，只有前台会话 `set_active`；`sync_local_clipboard` 非前台直接返回。会话窗建起来就在前台时补一次登记（翻转早于 `hook_tx` 建成） | `607e5e0`；UI 192 passed；VM 多会话未手验 |
+| 协议基座 1.2.2 | 依赖改到 `tag = "v1.2.2"`；`FileOffer` 的 `credit` 收紧到 2–64 后，`FileDigestIndex::from_reader` 不再借位传 1；FEC 短尾与 DATAGRAM 重组上界不需要我们改代码 | `d8c4327`；`cargo test --workspace` 448 passed / 8 ignored |
 
 ### 仍开着的 P0
 
-- **会话单例**：输入钩子与剪贴板监听是进程级单例；第二个会话窗的按键会发给第一个会话，关掉再开则所有会话收不到键盘；剪贴板上行在 16 ms 泵里自动推。
-  判据：两个会话窗同时开，按键只到焦点那个；关掉一个再开新的仍能输入；本机复制不再无提示写进远端。
-- **媒体句柄**：`MFT_OUTPUT_DATA_BUFFER.pSample` 在非 `Ok` 分支泄漏；异步 MFT 未判定；ffmpeg 解码失败被吞成“没新帧”。
-  判据：60 fps 解码 10 分钟 RSS 平稳；AMD MFT 机器不黑屏（激活后读 `MF_TRANSFORM_ASYNC`）；ffmpeg 退出后解码器重建而不是画面永久冻结。
+无。上一轮列的“会话单例”与“媒体句柄”已交付（见上表）。
 
 ### 仍开着的 P1
 

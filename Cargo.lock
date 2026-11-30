@@ -99,8 +99,8 @@ checksum = "320119579fcad9c21884f5c4861d16174d0e06250625266f50fe6898340abefa"
 
 [[package]]
 name = "aerlyn-wire"
-version = "1.2.1"
-source = "git+ssh://git@github.com/yonzL/Aerlyn.git?tag=v1.2.1#4b19fda8041a9c1dfb401091299a506c914f7baf"
+version = "1.2.2"
+source = "git+ssh://git@github.com/yonzL/Aerlyn.git?tag=v1.2.2#d8c4327ec887cae25d1eeea55a9ea66395bfd76e"
 dependencies = [
  "serde",
  "serde_json",
