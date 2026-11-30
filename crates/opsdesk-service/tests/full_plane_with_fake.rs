@@ -394,3 +394,85 @@ fn monitor_role_is_denied_every_write_request() {
 // 收块路径（`on_file_chunk` / `on_file_end`）的端到端用例在 `tests/quic_file_upload.rs`。
 // `MemoryConnection` 没有平面流路由，`send_frame(CH_FILE, …)` 在回环里读不回来，
 // 所以这类用例必须走真 QUIC；这里不再放一条会挂死的副本。
+
+/// 监视会话的数据面也必须是只读：输入、剪贴板、上传块一律丢弃。
+///
+/// 控制面的 `PolicyDenied` 会把会话推到关闭态，而平面消息没有回包通道，所以这里
+/// 断言的是"后端一次都没被调用 + 会话还活着"，而不是"回了一个错误码"。
+#[test]
+fn monitor_cannot_write_on_the_data_plane() {
+    use aerlyn_wire::data::{ClipDataHeader, InputBatch, InputEvent};
+    use aerlyn_wire::payload::{ClipData, FileChunk};
+    use aerlyn_wire::plane::FileEnd;
+    use aerlyn_wire::plane_message::PlaneMessage;
+    use opsdesk_service::runtime::{ClipIncoming, FileIncoming};
+
+    let mut h = Harness::with_role(aerlyn_wire::Role::Monitor);
+
+    h.rt.on_plane(PlaneMessage::Input(InputBatch {
+        seq: 1,
+        ts_us: 0,
+        monitor: 0,
+        events: vec![InputEvent::Move { x: 5, y: 6 }],
+    }))
+    .expect("monitor input is dropped, not an error");
+    assert!(
+        h.rt.backend.injected_events().is_empty(),
+        "监视会话不能注入键鼠"
+    );
+
+    // 先把"正在接收"的前置状态造出来，否则 `on_clip_data` / `on_file_chunk`
+    // 在 `clip_in` / `file_in` 为 None 时本来就什么也不干，断言会假绿。
+    h.rt.clip_in = Some(ClipIncoming {
+        seq: 1,
+        format: 0,
+        expect: 6,
+        buf: Vec::new(),
+    });
+    h.rt.on_plane(PlaneMessage::ClipData(ClipData {
+        header: ClipDataHeader {
+            seq: 1,
+            format: 0,
+            offset: 0,
+        },
+        data: b"secret".to_vec(),
+    }))
+    .expect("clipboard push is dropped");
+    assert!(
+        h.rt.backend.clipboard_sink().get().is_none(),
+        "监视会话不能往被控端剪贴板写"
+    );
+    assert!(
+        h.rt.clip_in.as_ref().is_some_and(|c| c.buf.is_empty()),
+        "监视会话的剪贴板块不应被接收进缓冲"
+    );
+
+    h.rt.file_in = Some(FileIncoming {
+        task_id: 7,
+        dir: String::new(),
+        name: "a.txt".into(),
+        size: 3,
+        expect_sha: Vec::new(),
+        received: 0,
+    });
+    h.rt.on_plane(PlaneMessage::FileChunk(FileChunk {
+        offset: 0,
+        data: vec![1, 2, 3],
+    }))
+    .expect("upload chunk is dropped");
+    h.rt.on_plane(PlaneMessage::FileEnd(FileEnd { sha256: [0u8; 32] }))
+        .expect("file end is dropped");
+    assert!(
+        h.rt.file_in.as_ref().is_some_and(|f| f.received == 0),
+        "监视会话的块不能写进上传缓冲"
+    );
+    assert!(h.rt.tasks.is_empty(), "监视会话的上传不能登记任务");
+
+    // 读侧照旧：监视会话仍然能心跳、能看画面。
+    h.rt.on_control(ControlMessage::Ping(Ping { seq: 3, ts_ms: 1 }))
+        .expect("ping ok");
+    match h.client_recv() {
+        ControlMessage::Pong(p) => assert_eq!(p.seq, 3),
+        other => panic!("expected Pong, got {other:?}"),
+    }
+}

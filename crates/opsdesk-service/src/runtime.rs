@@ -173,6 +173,8 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub key_fp: String,
     /// 这个会话记过 `input.first` 没有——输入事件一秒几十条，只记第一条。
     pub input_logged: bool,
+    /// 这个会话记过“监视角色拒绝输入”没有——同样是为了不把审计冲掉。
+    pub denied_input_logged: bool,
     /// 这条会话按公钥换来的角色。
     ///
     /// 协议只约束**方向**（`machine::direction_allowed`），不约束角色；
@@ -230,6 +232,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             peer: String::new(),
             key_fp: String::new(),
             input_logged: false,
+            denied_input_logged: false,
             role: Role::Control,
         }
     }
@@ -304,10 +307,27 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
 
     /// 收到一条平面消息（二进制负载：帧、文件块、剪贴板数据……）。
     ///
-    /// 目前只接剪贴板：客户端推上来的内容必须真的落进被控端剪贴板，
-    /// 否则"文本剪贴板"按钮就只是个装饰。
+    /// 角色闸门与控制面同一口径：监视会话只能看，写类平面消息在这里直接丢弃并审计。
+    /// 不能在各自的 `on_*` 里各写一遍——新加一种平面消息时很容易漏。
     pub fn on_plane(&mut self, msg: aerlyn_wire::plane_message::PlaneMessage) -> Result<(), ErrorCode> {
         use aerlyn_wire::plane_message::PlaneMessage;
+        if !self.role.can_write() {
+            if let Some(action) = data_plane_write_name(&msg) {
+                // 输入一秒几十条：只记第一条。逐条写会把 8 MiB 的审计滚掉一代，
+                // 连带抹掉其它会话的 file.* 记录（`audit.rs` 的口径：不记每个输入事件）。
+                let input = matches!(msg, PlaneMessage::Input(_));
+                if input && self.denied_input_logged {
+                    log::debug!("监视会话丢弃输入批次");
+                } else {
+                    if input {
+                        self.denied_input_logged = true;
+                    }
+                    log::info!("监视会话拒绝数据面写请求：{action}");
+                    self.note(action, "", "denied", "监视角色只读");
+                }
+                return Ok(());
+            }
+        }
         match msg {
             PlaneMessage::FileChunk(chunk) => return self.on_file_chunk(chunk),
             PlaneMessage::FileEnd(end) => return self.on_file_end(&end),
@@ -1370,6 +1390,8 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         // 剪贴板自动同步：本机剪贴板一变就把内容推给控制端。上游（RustDesk 的
         // `check_clipboard`、FreeRDP 的 cliprdr）都不靠用户按按钮，而是监听系统的
         // `WM_CLIPBOARDUPDATE`。这里只做"变了 → 发一条 offer"，接受与否在对端。
+        // 监视会话也能收：`ui.md` 把"取剪贴板"归为“看”（Ctrl+Shift+V），
+        // 而监视角色不能“发”——发的方向由 `ClipOffer` / `ClipData` 控制面与数据面拦。
         // `last_local_clip` 有值之前（会话刚建立）先无条件看一次：控制端连上来时
         // 被控端剪贴板里可能早就有内容，等它"变化"是等不到的。
         let changed = self.backend.clipboard_changed() || self.last_local_clip.is_none();
@@ -1747,6 +1769,41 @@ pub fn write_request_name(msg: &ControlMessage) -> &'static str {
         ControlMessage::InputConfig(_) => "input.config",
         ControlMessage::ClipOffer(_) => "clipboard.push",
         _ => "unknown",
+    }
+}
+
+/// 数据面写请求的动作名，给审计用（与 [`write_request_name`] 同一套口径）。
+///
+/// 平面消息没有回包通道，所以监视会话只能丢：丢一条 `InputBatch` 比对端发任何错误
+/// 都更有用——服务端已经明确不执行它，会话还能继续看画面。
+///
+/// 这里对 `PlaneMessage` 穷尽 match、不写 `_`：协议库升级后新增变体时本文件编不过，
+/// 强制重新判一次它算不算写。
+fn data_plane_write_name(msg: &aerlyn_wire::plane_message::PlaneMessage) -> Option<&'static str> {
+    use aerlyn_wire::plane_message::PlaneMessage;
+    match msg {
+        // 写类：会改被控端状态（注入、写剪贴板、落盘）。
+        PlaneMessage::Input(_) => Some("input.batch"),
+        PlaneMessage::ClipData(_) => Some("clipboard.push"),
+        PlaneMessage::FileChunk(_) => Some("file.chunk"),
+        PlaneMessage::FileChunkZstd(_) => Some("file.chunk"),
+        PlaneMessage::FileResumeHint(_) => Some("file.resume"),
+        PlaneMessage::FileEnd(_) => Some("file.end"),
+        // 读类 / 回执 / 流生命周期：监视会话照旧可用。
+        PlaneMessage::StreamHello(_)
+        | PlaneMessage::StreamEnd(_)
+        | PlaneMessage::VideoFrame { .. }
+        | PlaneMessage::FileAck(_)
+        | PlaneMessage::FileError(_)
+        | PlaneMessage::CursorShape(_)
+        | PlaneMessage::CursorReset(_)
+        | PlaneMessage::CursorPos(_)
+        | PlaneMessage::AudioFmt(_)
+        | PlaneMessage::AudioFrame(_)
+        | PlaneMessage::FrameAck(_)
+        | PlaneMessage::NetReport(_)
+        | PlaneMessage::SliceNack(_)
+        | PlaneMessage::ClipAck(_) => None,
     }
 }
 
