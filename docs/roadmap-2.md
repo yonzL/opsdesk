@@ -88,11 +88,10 @@ supersedes: docs/roadmap.md
 | 防火墙 | 入站程序 + UDP + 21118，出站程序 + UDP，`profile=any`；加不上 `exit 11` | `9ce2829`；VM `netsh … verbose` |
 | 脚本命名 | 三个受控端脚本改英文 `.bat`（不引入 `.ps1`） | `fce13bd`；`package.ps1` 产物 |
 | 审计写入 | 进程一个写者；每条一次 `write_all`；100 MiB 滚 `.1`；按文件名日期清 90 天 | `92b24ff` `448611e`；VM 两会话 `bad=0`、103.8 MiB 触发 `.1` |
+| 回归全绿 | `cargo test --workspace` 可编译全绿（`prefs` 只在 `ui` 特性下编译）；默认屏数回到决策 S4 的 `All`，单测改用真实构造 | `71dc888`；本机 `cargo test --workspace` + UI 188 passed |
 
 ### 仍开着的 P0
 
-- **编译与回归红**：`cargo test --workspace` 编不过（`opsdesk-ui` 不开 `ui` 时 `state/prefs.rs` 仍 `use gpui_kit`）；`defaults_are_all_monitors_and_fit` 断言默认 `All` 而 `SessionWindow::new` 是 `Single`。
-  判据：`cargo test --workspace` 与 `-p opsdesk-ui --features ui --lib` 全绿，且默认屏数在 `ui.md` / `decisions.md` / 代码三处是一个说法。
 - **升级入口**：`inbox/upgrade/opsdesk-host.exe` 在文件平面根内、无签名/摘要，任何 control 会话都能推一个 PE 上来换版本（SYSTEM 执行）。
   判据：文件平面拒绝写入 `upgrade/`（或升级位置移出 `inbox`），且非授权来源的包不会被执行。
 - **调试后门**：`grab.request`（SYSTEM 截当前桌面）与 `uac.request`（SYSTEM 在交互桌面起进程）留在发布构建里。
