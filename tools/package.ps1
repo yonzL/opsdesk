@@ -129,7 +129,7 @@ keys\ 里只放公钥与授权文件，不放私钥。
 生成默认密钥对（在一台运维机上做，只做一次；在**单独目录**里跑 0_，不要在本包目录里跑）：
   0_生成默认密钥对.bat  ->  keys\defaultControl.key/.pub, keys\defaultMonitor.key/.pub
   私钥留在那台运维机上，只把两份 .pub 拷进本目录的 keys\。
-  本包 keys\ 里发现 .key 时，1_受控端安装.bat 会以退出码 10 拒绝安装。
+  本包 keys\ 里发现 .key 时，安装脚本会打印警告（不阻断升级）；私钥应当留在运维机。
 
 被控端安装：
   1_受控端安装.bat 会把 keys\defaultControl.pub（以及存在时的 defaultMonitor.pub）
@@ -137,6 +137,12 @@ keys\ 里只放公钥与授权文件，不放私钥。
   没有 .pub 时安装会以退出码 7 停下，不会“装上了但谁也连不上”。
 "@ | Set-Content -Path (Join-Path $keys "README.txt") -Encoding UTF8
 Write-Host "  keys\README.txt"
+
+# 最后一道闸：私钥绝不应出现在包里。本脚本不再生成它们，但手工拷进来的也算。
+$strays = Get-ChildItem -Path $keys -Filter *.key -File -ErrorAction SilentlyContinue
+if ($strays) {
+    throw "stage\keys 里有私钥（$($strays.Name -join ', ')）：私钥只留在运维机，不要打进包"
+}
 
 Write-Host "[6/6] 压缩"
 if (Test-Path $zip) { Remove-Item -Force $zip }

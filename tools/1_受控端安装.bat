@@ -18,13 +18,27 @@ if errorlevel 1 goto :noadmin
 if not exist "%EXE%" goto :noexe
 if not exist "%KEYS%" mkdir "%KEYS%"
 
-rem ---------- 1. 停并删旧服务 ----------
+rem ---------- 1. 前置检查（不碰现有安装） ----------
+rem 先把公钥、私钥这类能一眼看出的问题查完；查不过就退出，
+rem 不要先把一台本来在跑的服务停掉。
+echo [1/6] 检查前置条件
+set "PUB=%~1"
+if "%PUB%"=="" set "PUB=%KEYS%\defaultControl.pub"
+if not exist "%PUB%" goto :nopub
+echo      控制公钥：%PUB%
+rem 私钥跟着包走等于每台机器都存了一份全机队控制权。已经在跑的机器升级时
+rem （keys\ 里已经有授权文件）只警告，不能把“重跑安装脚本”变成手工挪文件；
+rem 分发目录自身不干净这件事由 package.ps1 在打包时就拦住。
+if exist "%KEYS%\defaultControl.key" echo [警告] keys\ 里有私钥 defaultControl.key：确认分发目录不带它，装完把本机这份移走。
+if exist "%KEYS%\defaultMonitor.key" echo [警告] keys\ 里有私钥 defaultMonitor.key：同上。
+
+rem ---------- 2. 停并删旧服务 ----------
 sc.exe query %SVC% >nul 2>&1
 if errorlevel 1 (
-    echo [1/6] 没有旧服务，跳过
+    echo [2/6] 没有旧服务，跳过
     goto :afterstop
 )
-echo [1/6] 停止并删除旧服务
+echo [2/6] 停止并删除旧服务
 sc.exe stop %SVC% >nul 2>&1
 set /a n=0
 :waitstop
@@ -41,17 +55,6 @@ sc.exe delete %SVC% >nul 2>&1
 ping -n 2 127.0.0.1 >nul
 
 :afterstop
-rem ---------- 2. 控制公钥 ----------
-echo [2/6] 检查控制公钥
-set "PUB=%~1"
-if "%PUB%"=="" set "PUB=%KEYS%\defaultControl.pub"
-if not exist "%PUB%" goto :nopub
-echo      使用：%PUB%
-rem 私钥一旦跟着包走，等于每台机器上都存了一份全机队控制权。
-rem 不警告而直接停：警告会被忽略，“安装成功”不会被忽略。
-if exist "%KEYS%\defaultControl.key" goto :privkey
-if exist "%KEYS%\defaultMonitor.key" goto :privkey
-
 rem ---------- 3. 授权文件（按指纹换行合并） ----------
 echo [3/6] 合并授权文件
 set "CONTROL_AUTH=%KEYS%\control_authorized_keys"
@@ -133,12 +136,6 @@ echo [错误] 收紧目录权限失败（owner 或 DACL）。
 echo         服务以 LocalSystem 跑，程序目录必须只留给 SYSTEM 与 Administrators；
 echo         这一步失败就不要继续装（否则本地用户能替换 exe）。
 exit /b 8
-
-:privkey
-echo [错误] keys\ 里有私钥（defaultControl.key 或 defaultMonitor.key）。
-echo         私钥只应留在运维机上；同一份包铺 200 台时，它就是全机队的控制权。
-echo         把 .key 移出安装目录（只留 .pub），再重跑本脚本。
-exit /b 10
 
 :createfail
 echo [错误] sc.exe create 失败。
