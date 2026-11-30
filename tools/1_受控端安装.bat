@@ -41,34 +41,33 @@ sc.exe delete %SVC% >nul 2>&1
 ping -n 2 127.0.0.1 >nul
 
 :afterstop
-rem ---------- 2. 主机身份 ----------
-echo [2/6] 检查主机身份证书
-set "IP="
-for /f "usebackq delims=" %%i in (`"%SystemRoot%\System32\WindowsPowerShell\v1.0\powershell.exe" -NoProfile -Command "$a=Get-NetIPAddress -AddressFamily IPv4 -ErrorAction SilentlyContinue ^| Where-Object { $_.IPAddress -notlike '127.*' -and $_.IPAddress -notlike '169.254.*' } ^| Select-Object -First 1; if ($a) { $a.IPAddress }"`) do set "IP=%%i"
-if "%IP%"=="" set "IP=noip"
-set "IDENT=%COMPUTERNAME%_%IP%"
-set "IDKEY=%KEYS%\%IDENT%.key"
-if exist "%IDKEY%" (
-    echo      已存在：%IDENT%
-) else (
-    echo      生成：%IDENT%
-    "%EXE%" --gen-role "%IDKEY%" >nul
-)
-if not exist "%KEYS%\%IDENT%.pub" goto :idfail
+rem ---------- 2. 控制公钥 ----------
+echo [2/6] 检查控制公钥
+set "PUB=%~1"
+if "%PUB%"=="" set "PUB=%KEYS%\defaultControl.pub"
+if not exist "%PUB%" goto :nopub
+echo      使用：%PUB%
 
 rem ---------- 3. 授权文件（按指纹换行合并） ----------
 echo [3/6] 合并授权文件
 set "CONTROL_AUTH=%KEYS%\control_authorized_keys"
 set "MONITOR_AUTH=%KEYS%\monitor_authorized_keys"
-rem 按指纹换行 + 按注释丢弃旧行：重跑 0_ 换了默认密钥、或上一台机的身份公钥，
+rem 按指纹换行 + 按注释丢弃旧行：重跑 0_ 换了默认密钥、或换了运维机，
 rem 都能被替换掉；第三方公钥与 # 注释原样保留。
-"%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment opsdesk-host@installer --drop-comment defaultControl --add "%KEYS%\%IDENT%.pub"
-if exist "%KEYS%\defaultControl.pub" "%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment defaultControl --add "%KEYS%\defaultControl.pub"
-if exist "%KEYS%\defaultMonitor.pub" "%EXE%" --authorize "%MONITOR_AUTH%" --drop-comment defaultMonitor --add "%KEYS%\defaultMonitor.pub"
+"%EXE%" --authorize "%CONTROL_AUTH%" --drop-comment defaultControl --add "%PUB%"
+if errorlevel 1 goto :authfail
+if exist "%KEYS%\defaultMonitor.pub" (
+    "%EXE%" --authorize "%MONITOR_AUTH%" --drop-comment defaultMonitor --add "%KEYS%\defaultMonitor.pub"
+    if errorlevel 1 goto :authfail
+)
 
-rem ---------- 4. 目录权限：服务（LocalSystem）要能写自己目录 ----------
-echo [4/6] 目录权限
-icacls "%~dp0." /grant *S-1-5-18:(OI)(CI)F /T /Q >nul 2>&1
+rem ---------- 4. 目录权限：只留 SYSTEM 与 Administrators ----------
+echo [4/6] 目录权限（只留 SYSTEM 与 Administrators）
+rem 只“追加 SYSTEM 权限”不够：从 C:\ 解压出来的目录带 Authenticated Users 可写，
+rem 本地任意用户能换掉 opsdesk-host.exe，SCM 再拉起就是 SYSTEM 执行。
+rem 先断继承，再把本目录树重设为 SYSTEM + Administrators。
+icacls "%~dp0." /inheritance:r /grant:r *S-1-5-18:(OI)(CI)F *S-1-5-32-544:(OI)(CI)F /T /Q >nul 2>&1
+if errorlevel 1 goto :aclfail
 
 rem ---------- 5. 注册并启动服务 ----------
 echo [5/6] 注册服务 %SVC%
@@ -89,12 +88,14 @@ netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow
 echo.
 echo 安装完成。
 echo   服务名   : %SVC%   端口: %PORT%
-echo   主机身份 : %IDENT%
 echo   控制授权 : %CONTROL_AUTH%
 echo   监视授权 : %MONITOR_AUTH%
+echo   控制公钥 : %PUB%
 echo.
-echo 控制端要把自己的 .pub 追加到「控制授权」，监视端追加到「监视授权」；
-echo 默认密钥（defaultControl / defaultMonitor）已经自动写进去了。
+echo 控制端用自己机器上的 keys\control.key 连接；它的 .pub 已经写进「控制授权」。
+echo 再加一把钥匙：opsdesk-host.exe --authorize "%CONTROL_AUTH%" --add 新公钥.pub
+echo 私钥不随发布包分发：默认密钥对在运维机上用 0_生成默认密钥对.bat 生成，
+echo 只把 keys\defaultControl.pub / defaultMonitor.pub 拷进分发目录的 keys\ 再装。
 echo 卸载：执行 1_受控端卸载.bat（只停止并删除服务，程序目录与密钥全部保留）。
 exit /b 0
 
@@ -106,9 +107,23 @@ exit /b 5
 echo [错误] 同目录下找不到 opsdesk-host.exe。
 exit /b 2
 
-:idfail
-echo [错误] 主机身份公钥没生成出来：%KEYS%\%IDENT%.pub
-exit /b 3
+:nopub
+echo [错误] 找不到控制公钥：%PUB%
+echo         先在运维机上跑 0_生成默认密钥对.bat，把 keys\defaultControl.pub
+echo         拷进本目录的 keys\ 再重跑；或直接传一个 .pub 路径：
+echo         1_受控端安装.bat D:\keys\controller.pub
+exit /b 7
+
+:authfail
+echo [错误] 写授权文件失败：%CONTROL_AUTH% / %MONITOR_AUTH%
+echo         查目录是否可写、公钥文件是否是 opsdesk-host.exe 生成的 .pub。
+exit /b 9
+
+:aclfail
+echo [错误] 收紧目录权限失败。
+echo         服务以 LocalSystem 跑，程序目录必须只留给 SYSTEM 与 Administrators；
+echo         这一步失败就不要继续装（否则本地用户能替换 exe）。
+exit /b 8
 
 :createfail
 echo [错误] sc.exe create 失败。

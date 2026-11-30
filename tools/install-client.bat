@@ -12,9 +12,10 @@ rem    2. 写 autoconnect.txt（启动即连）
 rem    3. 生成 keys\control.key 并写 keys.json 把它设为默认密钥
 rem    4. 给了证书指纹就写 known_hosts.json（跳过首次连接的确认）
 rem
-rem  第 3 步打印出的**私钥指纹**要绑到被控端上：
-rem    opsdesk-host.exe --control SHA256:xxxx
-rem  或被控端 install.bat 的那个参数。不绑的话被控端会拒绝这把钥匙。
+rem  第 3 步打印出的**公钥指纹**要绑到被控端上：
+rem    在被控端把 keys\control.pub 追加进 keys\control_authorized_keys，或
+rem    opsdesk-host.exe --authorize keys\control_authorized_keys --add control.pub
+rem  不绑的话被控端会拒绝这把钥匙（服务不再从命令行 --control 读授权）。
 rem ===========================================================================
 
 set "HERE=%~dp0"
@@ -107,12 +108,12 @@ echo     %DEST%\known_hosts.json
 :report
 echo.
 echo ==========================================================
-echo  这台控制端的私钥指纹（要绑到被控端上）：
+echo  这台控制端的公钥指纹（要绑到被控端上）：
 echo    %CTRL_FP%
 echo.
-echo  被控端命令行的写法：
-echo    opsdesk-host.exe --bind 0.0.0.0 --port 21118 --control %CTRL_FP%
-echo  或用被控端的 install.bat，把它填到 --control 那个位置。
+echo  被控端上执行（把本目录的 keys\control.pub 带过去）：
+echo    opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add control.pub
+echo  或者直接把 control.pub 那一行追加到同一个文件，再重启 opsdesk-host 服务。
 echo ==========================================================
 echo.
 echo done. next launch connects to %ADDR%.

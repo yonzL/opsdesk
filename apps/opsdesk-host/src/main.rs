@@ -73,8 +73,8 @@ fn main() -> anyhow::Result<()> {
             let _ = std::fs::create_dir_all(parent);
         }
         let (role, created) = KeyPair::load_or_create(&path).map_err(anyhow::Error::msg)?;
-        // 顺手写一份 OpenSSH 公钥，装站点的人把它粘进
-        // `state\users\<user>\authorized_keys` 就算完成授权。
+        // 顺手写一份公钥，装站点的人把它粘进被控端的授权文件就算完成授权：
+        // `keys\control_authorized_keys` 或 `keys\monitor_authorized_keys`（按角色选一个）。
         let comment = args
             .role_comment
             .clone()

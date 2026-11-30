@@ -3,13 +3,20 @@
 # 用法：
 #   powershell -ExecutionPolicy Bypass -File tools\package.ps1
 #   powershell -ExecutionPolicy Bypass -File tools\package.ps1 -SkipBuild   # 复用已有产物
+#   powershell -ExecutionPolicy Bypass -File tools\package.ps1 `
+#       -ControlPub D:\keys\defaultControl.pub -MonitorPub D:\keys\defaultMonitor.pub
+#
+# 包内 keys\ 只放公钥：私钥永远留在运维机，不随包分发（见 keys\README.txt）。
 #
 # 产物：
 #   dist\opsDesk-<版本>\          免安装目录（可直接跑）
 #   dist\opsDesk-<版本>-win64.zip 发布包
 param(
     [switch]$SkipBuild,
-    [string]$Version = "1.2.0"
+    [string]$Version = "1.2.0",
+    # 运维机的控制/监视公钥。只放公钥；私钥永远留在运维机上。
+    [string]$ControlPub = "",
+    [string]$MonitorPub = ""
 )
 
 $ErrorActionPreference = 'Stop'
@@ -21,21 +28,21 @@ $stage = Join-Path $root "dist\$name"
 $zip = Join-Path $root "dist\$name-win64.zip"
 
 if (-not $SkipBuild) {
-    Write-Host "[1/5] 构建 release（静态 CRT）…"
+    Write-Host "[1/6] 构建 release（静态 CRT）…"
     $env:RUSTFLAGS = '-C target-feature=+crt-static'
     cargo build --release -p opsdesk-client-app -p opsdesk-host-app --features opsdesk-client-app/ui --offline
     if ($LASTEXITCODE -ne 0) { throw "cargo build 失败" }
     Remove-Item Env:\RUSTFLAGS
 } else {
-    Write-Host "[1/5] 跳过构建"
+    Write-Host "[1/6] 跳过构建"
 }
 
-Write-Host "[2/5] 准备目录 $stage"
+Write-Host "[2/6] 准备目录 $stage"
 if (Test-Path $stage) { Remove-Item -Recurse -Force $stage }
 New-Item -ItemType Directory -Path $stage | Out-Null
 New-Item -ItemType Directory -Path (Join-Path $stage "ffmpeg") | Out-Null
 
-Write-Host "[3/5] 收集文件"
+Write-Host "[3/6] 收集文件"
 Copy-Item "target\release\opsdesk-client.exe" $stage
 Copy-Item "target\release\opsdesk-host.exe"   $stage
 
@@ -56,7 +63,7 @@ if ($ffmpeg) {
     Write-Warning "没找到 tools\ffmpeg\**\ffmpeg.exe —— 控制端的 H.264 解码需要它"
 }
 
-Write-Host "[4/5] 写说明"
+Write-Host "[4/6] 写说明"
 @"
 opsDesk $Version（win64）
 
@@ -79,35 +86,49 @@ opsDesk $Version（win64）
   .\opsdesk-client.exe
 
 被控端启动时会打印两行指纹：
-  host key   控制端身份（抄进 --control / --monitor）
   host cert  TLS 证书（控制端首次连接时要核对这一行）
 
 以 Windows 服务安装：
-  .\opsdesk-host.exe --install-hint --control <指纹>
-  按打印出来的 sc.exe 命令执行（需要管理员）
+  1. 先在运维机上跑 0_生成默认密钥对.bat，得到 keys\defaultControl.key/.pub
+     （私钥留在运维机，只把 .pub 拷到本包的 keys\）
+  2. 把本目录整个拷到 C:\opsDesk，右键 1_受控端安装.bat 以管理员运行
+  3. 装完用控制端的 keys\control.key（或 defaultControl.key）连接，首次连接核对 host cert
 
 版本 $Version
 "@ | Set-Content -Path (Join-Path $stage "README.txt") -Encoding UTF8
 
-# keys\ 预置：两组默认密钥 + 两份授权文件（随包发布，装完即可连）
-Write-Host "[3/5] 预置 keys"
+# keys\：只放公钥与授权文件。私钥不随包发布——否则同包 200 台共享一把控制私钥，
+# 而且每一台都能读到它。运维机跑 0_ 生成密钥对，只把 .pub 放进这里（或打包时用
+# -ControlPub / -MonitorPub 直接带进来）。
+Write-Host "[5/6] 预置 keys（只放公钥）"
 $keys = Join-Path $stage "keys"
 New-Item -ItemType Directory -Path $keys | Out-Null
-$hostExe = Join-Path $stage "opsdesk-host.exe"
-foreach ($kv in @("defaultControl", "defaultMonitor")) {
-    $key = Join-Path $keys "$kv.key"
-    & $hostExe --gen-role $key --comment $kv | Out-Null
-    Write-Host ("  keys\" + $kv + ".key / .pub")
+if ($ControlPub) {
+    Copy-Item $ControlPub (Join-Path $keys "defaultControl.pub") -Force
+    Write-Host "  keys\defaultControl.pub <- $ControlPub"
 }
-# 授权文件：包里只有默认密钥；主机身份在目标机安装时生成并合并进去
-& $hostExe --authorize (Join-Path $keys "control_authorized_keys") --add (Join-Path $keys "defaultControl.pub") | Out-Null
-& $hostExe --authorize (Join-Path $keys "monitor_authorized_keys") --add (Join-Path $keys "defaultMonitor.pub") | Out-Null
-Write-Host "  keys\control_authorized_keys / monitor_authorized_keys"
+if ($MonitorPub) {
+    Copy-Item $MonitorPub (Join-Path $keys "defaultMonitor.pub") -Force
+    Write-Host "  keys\defaultMonitor.pub <- $MonitorPub"
+}
+@"
+keys\ 里只放公钥与授权文件，不放私钥。
 
-Write-Host "[5/5] 压缩"
+生成默认密钥对（在一台运维机上做，只做一次）：
+  0_生成默认密钥对.bat  ->  keys\defaultControl.key/.pub, keys\defaultMonitor.key/.pub
+  私钥留在那台运维机上，只把两份 .pub 拷进本目录的 keys\。
+
+被控端安装：
+  1_受控端安装.bat 会把 keys\defaultControl.pub（以及存在时的 defaultMonitor.pub）
+  写进 control_authorized_keys / monitor_authorized_keys。
+  没有 .pub 时安装会以退出码 7 停下，不会“装上了但谁也连不上”。
+"@ | Set-Content -Path (Join-Path $keys "README.txt") -Encoding UTF8
+Write-Host "  keys\README.txt"
+
+Write-Host "[6/6] 压缩"
 if (Test-Path $zip) { Remove-Item -Force $zip }
-# 压 `$stage\*` 而不是 `$stage`：否则解压出来多一层同名目录，
-# 用户还得手工把文件挪进 C:\opsDesk。
+# 压 `$stage\*` 而不是 `$stage`：否则解压出来多一层同名目录，
+# 用户还得手工把文件挪进 C:\opsDesk。
 Compress-Archive -Path (Join-Path $stage "*") -DestinationPath $zip -CompressionLevel Optimal
 
 $item = Get-Item $zip

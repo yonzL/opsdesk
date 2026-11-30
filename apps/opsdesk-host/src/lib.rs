@@ -81,7 +81,7 @@ impl Roles {
     }
 }
 
-/// 被控端上的两个用户。名字直接当目录名：`<state>/users/<name>/authorized_keys`。
+/// 被控端上的两个用户。名字直接当授权文件名：`<exe>/keys/<name>_authorized_keys`。
 ///
 /// 为什么是"用户"而不是"角色"：一把钥匙属于某个人，人只能拥有一种身份（K1），
 /// 这与 OpenSSH 的 `~/.ssh/authorized_keys` 是同一个模型——钥匙放在哪个用户的

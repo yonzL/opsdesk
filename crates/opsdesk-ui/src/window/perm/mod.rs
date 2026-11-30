@@ -396,7 +396,7 @@ impl Render for PermWindow {
                             ),
                     )
                     .child(div().text_xs().text_color(faint).child(
-                        "生成到 exe 同目录的 keys\\<名字>.key 与 keys\\<名字>.pub；把 .pub 那一行粘到被控端 state\\users\\<control|monitor>\\authorized_keys 就完成授权",
+                        "生成到 exe 同目录的 keys\\<名字>.key 与 keys\\<名字>.pub；把 .pub 那一行粘到被控端 keys\\control_authorized_keys 或 keys\\monitor_authorized_keys 就完成授权",
                     ))
                     .child(list)
                     .child(div().text_xs().child("信任的目标指纹（known_hosts）"))

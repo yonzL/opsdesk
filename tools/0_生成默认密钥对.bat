@@ -35,8 +35,11 @@ echo 已重建：
 echo   %KEYS%\defaultControl.key  + .pub
 echo   %KEYS%\defaultMonitor.key  + .pub
 echo.
-echo 两个 pub 是默认密钥的公开部分，受控端安装时会自动写进授权文件；
-echo 受控端执行 1_受控端安装.bat 会自动做这件事。
+echo 两个 pub 是默认密钥的公开部分，受控端安装时会自动写进授权文件。
+echo.
+echo 只把 .pub 拷进分发目录的 keys\，两个 .key 留在这台运维机上，不要随包分发：
+echo 同一份包铺 200 台时，包里带私钥就等于每台都存了一份全机队控制权。
+echo 受控端执行 1_受控端安装.bat 会自动授权 keys\defaultControl.pub。
 exit /b 0
 
 :noexe
