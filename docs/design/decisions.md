@@ -187,11 +187,11 @@
 `~/.ssh/authorized_keys` 是同一个模型：钥匙放进哪个用户的文件，它就拥有那个用户的权限。
 
 ```
-<exe>/state/users/control/authorized_keys   一行一把公钥，能操作
-<exe>/state/users/monitor/authorized_keys   一行一把公钥，只能看
+<exe>/keys/control_authorized_keys   一行一把公钥，能操作
+<exe>/keys/monitor_authorized_keys   一行一把公钥，只能看
 ```
 
-每行是标准 OpenSSH 公钥：`ssh-ed25519 AAAAC3Nza... controller@ws`。解析器在
+每行是 `ssh-ed25519` 加裸公钥（不是 OpenSSH 的 `string+string` blob，`ssh-keygen -lf` 读不了）。解析器在
 `crates/opsdesk-identity/src/openssh.rs`，允许行首选项（`no-pty ssh-ed25519 ...` 这种）
 与 `#` 注释，别家算法的行直接跳过而不是报错——运维从别处 copy 进来一坨也不会让服务起不来。
 

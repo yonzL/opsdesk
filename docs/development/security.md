@@ -104,6 +104,6 @@ SSH 风格确认解决的是“之后有没有变”，**不是“第一次是�
 ## 已知缺口
 
 - `known_hosts` 只按 `target`（`ip:port`）索引，换 IP 等于新主机。
-- 角色来源有两处：安装脚本写的 `--control` / `--monitor` 与 `state\users\{control,monitor}\authorized_keys`，由 `Roles::absorb` 合并去重；同一把钥匙同时出现在两个角色里拒绝启动。
+- 角色来源有两处：安装脚本写的 `--control` / `--monitor` 与 `keys\{control,monitor}_authorized_keys`，由 `Roles::absorb` 合并去重；同一把钥匙同时出现在两个角色里拒绝启动。
 - 两端各写一份审计，但**被控端那份不集中收集**，90 天保留期与 100 MB 分片尚未落进代码。
 - 传输层安全参数（证书生成、指纹计算一致性）以协议库的 `docs/protocol.md` 为准，本仓库的 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md) 与 [`docs/65`](../archive/65-aerlyn-wire-requirements-from-code.md) 是历史口径；本篇只讲产品侧怎么用。

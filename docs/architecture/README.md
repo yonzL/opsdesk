@@ -44,7 +44,7 @@ graph LR
 3. **校验服务端**（SSH 风格）：第一次连某台机器，弹窗显示它的主机密钥指纹（`SHA256:...`）与 `IP:端口`，三个选择——接受并记住 / 连接一次 / 取消（形态参照 `ref/WinShun_20261116_014150.png` 的 SSH 客户端确认框）；记住的写进 `known_hosts`，之后每次静默比对。**指纹变了就红色告警并拒绝连接**，不给“继续”，必须人工删掉那条记录才能重连。
 4. **定协商参数**：`proto_version 400` 与 ALPN `aerlyn/4` 必须一致，否则直接拒绝，避免新旧版本说出互不兼容的帧。随后 `VideoConfig` 一次性交换分辨率、编码参数、码率上限。
 5. **开平面**：八条平面——控制面（`control`，双向）、输入面（`input`）、视频面（`video`）、文件面（`file`）、光标（`cursor`）、音频（`audio`）、反馈（`feedback`）、剪贴板（`clipboard`），按用途各占一条 QUIC 流。每条流外层套 `u32` 长度前缀。
-6. **进入稳态**：视频帧持续下行，键鼠事件上行，心跳与 watchdog 看着两端是否还活着；不活动超时按 `CONNECT_TIMEOUT` / `READ_TIMEOUT` 处理，而不是让界面永远转圈。
+6. **进入稳态**：视频帧持续下行，键鼠事件上行。产品路径的存活判定是控制端每拍发 `Ping`、HUD 显示 RTT；`ClientSession` 提供的 `Heartbeat`/`Watchdog`/`Resume` 目前只有库实现与测试，产品会话未接。[已知问题](../known-issues.md) 里的“断线重连不做会话恢复”指的就是这一块。
 
 ## 五层分工
 
@@ -95,7 +95,7 @@ graph LR
 | （外部）`aerlyn-wire` | 协议基座 L0/L1：帧格式、握手、会话、分片、超时、音视频数据结构。**不在本仓库**，按 `git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1"` 消费 |
 | `crates/opsdesk-net/` | L2 传输：quinn + TLS 1.3 + ALPN `aerlyn/4`，平面复用 |
 | `crates/opsdesk-service/` | 被控端协议侧：握手、`VideoConfig`、八平面、文件流、审计。ABR、在途窗口、准入只在 `HostSession` 参考路径；生产入口 `HostRuntime` 尚未接入 |
-| `crates/opsdesk-client-core/` | 客户端会话、心跳、watchdog |
+| `crates/opsdesk-client-core/` | 客户端会话；`Heartbeat`/`Watchdog`/`Resume` 是库实现，产品路径（`opsdesk-client` 的 `link.rs`）暂未接入 |
 | `crates/opsdesk-media/` | Windows Media Foundation H.264 编解码 |
 | `crates/opsdesk-codec/` | V4 编解码适配（ffmpeg 进程后端） |
 | `crates/opsdesk-ui/` | gpui 界面：主窗、推送窗、两栏、会话窗、密钥、设置 |

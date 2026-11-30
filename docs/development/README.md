@@ -22,7 +22,7 @@
 | `aerlyn-wire` | 协议基座 L0/L1，纯逻辑、零 IO | 帧格式、握手、会话、分片、超时、`MessageIo` 适配 |
 | `opsdesk-net` | L2 传输 | `quinn` + TLS 1.3 + ALPN `aerlyn/4`，平面路由 |
 | `opsdesk-service` | 被控端协议侧 | `HostSession`：握手、`VideoConfig`、八平面、ABR、准入 |
-| `opsdesk-client-core` | 控制端会话 | `ClientSession`、心跳、watchdog |
+| `opsdesk-client-core` | 控制端会话 | `ClientSession`；`Heartbeat`/`Watchdog`/`Resume` 未接产品路径 |
 | `opsdesk-media` | 采集/编码/解码 | `encode_h264_samples`、`decode_h264_mp4`、`encode_h264_mp4` |
 | `opsdesk-codec` | V4 编解码适配 | ffmpeg 进程后端，BGRA8 输入 |
 | `opsdesk-ui` | 界面 | 主窗、编辑窗、推送、两栏、会话、密钥、设置 |

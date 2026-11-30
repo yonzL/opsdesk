@@ -4,21 +4,21 @@
 
 这套产品没有服务器要部署。要在现场铺开的只有两样：每台工控机上一个**被控端**，运维电脑上一个**控制端**。两端各有自己的可执行文件，装在**同一个安装包**里；被控端的角色与密钥在**安装时**就配好，装完即常驻。
 
-## 安装包长什么样
+## 发布包长什么样
 
-一个安装包 `opsDeskSetup-<版本>.exe`，里面是两个可执行文件：
+`tools\package.ps1` 产出 `dist\opsDesk-<版本>-win64.zip`（压的是目录内容，解压不会再套一层），解开就是安装目录：`opsdesk-client.exe`、`opsdesk-host.exe`、`ffmpeg\ffmpeg.exe`、`README.txt`，以及五个脚本：
 
-| 文件 | 角色 | 装完是什么 |
+| 脚本 | 用在 | 做什么 |
 |---|---|---|
-| `opsdesk-client.exe` | 控制端 | 一个界面程序：通讯录、推送、会话、密钥、审计 |
-| `opsdesk-host.exe` | 被控端 | 一个常驻服务：监听 UDP 端口、按密钥角色裁决、抓屏、注入、收文件 |
+| `0_生成默认密钥对.bat` | 被控端 | 覆盖重建 `keys\defaultControl.*` / `defaultMonitor.*` |
+| `1_受控端安装.bat` | 被控端 | 停删旧服务 → 生成本机身份 → 合并授权文件 → `icacls` 给 `LocalSystem` → `sc create/start` → 按程序加防火墙规则 |
+| `1_受控端卸载.bat` | 被控端 | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 |
+| `install-client.bat` | 控制端 | 把「连哪台被控端」写进目录，双击即连 |
+| `uninstall-client.bat` | 控制端 | 清掉控制端的配置 |
 
 为什么打成一个包：两端协议版本必须一起升（`proto_version 400`、ALPN `aerlyn/4`，不匹配直接拒连）。分开发很容易出现“工控机上是新的、运维电脑上是旧的”，表现成连不上而不是报版本错；同一个包也保证两端出自同一次构建。
 
-安装向导第一步选角色：
-
-- **控制端**：只装界面程序，装到运维电脑；
-- **被控端**：装常驻服务 + 被控端可执行文件，装到工控机，**不出现界面**。
+被控端装完不出现界面，只注册一个服务；控制端只装界面程序。
 
 生产部署是**人工把整个目录放好**，位置固定二选一：`C:\opsDesk\` 或 `D:\opsDesk\`（系统盘紧张就放 D 盘，两者行为完全相同）。同一台机器可以两端都装（联调时就这么用），但现场铺开时一台只装一个角色。
 
@@ -64,16 +64,15 @@ keys\
 被控端上的 **control / monitor 是两个用户**，各自的公钥写在各自的文件里：
 
 ```
-<exe>\state\users\control\authorized_keys   一行一把，能操作
-<exe>\state\users\monitor\authorized_keys   一行一把，只能看
+<exe>\keys\control_authorized_keys   一行一把，能操作
+<exe>\keys\monitor_authorized_keys   一行一把，只能看
 ```
 
-每行是标准 OpenSSH 公钥（`ssh-ed25519 AAAAC3... controller@ws`），与 `~/.ssh/authorized_keys`
+每行是 `ssh-ed25519` 加公钥，与 `~/.ssh/authorized_keys`
 同理：钥匙放进哪个用户的文件，它就拥有那个用户的权限。解析容忍 `#` 注释、行首选项与别家算法
 的行（跳过不报错），所以从别处整段粘进来不会让服务起不来。
 
-安装时 `state\users\{control,monitor}\authorized_keys` 会被建好，并**自动授权本次生成的控制密钥**
-（`state\control.key`，同目录有 `.pub`）——"装完就能连"靠的是这一条，不依赖手工抄指纹。
+安装时这两份文件已经随包发布（内含 `defaultControl` / `defaultMonitor`），安装脚本还会把本机生成的身份公钥合并进去——"装完就能连"靠的是这一条，不依赖手工抄指纹。
 
 加人分三步：
 
@@ -81,7 +80,8 @@ keys\
 REM 1) 控制端生成命名密钥对（设置 → 密钥 → 输入 controller → 生成命名密钥对）
 REM    得到 keys\controller.key 与 keys\controller.pub
 REM 2) 把公钥那一行追加到被控端对应用户下
-type controller.pub >> C:\opsDesk\state\users\control\authorized_keys
+REM    1_受控端安装.bat 也可以用 --authorize 按指纹换行
+<exe>\opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add C:\opsDesk\keys\controller.pub
 REM 3) 重启服务让它重读（或在服务管理器里重启 opsdesk-host）
 sc.exe stop opsdesk-host & net start opsdesk-host
 ```
@@ -138,7 +138,7 @@ opsDeskSetup-0.6.1.exe /S /ROLE=host ^
 - 只有服务才能在没人登录时继续工作、开机自启、崩溃后按服务策略重启；
 - 抓屏与注入发生在活动控制台会话里，服务负责协议与生命周期（见 [Windows 平台](windows.md)）。
 
-服务化是产品形态的一部分。**当前仓库里还没有服务封装代码**（没有 `CreateService` / `windows-service` 实现），安装包也未发布；这两条的现状与替代做法见本文末尾。
+服务化是产品形态的一部分，代码在 `apps/opsdesk-host/src/service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己换文件）、`logfile.rs`（服务模式落文件）；装卸走 `tools\1_受控端安装.bat` / `tools\1_受控端卸载.bat`。
 
 ## 端口与防火墙
 
@@ -194,7 +194,7 @@ netsh advfirewall firewall add rule name="opsDesk 被控端" dir=in action=allow
 1. **准备一份安装包与一组指纹**：控制/监视两把公钥先在本机生成好，指纹写进分发脚本；不要每台现场生成。
 2. **按角色分组**：只监视的机器 `/MONITOR`，要操作的机器 `/CONTROL`；两个都填的机器两种密钥都能连。
 3. **静默安装**：分发工具执行安装命令，检查退出码与安装日志。
-4. **确认服务在跑**：`sc query opsDeskHost` 为 `RUNNING`；`netstat -an | findstr 21118` 能看到 UDP 监听。
+4. **确认服务在跑**：`sc query opsdesk-host` 为 `RUNNING`；`netstat -an | findstr 21118` 能看到 UDP 监听。
 5. **先验证一台再铺其余**：从控制端连一次，确认端口、指纹、角色都对——错了就是 50 台一起错。
 6. **验收清单**：控制端能看到画面；用监视密钥连只出画面、键鼠无效；从控制端推一个 10 MB 文件，SHA-256 一致；被控端 `logs\` 里有审计行。
 

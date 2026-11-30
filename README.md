@@ -30,7 +30,7 @@ aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1" }
 |---|---|
 | `crates/opsdesk-net/` | L2 传输：quinn + TLS 1.3 + ALPN `aerlyn/4`，八平面绑定与优先级 |
 | `crates/opsdesk-service/` | 被控端 `HostSession`：握手、视频、六平面、ABR、文件流 |
-| `crates/opsdesk-client-core/` | 控制端会话、心跳、watchdog、重连恢复 |
+| `crates/opsdesk-client-core/` | 控制端会话、心跳、watchdog、重连恢复（心跳/watchdog/恢复目前只有库实现，产品路径未接） |
 | `crates/opsdesk-media/` | Windows Media Foundation 采集与编码 |
 | `crates/opsdesk-codec/` | 编解码适配（ffmpeg 进程后端） |
 | `crates/opsdesk-ui/` | gpui 界面：主窗、推送、两栏传输、会话、密钥、设置 |
