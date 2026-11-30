@@ -476,3 +476,85 @@ fn monitor_cannot_write_on_the_data_plane() {
         other => panic!("expected Pong, got {other:?}"),
     }
 }
+
+/// 升级包只有走完上传（`FILE_END` 验过摘要）才写 `.approved`；
+/// `find_upgrade` 认这个标记，缺了就不认（见 `tests/upgrade_scan.rs`）。
+#[test]
+fn file_end_on_the_upgrade_package_writes_the_authorization_marker() {
+    use aerlyn_wire::payload::FileChunk;
+    use aerlyn_wire::plane::FileEnd;
+    use aerlyn_wire::plane_message::PlaneMessage;
+
+    let mut h = Harness::new();
+    let root = h.rt.root.clone();
+    let payload = b"MZ pretend upgrade".to_vec();
+    let len = payload.len() as u64;
+    let offer = ControlMessage::FileOffer(FileOffer {
+        task_id: 21,
+        dir: "upgrade".into(),
+        name: "opsdesk-host.exe".into(),
+        size: len,
+        sha256: Vec::new(),
+        block_size: 1 << 20,
+        credit: 8,
+        block_sha_root: Vec::new(),
+        mtime_ms: 0,
+        conflict: 0,
+        compress: false,
+        resume: false,
+        extensions: Vec::new(),
+    });
+    match h.call(offer) {
+        ControlMessage::FileAccept(_) => {}
+        other => panic!("expected FileAccept, got {other:?}"),
+    }
+    h.rt.on_plane(PlaneMessage::FileChunk(FileChunk {
+        offset: 0,
+        data: payload,
+    }))
+    .expect("chunk");
+    h.rt.on_plane(PlaneMessage::FileEnd(FileEnd { sha256: [0u8; 32] }))
+        .expect("end");
+
+    let marker = root.join("upgrade").join(".approved");
+    assert!(marker.is_file(), "FILE_END 之后必须写授权标记");
+    let text = std::fs::read_to_string(&marker).expect("read marker");
+    let mark: serde_json::Value = serde_json::from_str(&text).expect("marker json");
+    assert_eq!(mark["size"].as_u64(), Some(len));
+    assert_eq!(mark["sha256"].as_str().map(str::len), Some(64));
+    let exe = root.join("upgrade").join("opsdesk-host.exe");
+    assert_eq!(
+        opsdesk_service::runtime::find_upgrade(&root),
+        Some(exe),
+        "带标记、大小一致的包才认"
+    );
+}
+
+/// 会话不能自己上传 `.approved`，否则等于自签一张“已授权”证明。
+#[test]
+fn a_session_cannot_upload_the_authorization_marker() {
+    let mut h = Harness::new();
+    let offer = ControlMessage::FileOffer(FileOffer {
+        task_id: 22,
+        dir: "upgrade".into(),
+        name: ".approved".into(),
+        size: 32,
+        sha256: Vec::new(),
+        block_size: 1 << 20,
+        credit: 8,
+        block_sha_root: Vec::new(),
+        mtime_ms: 0,
+        conflict: 0,
+        compress: false,
+        resume: false,
+        extensions: Vec::new(),
+    });
+    match h.call(offer) {
+        ControlMessage::Error(e) => assert_eq!(
+            e.code,
+            ErrorCode::PathInvalid.code(),
+            "保留名必须按路径非法拒掉"
+        ),
+        other => panic!("expected PathInvalid, got {other:?}"),
+    }
+}

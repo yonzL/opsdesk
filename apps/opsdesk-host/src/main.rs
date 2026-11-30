@@ -275,80 +275,10 @@ async fn accept_loop<F>(
         }
         if std::time::Instant::now() >= next_upgrade_scan {
             next_upgrade_scan = std::time::Instant::now() + std::time::Duration::from_secs(2);
-            // 现场取证用：把 `grab.request` 放进收件目录，代理就在自己的会话里抓一张
-            // 主屏 PNG 落到 `grab.png`。安全桌面（登录界面/锁屏/UAC）只有真实会话里的
-            // 进程抓得到；从 SSH 或服务里抓必然 NoDesktop。
-            let req = inbox.join("grab.request");
-            if req.is_file() {
-                let _ = std::fs::remove_file(&req);
-                // 逐步留痕：这条路径曾在"删了请求却既没出图也没日志"的状态下卡住过，
-                // 光看日志缺哪一行推不出结论，所以每一步都落一个 marker 文件。
-                let step = inbox.join("grab.step");
-                // 追加而不是覆盖：排查安全桌面时"这一步走没走到、桌面叫什么"比
-                // 最后一步是什么更重要，覆盖写会把前面几步全抹掉。
-                let mark = |what: &str| {
-                    use std::io::Write as _;
-                    if let Ok(mut f) = std::fs::OpenOptions::new()
-                        .create(true)
-                        .append(true)
-                        .open(&step)
-                    {
-                        let _ = writeln!(f, "{what}");
-                    }
-                };
-                mark("received");
-                log::info!("grab: 收到请求");
-                use opsdesk_host_core::HostBackend as _;
-                let h = opsdesk_host_core::Win32Host::new(inbox.clone());
-                mark("host-built");
-                // 安全桌面只有会话里的进程抓得到；新实例要先挂到当前输入桌面。
-                let desk = opsdesk_host_core::win::desktop::attach();
-                let secure = opsdesk_host_core::win::desktop::is_secure(&desk);
-                let locked = opsdesk_host_core::win::desktop::console_locked();
-        let logon = opsdesk_host_core::win::desktop::at_logon_screen();
-        mark(&format!("logon={logon} secure={secure} locked={locked} lf={:#x}", opsdesk_host_core::win::desktop::LOCKED_LAST.load(core::sync::atomic::Ordering::Relaxed)));
-                mark(&format!("probe {} ", opsdesk_host_core::win::desktop::describe()).trim_end());
-                log::info!("grab: 输入桌面 {desk}");
-                mark(&format!("desktop {desk}"));
-                let out = inbox.join("grab.png");
-                match h.screenshot_to_file(
-                    opsdesk_host_core::DisplaySelector::Primary,
-                    opsdesk_host_core::ShotFormat::Png,
-                    &out,
-                ) {
-                    Ok(n) => {
-                        mark(&format!("written {n}"));
-                        log::info!("grab: 已写出 {n} 字节 → {}", out.display());
-                    }
-                    Err(e) => {
-                        mark(&format!("failed: {e}"));
-                        log::error!("grab 失败：{e}");
-                    }
-                }
-            }
-            // 现场取证用：把 `uac.request` 放进收件目录，代理就在自己的会话里用
-            // ShellExecuteW("runas") 拉起一个提权进程，于是安全桌面上出现 UAC 同意框。
-            // 从 SSH 里发是做不到的——那条路在会话 0，弹框不会出现在当前控制台上。
-            let uac = inbox.join("uac.request");
-            if uac.is_file() {
-                let _ = std::fs::remove_file(&uac);
-                log::info!("uac: 收到请求，拉起提权进程");
-                #[cfg(windows)]
-                unsafe {
-                    use windows::core::w;
-                    use windows::Win32::UI::Shell::ShellExecuteW;
-                    use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
-                    let r = ShellExecuteW(
-                        None,
-                        w!("runas"),
-                        w!("notepad.exe"),
-                        None,
-                        None,
-                        SW_SHOWNORMAL,
-                    );
-                    log::info!("uac: ShellExecuteW 返回 {}", r.0 as isize);
-                }
-            }
+            // 取证触发器只在 debug 构建里存在：release 包里没有 `grab.request` /
+            // `uac.request` 这两条“放个文件就让 SYSTEM 截图 / 起进程”的路径。
+            #[cfg(all(windows, debug_assertions))]
+            handle_debug_triggers(inbox.as_path());
             if let Some(new_exe) = opsdesk_service::runtime::find_upgrade(&inbox) {
                 log::warn!("收件目录里有升级包，拉起 {} 并退出", new_exe.display());
                 launch_apply_upgrade(&new_exe);
@@ -395,6 +325,88 @@ async fn accept_loop<F>(
     }
 }
 
+/// 现场取证触发器：向收件目录放一个文件名，就让**代理所在会话**里的进程做事。
+///
+/// 只编进 debug 构建：release 包里这两段不存在，否则“往 inbox 放个文件”就是一条
+/// SYSTEM 截图 / SYSTEM 在交互桌面起进程的路径。安全桌面（登录界面/锁屏/UAC）只有
+/// 真实会话里的进程才抓得到，所以这类取证必须跑在代理里。
+///
+/// - `grab.request` → 抓一张主屏 PNG 到 `grab.png`，每步写一行 `grab.step`；
+/// - `uac.request` → 用 `ShellExecuteW("runas")` 拉起一个提权进程。
+#[cfg(all(windows, debug_assertions))]
+fn handle_debug_triggers(inbox: &std::path::Path) {
+    // 现场取证用：把 `grab.request` 放进收件目录，代理就在自己的会话里抓一张
+    // 主屏 PNG 落到 `grab.png`。安全桌面（登录界面/锁屏/UAC）只有真实会话里的
+    // 进程抓得到；从 SSH 或服务里抓必然 NoDesktop。
+    let req = inbox.join("grab.request");
+    if req.is_file() {
+        let _ = std::fs::remove_file(&req);
+        // 逐步留痕：这条路径曾在"删了请求却既没出图也没日志"的状态下卡住过，
+        // 光看日志缺哪一行推不出结论，所以每一步都落一个 marker 文件。
+        let step = inbox.join("grab.step");
+        // 追加而不是覆盖：排查安全桌面时"这一步走没走到、桌面叫什么"比
+        // 最后一步是什么更重要，覆盖写会把前面几步全抹掉。
+        let mark = |what: &str| {
+            use std::io::Write as _;
+            if let Ok(mut f) = std::fs::OpenOptions::new()
+                .create(true)
+                .append(true)
+                .open(&step)
+            {
+                let _ = writeln!(f, "{what}");
+            }
+        };
+        mark("received");
+        log::info!("grab: 收到请求");
+        use opsdesk_host_core::HostBackend as _;
+        let h = opsdesk_host_core::Win32Host::new(inbox.to_path_buf());
+        mark("host-built");
+        // 安全桌面只有会话里的进程抓得到；新实例要先挂到当前输入桌面。
+        let desk = opsdesk_host_core::win::desktop::attach();
+        let secure = opsdesk_host_core::win::desktop::is_secure(&desk);
+        let locked = opsdesk_host_core::win::desktop::console_locked();
+        let logon = opsdesk_host_core::win::desktop::at_logon_screen();
+        mark(&format!(
+            "logon={logon} secure={secure} locked={locked} lf={:#x}",
+            opsdesk_host_core::win::desktop::LOCKED_LAST
+                .load(core::sync::atomic::Ordering::Relaxed)
+        ));
+        mark(format!("probe {} ", opsdesk_host_core::win::desktop::describe()).trim_end());
+        log::info!("grab: 输入桌面 {desk}");
+        mark(&format!("desktop {desk}"));
+        let out = inbox.join("grab.png");
+        match h.screenshot_to_file(
+            opsdesk_host_core::DisplaySelector::Primary,
+            opsdesk_host_core::ShotFormat::Png,
+            &out,
+        ) {
+            Ok(n) => {
+                mark(&format!("written {n}"));
+                log::info!("grab: 已写出 {n} 字节 → {}", out.display());
+            }
+            Err(e) => {
+                mark(&format!("failed: {e}"));
+                log::error!("grab 失败：{e}");
+            }
+        }
+    }
+    // 现场取证用：把 `uac.request` 放进收件目录，代理就在自己的会话里用
+    // ShellExecuteW("runas") 拉起一个提权进程，于是安全桌面上出现 UAC 同意框。
+    // 从 SSH 里发是做不到的——那条路在会话 0，弹框不会出现在当前控制台上。
+    let uac = inbox.join("uac.request");
+    if uac.is_file() {
+        let _ = std::fs::remove_file(&uac);
+        log::info!("uac: 收到请求，拉起提权进程");
+        unsafe {
+            use windows::core::w;
+            use windows::Win32::UI::Shell::ShellExecuteW;
+            use windows::Win32::UI::WindowsAndMessaging::SW_SHOWNORMAL;
+            let r = ShellExecuteW(None, w!("runas"), w!("notepad.exe"), None, None, SW_SHOWNORMAL);
+            log::info!("uac: ShellExecuteW 返回 {}", r.0 as isize);
+        }
+    }
+}
+
 /// 发现收件目录里的新版本之后：先预检能不能跑，能跑就放看门狗、再拉起它自己。
 ///
 /// 新版本用 `--apply-upgrade` 停服务、把现役改名、覆盖、起服务、判活，失败自己
@@ -421,13 +433,16 @@ fn launch_apply_upgrade(new_exe: &std::path::Path) {
         }
     };
 
-    // 损坏的 PE 连进程都起不来。这种情况什么都不要改，只把坏包挪开——否则两秒
-    // 一次的探测会一直重试同一份，日志里全是同样的失败。
-    if !runnable(new_exe) {
+    // 不执行预检：未知二进制不能先跑一遍。只查 PE 头、大小与授权标记里的摘要；
+    // 不过就隔离，免得两秒一次的探测反复重试同一份。
+    if let Err(why) = opsdesk_service::runtime::check_upgrade_package(new_exe) {
         let rejected = new_exe.with_file_name("rejected-opsdesk-host.exe");
         let _ = std::fs::remove_file(&rejected);
         let _ = std::fs::rename(new_exe, &rejected);
-        log::error!("新版本无法启动，已隔离为 {}", rejected.display());
+        if let Some(dir) = new_exe.parent() {
+            let _ = std::fs::remove_file(dir.join(opsdesk_service::runtime::UPGRADE_MARKER));
+        }
+        log::error!("升级包被拒（{why}），已隔离为 {}", rejected.display());
         return;
     }
 
@@ -486,22 +501,6 @@ fn launch_apply_upgrade(new_exe: &std::path::Path) {
 
 #[cfg(not(windows))]
 fn launch_apply_upgrade(_new_exe: &std::path::Path) {}
-
-/// 新版本能不能启动：`--help` 会立刻打印用法并退出 0；损坏的 PE 在
-/// `CreateProcess` 阶段就失败（错误 193）。
-#[cfg(windows)]
-fn runnable(exe: &std::path::Path) -> bool {
-    use std::os::windows::process::CommandExt;
-    const CREATE_NO_WINDOW: u32 = 0x0800_0000;
-    std::process::Command::new(exe)
-        .arg("--help")
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .creation_flags(CREATE_NO_WINDOW)
-        .status()
-        .map(|s| s.success())
-        .unwrap_or(false)
-}
 
 #[cfg(windows)]
 fn service_install_hint(exe: &str, state: &str, extra: &str) -> String {

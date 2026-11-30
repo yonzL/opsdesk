@@ -187,14 +187,114 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     pub role: Role,
 }
 
-/// 收件目录里有没有待应用的新版本。
+/// 收件目录里待应用的新版本的相对目录。
+pub const UPGRADE_DIR: &str = "upgrade";
+/// 升级包文件名。
+pub const UPGRADE_EXE: &str = "opsdesk-host.exe";
+/// 授权标记：只有走完控制会话上传（`FILE_END` 验过 SHA-256）才会写。
+pub const UPGRADE_MARKER: &str = ".approved";
+
+/// 升级包的授权标记内容。
 ///
-/// 只看 `inbox/upgrade/opsdesk-host.exe` 这**一个**位置：路径是控制端推送时定死
-/// 的，不让被控端从别处捡可执行文件。`upgrade.bat` 不再是入口——它降级成看门狗，
-/// 由新版本自己拉起（`docs/design/decisions.md` §7.5）。
+/// 它把“一个文件落在 `inbox\upgrade\`”和“一个**认证过的控制会话**把它传完了”
+/// 两件事绑在一起：`find_upgrade` 没有它就什么都不认。手工拷进来、或本地别的
+/// 工具丢进来的同名 exe 因此不会被执行。
+#[derive(Clone, Debug, serde::Serialize, serde::Deserialize, PartialEq, Eq)]
+pub struct UpgradeMark {
+    /// 升级包整文件 SHA-256（hex）
+    pub sha256: String,
+    /// 字节数（`find_upgrade` 先比这个，省得每两秒哈希 5 MB）
+    pub size: u64,
+    /// 推包那个会话的控制公钥指纹
+    pub key_fp: String,
+    /// 本地时间（`YYYY-MM-DDTHH:MM:SS`）
+    pub ts: String,
+}
+
+/// `dir` 是不是升级目录（容忍 `\` / `/`、`./` 与前后的分隔符）。
+pub fn is_upgrade_dir(dir: &str) -> bool {
+    let mut d = dir.replace('/', "\\");
+    while let Some(rest) = d.strip_prefix(".\\") {
+        d = rest.to_string();
+    }
+    d.trim_matches('\\').eq_ignore_ascii_case(UPGRADE_DIR)
+}
+
+/// 这次上传是不是升级包本身。
+fn is_upgrade_package(dir: &str, name: &str) -> bool {
+    name.eq_ignore_ascii_case(UPGRADE_EXE) && is_upgrade_dir(dir)
+}
+
+/// 收件目录里有没有**已经授权**的待应用新版本。
+///
+/// 只看 `inbox/upgrade/opsdesk-host.exe` + `inbox/upgrade/.approved`：路径是控制端
+/// 推送时定死的，不让被控端从别处捡可执行文件；标记是“这个包由认证过的控制会话
+/// 传完并校验过”的证据，缺了它一律不认（`docs/design/decisions.md` §7.5）。
+///
+/// 这里只比大小，不算摘要：巡检两秒一次，哈希留给真正要执行前的
+/// `launch_apply_upgrade`。
 pub fn find_upgrade(root: &std::path::Path) -> Option<PathBuf> {
-    let exe = root.join("upgrade").join("opsdesk-host.exe");
-    exe.is_file().then_some(exe)
+    let dir = root.join(UPGRADE_DIR);
+    let exe = dir.join(UPGRADE_EXE);
+    let marker = dir.join(UPGRADE_MARKER);
+    if !exe.is_file() || !marker.is_file() {
+        log::debug!("升级包或授权标记不完整，不认：{}", exe.display());
+        return None;
+    }
+    let mark: UpgradeMark = match std::fs::read_to_string(&marker)
+        .map_err(|e| e.to_string())
+        .and_then(|t| serde_json::from_str(&t).map_err(|e| e.to_string()))
+    {
+        Ok(m) => m,
+        Err(e) => {
+            log::warn!("授权标记读不了（{e}），不认这个升级包");
+            return None;
+        }
+    };
+    let size = std::fs::metadata(&exe).map(|m| m.len()).unwrap_or(0);
+    if mark.size != size {
+        log::warn!("升级包大小变了（标记 {}，实际 {size}），不认", mark.size);
+        return None;
+    }
+    Some(exe)
+}
+
+/// 升级包最小体积：host exe 是 5 MB 级别，`MZ` 头 + 64 KiB 下限足够把文本、
+/// 脚本和截断文件挡在外面。
+pub const MIN_UPGRADE_BYTES: u64 = 64 * 1024;
+
+/// 真要执行前的最后一道门：PE 头、大小、以及授权标记里的摘要。
+///
+/// **不执行它来预检**：未知二进制不能先跑一遍。校验通过返回标记（里面带着推包
+/// 那个会话的公钥指纹，供调用方记日志）。
+pub fn check_upgrade_package(exe: &std::path::Path) -> Result<UpgradeMark, String> {
+    use std::io::Read as _;
+    let meta = std::fs::metadata(exe).map_err(|e| format!("读不到升级包：{e}"))?;
+    if meta.len() < MIN_UPGRADE_BYTES {
+        return Err(format!("只有 {} 字节，不像 PE", meta.len()));
+    }
+    let mut head = [0u8; 2];
+    std::fs::File::open(exe)
+        .and_then(|mut f| f.read_exact(&mut head))
+        .map_err(|e| format!("读文件头失败：{e}"))?;
+    if &head != b"MZ" {
+        return Err("没有 MZ 头，不是 Windows 可执行文件".into());
+    }
+    let dir = exe.parent().ok_or("升级包没有父目录")?;
+    let text = std::fs::read_to_string(dir.join(UPGRADE_MARKER))
+        .map_err(|e| format!("读不到授权标记：{e}"))?;
+    let mark: UpgradeMark =
+        serde_json::from_str(&text).map_err(|e| format!("授权标记解析失败：{e}"))?;
+    let (size, digest) =
+        opsdesk_host::fs::hash_file(exe).map_err(|e| format!("哈希升级包失败：{e}"))?;
+    if size != mark.size {
+        return Err(format!("大小不符（标记 {}，实际 {size}）", mark.size));
+    }
+    let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+    if hex != mark.sha256 {
+        return Err("摘要与授权标记不符".into());
+    }
+    Ok(mark)
 }
 
 impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
@@ -435,6 +535,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             .fs_finish(&root, &inc.dir, &inc.name, expect)
         {
             Ok(size) => {
+                if is_upgrade_package(&inc.dir, &inc.name) {
+                    self.confirm_upgrade_package(&inc.name, size);
+                }
                 self.tasks.remove(&inc.task_id);
                 self.reply(ControlMessage::FileDone(aerlyn_wire::FileDone {
                     task_id: inc.task_id,
@@ -456,8 +559,53 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
         }
     }
 
-    fn on_clip_data(&mut self, clip: aerlyn_wire::ClipData) -> Result<(), ErrorCode> {
-        let Some(mut inc) = self.clip_in.take() else {
+    /// 升级包传完了：核对摘要、写授权标记、记审计。
+    ///
+    /// 标记写不进去就不算“已授权”——升级不会触发，但上传本身是成功的，
+    /// 所以只记一条 `failed` 审计，不让 `FileDone` 变失败。
+    fn confirm_upgrade_package(&mut self, name: &str, size: u64) {
+        let root = self.root.clone();
+        let exe = root.join(UPGRADE_DIR).join(UPGRADE_EXE);
+        let digest = match opsdesk_host::fs::hash_file(&exe) {
+            Ok((n, d)) if n == size => d,
+            Ok((n, _)) => {
+                log::warn!("升级包大小在哈希时变了（{size} → {n}），不授权");
+                self.note("upgrade.pushed", name, "failed", "size changed");
+                return;
+            }
+            Err(e) => {
+                log::warn!("升级包哈希失败，不授权：{e}");
+                self.note("upgrade.pushed", name, "failed", &e.to_string());
+                return;
+            }
+        };
+        let hex: String = digest.iter().map(|b| format!("{b:02x}")).collect();
+        let mark = UpgradeMark {
+            sha256: hex.clone(),
+            size,
+            key_fp: self.key_fp.clone(),
+            ts: crate::audit::now_stamp(),
+        };
+        let marker = root.join(UPGRADE_DIR).join(UPGRADE_MARKER);
+        let written = serde_json::to_vec_pretty(&mark)
+            .map_err(|e| e.to_string())
+            .and_then(|body| std::fs::write(&marker, body).map_err(|e| e.to_string()));
+        match written {
+            Ok(()) => {
+                log::warn!(
+                    "升级包已授权：{size} B sha256={hex}（推送者 {}）",
+                    self.key_fp
+                );
+                self.note("upgrade.pushed", format!("{size} B"), "ok", &hex);
+            }
+            Err(e) => {
+                log::warn!("写升级授权标记失败：{e}");
+                self.note("upgrade.pushed", name, "failed", &e);
+            }
+        }
+    }
+
+    fn on_clip_data(&mut self, clip: aerlyn_wire::ClipData) -> Result<(), ErrorCode> {        let Some(mut inc) = self.clip_in.take() else {
             return Ok(());
         };
         if clip.header.seq != inc.seq || clip.header.format != inc.format {
@@ -846,6 +994,14 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
 
     fn serve_file_offer(&mut self, o: &FileOffer) -> Result<(), ErrorCode> {
         let root = self.root.clone();
+        // 升级目录里的点文件是写给 `confirm_upgrade_package` 的，不能让会话
+        // 自己上传（否则就等于自签一张“已授权”证明）。
+        if is_upgrade_dir(&o.dir) && o.name.starts_with('.') {
+            return self.reply_error(
+                o.task_id,
+                &HostError::PathInvalid(format!("{}/<name> 是保留名", UPGRADE_DIR)),
+            );
+        }
         // 先探一次路径合法性；新建文件时"不存在"是正常的，只把 PathInvalid 当失败。
         if let Err(HostError::PathInvalid(msg)) = self.backend.fs_stat(&root, &o.dir, &o.name) {
             return self.reply_error(o.task_id, &HostError::PathInvalid(msg));
