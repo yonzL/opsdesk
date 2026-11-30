@@ -70,7 +70,9 @@ fn read_records(dir: &std::path::Path) -> Vec<Record> {
 fn a_monitor_write_attempt_is_denied_and_audited_on_the_host() {
     let dir = std::env::temp_dir().join(format!("opsdesk-audit-it-{}", std::process::id()));
     let _ = std::fs::remove_dir_all(&dir);
-    let audit = Audit::open(&dir).expect("审计目录");
+    let audit = std::sync::Arc::new(std::sync::Mutex::new(
+        Audit::open(&dir).expect("审计目录"),
+    ));
     let dir_for_read = dir.clone();
 
     let rt = tokio::runtime::Builder::new_multi_thread()

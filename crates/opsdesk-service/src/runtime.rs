@@ -9,6 +9,7 @@
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use aerlyn_wire::{
@@ -166,7 +167,10 @@ pub struct HostRuntime<C: Transport, B: HostBackend> {
     /// 客户端发过 `RequestKeyframe`：下一次编码前重置编码器，强制出 IDR。
     pub force_idr: bool,
     /// 被控端权威审计。`None` 表示不记（测试与前台调试默认不落地）。
-    pub audit: Option<Audit>,
+    ///
+    /// 进程内共享一个写入器：每个会话各自 open 一个句柄会让两个句柄同时滚动、
+    /// 把对方正在写的文件改名或删掉（见 `audit` 模块文档）。
+    pub audit: Option<Arc<Mutex<Audit>>>,
     /// 对端地址 `ip:port`。只有 `serve_conn` 知道，测试里是空串。
     pub peer: String,
     /// 本次会话的控制公钥指纹。同样是 `serve_conn` 填的。
@@ -244,7 +248,9 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     }
 
     /// 挂上审计写入器。写不进去时由 [`Audit::record`] 自己 `warn`，不影响会话。
-    pub fn with_audit(mut self, audit: Audit) -> Self {
+    ///
+    /// 传入的是**进程内共享**的那一个（`Arc`），不是每个会话一份。
+    pub fn with_audit(mut self, audit: Arc<Mutex<Audit>>) -> Self {
         self.audit = Some(audit);
         self
     }
@@ -261,7 +267,7 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
     /// 公开是为了让应用层也能记会话级的行（`session.open` / `session.close`）——
     /// 那两条发生在 `HostRuntime` 之外。
     pub fn note(&mut self, action: &str, target: impl AsRef<str>, result: &str, note: &str) {
-        let Some(audit) = self.audit.as_mut() else {
+        let Some(audit) = self.audit.as_ref() else {
             return;
         };
         let role = if self.role.can_write() {
@@ -279,7 +285,11 @@ impl<C: Transport, B: HostBackend> HostRuntime<C, B> {
             result: result.to_string(),
             note: note.to_string(),
         };
-        audit.record(&rec);
+        match audit.lock() {
+            Ok(mut a) => a.record(&rec),
+            // 锁中毒说明上一个写者 panic 了；审计不能反过来把会话搞挂。
+            Err(_) => log::warn!("审计锁中毒，这一条不记：{action}"),
+        }
     }
 
     /// 文件根目录。
@@ -1913,7 +1923,7 @@ pub fn serve_session_with_audit<C: Transport, B: HostBackend>(
     verifier: &dyn aerlyn_wire::Verifier,
     backend: B,
     root: impl Into<PathBuf>,
-    audit: Option<Audit>,
+    audit: Option<Arc<Mutex<Audit>>>,
     peer: &str,
 ) -> Result<(), ServiceError> {
     let session = aerlyn_wire::server_handshake(&mut conn, cfg, verifier)?;

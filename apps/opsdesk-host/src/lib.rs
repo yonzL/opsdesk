@@ -5,6 +5,7 @@
 
 use std::net::SocketAddr;
 use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use aerlyn_wire::session::Role;
@@ -306,7 +307,7 @@ pub fn serve_conn(
     let backend = Win32Host::new(inbox);
     // 权威审计写在被控端自己的 `<exe>\audit\` 下：会话是它接受的、权限是它裁决的，
     // 所以它记的是事实（`docs/known-issues.md` 第 3 条）。打不开就不记，不拦会话。
-    let audit = open_audit();
+    let audit = shared_audit();
     serve_conn_inner(conn, handle, cfg, roles, backend, inbox, audit)
 }
 
@@ -315,14 +316,22 @@ pub fn audit_dir() -> PathBuf {
     opsdesk_host_core::paths::exe_dir().join("audit")
 }
 
-fn open_audit() -> Option<opsdesk_service::audit::Audit> {
-    match opsdesk_service::audit::Audit::open(audit_dir()) {
-        Ok(a) => Some(a),
-        Err(e) => {
-            log::warn!("审计目录打不开，本进程不记审计：{e}");
-            None
-        }
-    }
+/// 进程内共享的审计写入器。
+///
+/// 每个会话各自 `Audit::open` 会让多个句柄同时滚动同一个文件：一个把文件改名后，
+/// 另一个的句柄还在写被改名的 `.1`，下一次滚动再把对方的历史删掉。整个进程一个写者，
+/// 滚动就只发生在一个地方。
+fn shared_audit() -> Option<Arc<Mutex<opsdesk_service::audit::Audit>>> {
+    static AUDIT: OnceLock<Option<Arc<Mutex<opsdesk_service::audit::Audit>>>> = OnceLock::new();
+    AUDIT
+        .get_or_init(|| match opsdesk_service::audit::Audit::open(audit_dir()) {
+            Ok(a) => Some(Arc::new(Mutex::new(a))),
+            Err(e) => {
+                log::warn!("审计目录打不开，本进程不记审计：{e}");
+                None
+            }
+        })
+        .clone()
 }
 
 /// 同上，但后端由调用方给（测试用 `FakeHost`）。
@@ -345,7 +354,7 @@ fn serve_conn_inner<B: HostBackend>(
     roles: &Roles,
     backend: B,
     root: &Path,
-    audit: Option<opsdesk_service::audit::Audit>,
+    audit: Option<Arc<Mutex<opsdesk_service::audit::Audit>>>,
 ) -> anyhow::Result<Option<PathBuf>> {
     let peer = conn.remote_address().to_string();
     log::info!("接入 {peer}");
