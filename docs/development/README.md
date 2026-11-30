@@ -21,7 +21,7 @@
 |---|---|---|
 | `aerlyn-wire` | 协议基座 L0/L1，纯逻辑、零 IO | 帧格式、握手、会话、分片、超时、`MessageIo` 适配 |
 | `opsdesk-net` | L2 传输 | `quinn` + TLS 1.3 + ALPN `aerlyn/4`，平面路由 |
-| `opsdesk-service` | 被控端协议侧 | `HostSession`：握手、`VideoConfig`、六平面、ABR、准入 |
+| `opsdesk-service` | 被控端协议侧 | `HostSession`：握手、`VideoConfig`、八平面、ABR、准入 |
 | `opsdesk-client-core` | 控制端会话 | `ClientSession`、心跳、watchdog |
 | `opsdesk-media` | 采集/编码/解码 | `encode_h264_samples`、`decode_h264_mp4`、`encode_h264_mp4` |
 | `opsdesk-codec` | V4 编解码适配 | ffmpeg 进程后端，BGRA8 输入 |
@@ -36,13 +36,12 @@
 
 ## 测试
 
-```bash
-cargo test -p opsdesk-ui --lib      # 173 个单测，UI 行为的真值
+cargo test -p opsdesk-ui --features ui --lib   # 185 个单测，UI 行为的真值
 cargo test -p opsdesk-net           # 传输
-cargo test --workspace
+cargo test --workspace              # 注意：`opsdesk-ui` 不开 `ui` 时编不过，见下
 ```
 
-2026-11-21 的 workspace 实测：**307 passed / 1 failed / 3 ignored**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
+2026-11-30 实测：除 `opsdesk-ui` 外的 8 个 crate 共 **256 passed / 6 ignored**；`opsdesk-ui --features ui --lib` 是 **184 passed / 1 failed**（`defaults_are_all_monitors_and_fit`，默认屏数改成单屏后未同步）。`cargo test --workspace` 需要显式带 `--features opsdesk-ui/ui`，否则 `state/prefs.rs` 的 `use gpui_kit` 在没有 `ui` 特性时编不过。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
 
 UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥裁决、抓屏参数、`SendInput` 调用序列、续传、分发调度、传输队列、审计轮转。它不能证明“窗口画得对”，只能证明“算得对”。
 
@@ -84,7 +83,7 @@ UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥�
 - **每个 PR 的检查表**在 [`docs/27`](../archive/27-refactor-execution.md) §6。
 - **依赖只加必要的**：GUI 只有 `gpui-kit` 一栈，版本硬钉；`serde`/`anyhow`/`log` 是基础件。
 - **`scripts/` 只有截图与标定脚本**：`_shot.ps1`、`_shot-all.ps1`、`_shot-screen.ps1`、`_shot-title.ps1`、`_calib-input.ps1`。没有构建脚本，构建就是 cargo 命令。
-- **没有服务封装代码**：仓库里没有 `CreateService` / `windows-service` 相关实现，`opsdesk-host.exe` 与服务安装也还没有；服务化是待做项，不要假设它存在。
+- **被控端的服务封装在 `apps/opsdesk-host/`**：`service.rs`（SCM 入口、令牌投递、巡检）、`apply_upgrade.rs`（新版本自己停服务/换文件/起服务）、`logfile.rs`（服务模式落文件）。服务不自己调 `CreateServiceW`——装卸走 `tools/1_受控端安装.bat` / `tools/1_受控端卸载.bat`。
 
 ## 调试远程会话
 

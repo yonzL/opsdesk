@@ -38,16 +38,16 @@ aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1" }
 | `apps/opsdesk-client/` | 控制端入口：界面 + CLI 调试子命令 |
 | `apps/opsdesk-realtime/` | 实时链路验证程序 |
 | `apps/opsdesk-bench/` | 编码/传输基准 |
-| （规划）`apps/opsdesk-host/` | 被控端独立入口；当前由 `--agent-serve` 子命令代替 |
+| `apps/opsdesk-host/` | 被控端独立入口：服务宿主、会话代理、`--apply-upgrade` 替换（`--agent-serve` 是联调用的简化入口） |
 
 ## 快速开始
 
 ```bash
-cargo build -p opsdesk-client --features ui
+cargo build -p opsdesk-client-app --features ui
 cargo test  -p opsdesk-ui --features ui --lib     # UI 行为
 cargo test  -p opsdesk-net -p opsdesk-service     # 传输与服务
 bash tools/check_layering.sh                      # 消费边界
-cargo build -p opsdesk-client --features ui --release   # 加 RUSTFLAGS='-C target-feature=+crt-static'
+cargo build -p opsdesk-client-app --features ui --release   # 加 RUSTFLAGS='-C target-feature=+crt-static'
 ```
 
 协议库的测试在协议库自己的仓库里跑（`cargo test`，在 clone 出来的协议库目录内）。
@@ -83,8 +83,8 @@ cargo build -p opsdesk-client --features ui --release   # 加 RUSTFLAGS='-C targ
 
 控制端与被控端是两个独立程序。被控端可以装成 Windows 服务：服务在 Session 0 常驻，把会话代理拉进已登录的桌面会话，抓屏、注入、剪贴板、文件都在那里完成。
 
-已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、`install.bat` / `uninstall.bat` 一键装卸。
+已交付：通讯录与分组、搜索、CSV 导入、密钥与角色、设置、审计列表、会话窗（画面、键鼠、剪贴板下行、截图、Ctrl+Alt+Del）、推送窗、两栏传输窗、`--push` 命令行分发、被控端绿色安装（`0_生成默认密钥对.bat` / `1_受控端安装.bat` / `1_受控端卸载.bat`）与控制端装卸（`install-client.bat` / `uninstall-client.bat`）。
 
-回归全绿（`cargo test --workspace` 与 `tools/check_layering.sh`）。本机回环交互实测 12.2 fps，瓶颈在编码段 28.4 ms，优化顺序见[性能](docs/development/performance.md)。
+回归现状（2026-11-30，本机）：`cargo test -p opsdesk-ui --features ui --lib` 184 passed / 1 failed；其余 crate 256 passed / 6 ignored；`tools/check_layering.sh` → `LAYERING_OK`。`cargo test --workspace` 目前编不过——`opsdesk-ui` 不开 `ui` 特性时 `state/prefs.rs` 仍 `use gpui_kit`。本机回环 `video rate` 48–50 帧/秒，分段耗时与优化顺序见[性能](docs/development/performance.md)。
 
 还开着的能力见[已知问题](docs/known-issues.md)。

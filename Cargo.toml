@@ -14,7 +14,7 @@ license = "AGPL-3.0-only"
 # 升级 = 改这里的 tag；构建机需对 github 有 SSH 读权限（全局 cargo 已配 git-fetch-with-cli）。
 aerlyn-wire = { git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1" }
 
-# UI（锁定版本：0.10.0，见 docs/gpui/findings.md）
+# UI（锁定版本：0.10.0，见 docs/development/gpui.md）
 gpui-kit = "=0.10.0"
 gpui-component = "=0.10.0"
 

@@ -35,7 +35,7 @@ graph LR
   SVC --> INBOX
 ```
 
-两端跑的是**两个不同的可执行文件**：控制端 `opsdesk-client.exe`（有界面），被控端 `opsdesk-host.exe`（常驻服务）。两者封装在**同一个安装包**里，安装时选角色；被控端的控制/监视公钥指纹、inbox、端口、是否装服务都在安装向导里配好。为什么必须成对发布：两端 `proto_version 400` 与 ALPN `aerlyn/4` 必须一致，分开发就会出现一端新一端旧、直接拒连。两条链路（分发和会话）共用同一个 QUIC 连接。
+两端跑的是**两个不同的可执行文件**：控制端 `opsdesk-client.exe`（有界面），被控端 `opsdesk-host.exe`（常驻服务）。两者封装在**同一个发布包**里，被控端是绿色安装：解包后跑 `1_受控端安装.bat` 注册服务，控制/监视公钥、inbox、端口写在 `keys\` 与 `state\` 里。为什么必须成对发布：两端 `proto_version 400` 与 ALPN `aerlyn/4` 必须一致，分开发就会出现一端新一端旧、直接拒连。两条链路（分发和会话）共用同一个 QUIC 连接。
 
 ## 一次连接里的六步
 
@@ -43,7 +43,7 @@ graph LR
 2. **认证**：客户端用它选中的私钥（ed25519）与自己的公钥指纹声明身份；服务端在握手阶段收到指纹，**按自己配置的角色表裁决**：指纹绑的是 `control` 就给画面 + 键鼠 + 文件，绑的是 `monitor` 就给画面，没绑就拒。裁决发生在服务端，客户端无法声明“我要管理员”。
 3. **校验服务端**（SSH 风格）：第一次连某台机器，弹窗显示它的主机密钥指纹（`SHA256:...`）与 `IP:端口`，三个选择——接受并记住 / 连接一次 / 取消（形态参照 `ref/WinShun_20261116_014150.png` 的 SSH 客户端确认框）；记住的写进 `known_hosts`，之后每次静默比对。**指纹变了就红色告警并拒绝连接**，不给“继续”，必须人工删掉那条记录才能重连。
 4. **定协商参数**：`proto_version 400` 与 ALPN `aerlyn/4` 必须一致，否则直接拒绝，避免新旧版本说出互不兼容的帧。随后 `VideoConfig` 一次性交换分辨率、编码参数、码率上限。
-5. **开平面**：控制面（`control`，双向）、输入面（`input`，客户端单向）、反馈面（`feedback`，客户端单向）、视频面（`video`，服务端单向），分发时再开一条 `file` 平面。每条流外层套 `u32` 长度前缀。
+5. **开平面**：八条平面——控制面（`control`，双向）、输入面（`input`）、视频面（`video`）、文件面（`file`）、光标（`cursor`）、音频（`audio`）、反馈（`feedback`）、剪贴板（`clipboard`），按用途各占一条 QUIC 流。每条流外层套 `u32` 长度前缀。
 6. **进入稳态**：视频帧持续下行，键鼠事件上行，心跳与 watchdog 看着两端是否还活着；不活动超时按 `CONNECT_TIMEOUT` / `READ_TIMEOUT` 处理，而不是让界面永远转圈。
 
 ## 五层分工
@@ -52,11 +52,11 @@ graph LR
 |---|---|---|---|
 | L0 线格式 | `aerlyn-wire` | 帧的字节布局、长度前缀、魔数、字段编码 | 任何 IO |
 | L1 协议引擎 | `aerlyn-wire` | 握手状态机、编解码参数、会话对象、分片重组、超时 | 网络、线程、Windows API |
-| L2 传输 | `opsdesk-net` | QUIC 连接（quinn）、TLS 1.3、ALPN、四/六平面复用、写队列 | 业务语义 |
+| L2 传输 | `opsdesk-net` | QUIC 连接（quinn）、TLS 1.3、ALPN、八平面复用、写队列 | 业务语义 |
 | L3 参考宿主 | `opsdesk-service` / `opsdesk-client-core` | 被控端 `HostSession`（握手、`VideoConfig`、抓屏调度、注入、文件落盘）、客户端 `ClientSession` + 心跳/watchdog | 画界面 |
 | L4 界面 | `opsdesk-ui` | 窗口、通讯录、推送、两栏传输、会话窗、审计展示 | 协议细节 |
 
-分层的实际意义：`aerlyn-wire` 是纯逻辑、可单测、不依赖操作系统，将来换传输（比如从 QUIC 换到别的）只动 L2；抓屏与编码在 `opsdesk-media` / `opsdesk-codec`，与协议解耦。这也是 [`docs/63`](protocol-layering.md) 定下的契约：`aerlyn-wire` ≠ 完整协议。
+分层的实际意义：`aerlyn-wire` 是纯逻辑、可单测、不依赖操作系统，将来换传输（比如从 QUIC 换到别的）只动 L2；抓屏与编码在 `opsdesk-media` / `opsdesk-codec`，与协议解耦。这也是[分层与消费边界](protocol-layering.md)定下的契约：`aerlyn-wire` ≠ 完整协议。
 
 ## 视频怎么走
 
@@ -94,14 +94,14 @@ graph LR
 |---|---|
 | （外部）`aerlyn-wire` | 协议基座 L0/L1：帧格式、握手、会话、分片、超时、音视频数据结构。**不在本仓库**，按 `git = "ssh://git@github.com/yonzL/Aerlyn.git", tag = "v1.2.1"` 消费 |
 | `crates/opsdesk-net/` | L2 传输：quinn + TLS 1.3 + ALPN `aerlyn/4`，平面复用 |
-| `crates/opsdesk-service/` | 被控端 `HostSession`：握手、`VideoConfig`、六平面、ABR、准入 |
+| `crates/opsdesk-service/` | 被控端协议侧：握手、`VideoConfig`、八平面、文件流、审计。ABR、在途窗口、准入只在 `HostSession` 参考路径；生产入口 `HostRuntime` 尚未接入 |
 | `crates/opsdesk-client-core/` | 客户端会话、心跳、watchdog |
 | `crates/opsdesk-media/` | Windows Media Foundation H.264 编解码 |
 | `crates/opsdesk-codec/` | V4 编解码适配（ffmpeg 进程后端） |
 | `crates/opsdesk-ui/` | gpui 界面：主窗、推送窗、两栏、会话窗、密钥、设置 |
 | `crates/opsdesk-lan/` | 局域网探针 `lan_probe`（联调工具，不是产品路径） |
 | `apps/opsdesk-client/` | 控制端可执行入口：界面 + CLI 调试子命令 |
-| `apps/opsdesk-host/`（规划） | 被控端可执行入口：服务宿主 + 抓屏/注入代理；当前由 `--agent-serve` 子命令代替 |
+| `apps/opsdesk-host/` | 被控端可执行入口：服务宿主 + 抓屏/注入代理 + `--apply-upgrade` 自替换；`--agent-serve` 是 `opsdesk-client` 侧的联调简化入口 |
 | `apps/opsdesk-realtime/` | 实时链路验证程序 |
 | `apps/opsdesk-bench/` | 编码/传输基准测试 |
 

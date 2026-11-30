@@ -35,17 +35,17 @@ registry = "sparse+https://mirrors.ustc.edu.cn/crates.io-index/"
 
 ## 构建
 
-界面在 `opsdesk-ui` 里，由 `opsdesk-client` 的可选 feature `ui` 拉起。不带 `--features ui` 构建出来的是**只有 CLI 子命令**的可执行文件——这常常是“双击没反应”的原因。
+界面在 `opsdesk-ui` 里，由 `opsdesk-client-app` 的可选 feature `ui` 拉起（注意包名：`opsdesk-client` 是链路 crate，没有这个 feature）。不带 `--features ui` 构建出来的是**只有 CLI 子命令**的可执行文件——这常常是“双击没反应”的原因。
 
 ```bash
 # 日常开发：带界面的 debug 构建
-cargo build -p opsdesk-client --features ui
+cargo build -p opsdesk-client-app --features ui
 
 # 直接跑
-cargo run -p opsdesk-client --features ui
+cargo run -p opsdesk-client-app --features ui
 
 # 分发现场用的 release（静态 CRT，目标机不需要 VC 运行库）
-RUSTFLAGS='-C target-feature=+crt-static' cargo build -p opsdesk-client --features ui --release
+RUSTFLAGS='-C target-feature=+crt-static' cargo build -p opsdesk-client-app --features ui --release
 
 # 被控端（独立 exe，同样必须静态 CRT）
 RUSTFLAGS='-C target-feature=+crt-static' cargo build -p opsdesk-host-app --release

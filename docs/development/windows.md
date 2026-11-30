@@ -9,32 +9,32 @@ opsDesk 只做 Windows，因为要抓桌面、要注入 `SendInput`、要用 Med
 | 身份 | 能看到 | 做不到 |
 |---|---|---|
 | 登录用户（现在的默认） | 当前桌面、当前会话的应用 | UAC 提权框、锁屏、登录界面、无人登录时的桌面 |
-| `LocalSystem` 服务 + 会籍代理（现在的做法） | 取决于代理落在哪个会话：代理跑在活动控制台会话里，所以看到的仍是登录用户的桌面 | 代理起不来时（没人登录）连画面都没有 |
+| `LocalSystem` 服务 + 会话代理（现在的做法） | 代理落在活动控制台会话里：已登录时是用户桌面，没人登录时是登录界面（`Winlogon`）；挂到当前输入桌面后能拓锁屏与 UAC | 代理投递失败时（无活动控制台会话）没有画面 |
 
-被控端装成服务：`LocalSystem` 的服务跑在 `Session 0`，它自己不抓屏也不监听端口，只用 `WTSQueryUserToken` + `CreateProcessAsUserW` 把 `--session-agent` 拉进活动控制台会话，然后每 5 秒巡检、掉了重拉。真正干活的是那个代理，所以它看到的仍是被登录用户的桌面。
+被控端装成服务：`LocalSystem` 的服务跑在 `Session 0`，它自己不抓屏也不监听端口，只用 `WTSQueryUserToken` + `CreateProcessAsUserW` 把会话代理拉进活动控制台会话，然后每 5 秒巡检、掉了重拉。已登录时拿的是会话用户令牌；没人登录（停在登录界面）时复制服务自身的 SYSTEM 令牌、把 `TokenSessionId` 改成活动控制台会话再投递，所以登录界面同样有代理。
 
-结果就是：**工控机锁屏或停在 UAC 确认框时，控制端看到的是黑屏或旧画面，键鼠也点不进去**。这不是界面 bug，是 Windows 会话隔离的必然结果——代理在 `Default` 桌面，UAC 提权框和锁屏在 `Winlogon` 桌面。`Ctrl+Alt+Del` 同理：普通桌面进程无法注入 SAS，`send_sas` 走 `SendSAS`，需要提权才生效。
+结果就是：**锁屏、登录界面、UAC 确认框都能看、能点**——代理在每次抓屏/注入前 `OpenInputDesktop` + `SetThreadDesktop` 挂到当前输入桌面（`Default` / `Winlogon`）。代价是安全桌面只能走 GDI（一帧 21–43 ms，约 9–10 fps），而且输入必须**先点一下目标输入框拿焦点**，否则后续文本与按键会被静默丢弃（`SendInput` 仍然返回成功）。`Ctrl+Alt+Del` 走服务端的 `send_sas`，不靠模拟键盘。
 
-**开机后必须有人登录桌面，代理才会起来。** 服务在没登录时会一直重试（每 5 秒一次），工控机通常配自动登录，这条前提要跟现场说清。
+**没人登录时也能起来，但看到的只是登录界面。** 服务在没人登录时用 SYSTEM 令牌投递代理，工控机仍建议配自动登录——这样锁屏/登录到桌面切换时只多一次重协商。
 
 ## 画面从哪来
 
-产品路径是 **GDI 抓屏**：`GetDC(NULL)` + `BitBlt(mem_dc, ..., SRCCOPY | CAPTUREBLT)`，取回 BGRA8 连续像素，交给 H.264 编码。选择 GDI 的理由写在 `crates/opsdesk-ui/src/infra/screen.rs` 的头注释里：不引额外依赖、代码量小、行为可预测；先验证“抓屏 → 协议 → 客户端显示”整条链路，压缩与差分后续再加。
+产品路径是 **DXGI Desktop Duplication 优先、GDI 回退**：`crates/opsdesk-host/src/win/host.rs::capture` 先 `DuplicateOutput` + `AcquireNextFrame`（普通桌面一帧 2–4 ms），拿不到就回退 `GetDC(NULL)` + `BitBlt(..., SRCCOPY | CAPTUREBLT)`（锁屏、UAC 等安全桌面，一帧 21–43 ms）。选择理由与分割点见[性能](performance.md)。
 
 `CAPTUREBLT` 这个标志值得说明：它让 BitBlt 把分层窗口（layered window）也合成进来。不加的话，某些带 GPU 合成的界面抓出来是黑的。代价是抓屏略慢。
 
-**DXGI Desktop Duplication 在仓库里，但不在产品路径上**：`crates/opsdesk-media/src/bin/capture_dxgi.rs` 与 `capture_encode.rs` 是验证/基准用的二进制，用来量“桌面复制 + 硬件编码”能到多少帧。产品抓屏没有走这条路，所以：
+DXGI 这条路目前只做全帧拷贝，脏矩形已经算出来但还没用上，所以：
 
-- 没有独占全屏游戏的采集能力（GDI 抓独占全屏会得到黑帧）；工控机通常不跑游戏，接受。
-- 没有硬件零拷贝路径，CPU 有一份 BGRA 拷贝的开销。
+- 没有独占全屏游戏的采集能力（DXGI 能拓到，但安全桌面只能 GDI）；工控机通常不跑游戏，接受。
+- 没有硬件零拷贝路径，CPU 上有一份 BGRA 拷贝的开销。
 
 ### 多显示器
 
-抓屏的选屏逻辑是纯计算、可单测的：`region_for(rects, selector)`，`0` = 所有屏取包围盒，`n>=1` = 第 n 个显示器（1 起）；负坐标（副屏在主屏左边/上边）也按包围盒算对。当前实现的主路径仍只抓主屏（`GetDC(NULL)`），“所有屏/指定屏”的切换在 UI 里有选择器，落地程度见[已知限制](../known-issues.md)。
+抓屏的选屏逻辑是纯计算、可单测的：`region_for(rects, selector)`，`0` = 所有屏取包围盒，`n>=1` = 第 n 个显示器（1 起）；负坐标（副屏在主屏左边/上边）也按包围盒算对。会话窗默认抓主屏：`All` 的包围盒对不上任何 DXGI 输出，只能走 GDI（实测 88–101 ms 一帧），三屏机器上整条链路会掉到个位数帧率。“所有屏/指定屏”的切换在 UI 里有选择器，落地程度见[已知限制](../known-issues.md)。
 
 ### 高 DPI
 
-按系统缩放后的物理像素采集；`BitBlt` 拿到的是设备像素。混合 DPI 的多屏配置在切换显示器时会重算尺寸，触发一次重新协商（画面会短暂重连）。
+按系统缩放后的物理像素采集；`BitBlt` 拿到的是设备像素（DXGI 也是）。混合 DPI 的多屏配置在切换显示器时会重算尺寸，触发一次重新协商（画面会短暂重连）。
 
 ## 键鼠怎么进去
 
