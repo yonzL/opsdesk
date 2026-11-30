@@ -34,6 +34,33 @@ use std::path::Path;
 
 use opsdesk_net::{DecodedPlaneEvent, PlaneEvent, PlaneIo, Transport};
 
+/// 等 `VideoReady`/`CodecConfig` 的总预算：握手完成后对端立即发，10 s 不回就是出了问题。
+const SETUP_BUDGET: std::time::Duration = std::time::Duration::from_secs(10);
+/// 文件类控制请求（`FileOffer` / `FileGet`）的等待时间。
+const FILE_REQUEST_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(5);
+/// 文件流里等下一块/下一条 ack 的最长时间。
+///
+/// 链路 0.5–0.8 MB/s 下 1 MiB 块约 2 s，留 5 倍余量；长时间收不到任何东西就把
+/// 会话当死链处理，而不是像旧实现那样无限等下去。
+const FILE_STALL_TIMEOUT: std::time::Duration = std::time::Duration::from_secs(10);
+
+use std::io::ErrorKind as io_kind;
+
+/// 带超时地拿一条平面事件。
+///
+/// 有的 transport（单流兼容适配器 `QuicConnection`）不支持读超时，`recv_timeout` 会
+/// 回 `Unsupported`；那种情况下退回阻塞读——至少不比加超时之前更差。产品路径走
+/// `PlaneConnection`，超时是真生效的。
+fn recv_event_bounded<C: Transport>(
+    io: &mut PlaneIo<C>,
+    timeout: std::time::Duration,
+) -> io::Result<PlaneEvent> {
+    match io.recv_timeout(timeout) {
+        Err(e) if e.kind() == io_kind::Unsupported => io.recv(),
+        other => other,
+    }
+}
+
 pub struct ClientConfig {
     pub handshake: HandshakeClientConfig,
     pub video: VideoConfig,
@@ -202,8 +229,25 @@ impl<C: Transport> ClientSession<C> {
 
         let mut ready: Option<VideoReady> = None;
         let mut codec_config: Option<CodecConfig> = None;
+        // 协商结果也要有截止时间：`recv()` 是阻塞的，被控端不回就永远转圈。
+        let deadline = std::time::Instant::now() + SETUP_BUDGET;
         while ready.is_none() || codec_config.is_none() {
-            match io.recv()? {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Protocol(
+                    "等待被控端 VideoReady/CodecConfig 超时".into(),
+                ));
+            }
+            let event = match recv_event_bounded(&mut io, left) {
+                Ok(ev) => ev,
+                Err(e) if e.kind() == io_kind::WouldBlock => {
+                    return Err(ClientError::Protocol(
+                        "等待被控端 VideoReady/CodecConfig 超时".into(),
+                    ))
+                }
+                Err(e) => return Err(ClientError::Io(e)),
+            };
+            match event {
                 PlaneEvent::Control(ControlMessage::VideoReady(r)) => ready = Some(r),
                 PlaneEvent::Control(ControlMessage::CodecConfig(c)) => codec_config = Some(c),
                 PlaneEvent::Control(ControlMessage::Bye(b)) => {
@@ -433,6 +477,45 @@ impl<C: Transport> ClientSession<C> {
         self.send_frame(CH_FILE, type_id::file::FILE_END, 0, &end.encode())
     }
 
+    /// 文件请求里等一条回复：有截止时间，且把被控端的 `Error`/`Bye` 当失败返回。
+    ///
+    /// 旧实现只认 `FileError`/`FileDone`，而被控端对非法路径、磁盘不足这类错误用的是
+    /// 控制面的 `Error`（`req_id` = task_id）——客户端于是在 `recv()` 上永远等下去，
+    /// 传输队列卡在“进行中”。
+    fn recv_file_event(
+        &mut self,
+        task_id: u32,
+        budget: std::time::Duration,
+    ) -> Result<PlaneEvent, ClientError> {
+        let deadline = std::time::Instant::now() + budget;
+        loop {
+            let left = deadline.saturating_duration_since(std::time::Instant::now());
+            if left.is_zero() {
+                return Err(ClientError::Protocol(format!(
+                    "文件任务 {task_id} 等待超时（{} s）",
+                    budget.as_secs()
+                )));
+            }
+            match recv_event_bounded(&mut self.io, left) {
+                Ok(PlaneEvent::Control(ControlMessage::Error(e))) if e.req_id == task_id => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端拒绝文件任务 {task_id}：code {}",
+                        e.code
+                    )))
+                }
+                Ok(PlaneEvent::Control(ControlMessage::Bye(b))) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端在文件任务 {task_id} 中断开：{}",
+                        b.reason
+                    )))
+                }
+                Ok(ev) => return Ok(ev),
+                Err(e) if e.kind() == io_kind::WouldBlock => continue,
+                Err(e) => return Err(ClientError::Io(e)),
+            }
+        }
+    }
+
     /// 控制端发起的完整文件上传（push）。
     ///
     /// 发送 `FileOffer`，等待 `FileAccept`，按窗口读取本地文件并发送
@@ -481,7 +564,7 @@ impl<C: Transport> ClientSession<C> {
         };
         self.send_control(&ControlMessage::FileOffer(offer))?;
         let accept = loop {
-            match self.recv()? {
+            match self.recv_file_event(task_id, FILE_REQUEST_TIMEOUT)? {
                 PlaneEvent::Control(ControlMessage::FileAccept(accept)) => break accept,
                 PlaneEvent::Control(ControlMessage::FileError(info)) => {
                     return Err(ClientError::Protocol(format!(
@@ -519,7 +602,7 @@ impl<C: Transport> ClientSession<C> {
                 self.flush()?;
                 continue;
             }
-            match self.recv()? {
+            match self.recv_file_event(task_id, FILE_STALL_TIMEOUT)? {
                 PlaneEvent::Frame(frame)
                     if frame.channel == CH_FILE && frame.type_id == type_id::file::FILE_ACK =>
                 {
@@ -541,7 +624,7 @@ impl<C: Transport> ClientSession<C> {
         self.send_file_end(&end)?;
         self.flush()?;
         loop {
-            match self.recv()? {
+            match self.recv_file_event(task_id, FILE_STALL_TIMEOUT)? {
                 PlaneEvent::Control(ControlMessage::FileDone(done)) if done.task_id == task_id => {
                     if !done.ok {
                         return Err(ClientError::Protocol(format!(
@@ -580,7 +663,7 @@ impl<C: Transport> ClientSession<C> {
         }))?;
         // 记下元信息：收完块后要用它校验整体摘要（A-6）
         let (expect_size, expect_sha) = loop {
-            match self.recv()? {
+            match self.recv_file_event(task_id, FILE_REQUEST_TIMEOUT)? {
                 PlaneEvent::Control(ControlMessage::FileMeta(meta)) if meta.task_id == task_id => {
                     break (meta.size, meta.sha256.clone())
                 }
@@ -737,7 +820,28 @@ impl<C: Transport> ClientSession<C> {
         F: FnMut(&FileChunk) -> Result<FileAck, E>,
     {
         loop {
-            match self.recv()? {
+            let event = match recv_event_bounded(&mut self.io, FILE_STALL_TIMEOUT) {
+                Ok(ev) => ev,
+                Err(e) if e.kind() == io_kind::WouldBlock => {
+                    return Err(ClientError::Protocol(
+                        "文件流等待超时（对端不再发块）".into(),
+                    ))
+                }
+                Err(e) => return Err(ClientError::Io(e)),
+            };
+            match event {
+                PlaneEvent::Control(ControlMessage::Error(e)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端拒绝文件流：code {}",
+                        e.code
+                    )))
+                }
+                PlaneEvent::Control(ControlMessage::Bye(b)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端在文件流中断开：{}",
+                        b.reason
+                    )))
+                }
                 PlaneEvent::Control(_) => {}
                 PlaneEvent::Frame(frame) if frame.channel == CH_FILE => match frame.type_id {
                     type_id::file::FILE_CHUNK => {
@@ -777,7 +881,28 @@ impl<C: Transport> ClientSession<C> {
         F: FnMut(&FileChunk) -> Result<FileAck, E>,
     {
         loop {
-            match self.recv()? {
+            let event = match recv_event_bounded(&mut self.io, FILE_STALL_TIMEOUT) {
+                Ok(ev) => ev,
+                Err(e) if e.kind() == io_kind::WouldBlock => {
+                    return Err(ClientError::Protocol(
+                        "文件流等待超时（对端不再发块）".into(),
+                    ))
+                }
+                Err(e) => return Err(ClientError::Io(e)),
+            };
+            match event {
+                PlaneEvent::Control(ControlMessage::Error(e)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端拒绝文件流：code {}",
+                        e.code
+                    )))
+                }
+                PlaneEvent::Control(ControlMessage::Bye(b)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端在文件流中断开：{}",
+                        b.reason
+                    )))
+                }
                 PlaneEvent::Control(_) => {}
                 PlaneEvent::Frame(frame) if frame.channel == CH_FILE => match frame.type_id {
                     type_id::file::FILE_CHUNK => {
@@ -816,7 +941,28 @@ impl<C: Transport> ClientSession<C> {
         F: FnMut(&FileChunkZstdPayload) -> Result<FileAck, E>,
     {
         loop {
-            match self.recv()? {
+            let event = match recv_event_bounded(&mut self.io, FILE_STALL_TIMEOUT) {
+                Ok(ev) => ev,
+                Err(e) if e.kind() == io_kind::WouldBlock => {
+                    return Err(ClientError::Protocol(
+                        "文件流等待超时（对端不再发块）".into(),
+                    ))
+                }
+                Err(e) => return Err(ClientError::Io(e)),
+            };
+            match event {
+                PlaneEvent::Control(ControlMessage::Error(e)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端拒绝文件流：code {}",
+                        e.code
+                    )))
+                }
+                PlaneEvent::Control(ControlMessage::Bye(b)) => {
+                    return Err(ClientError::Protocol(format!(
+                        "被控端在文件流中断开：{}",
+                        b.reason
+                    )))
+                }
                 PlaneEvent::Control(_) => {}
                 PlaneEvent::Frame(frame) if frame.channel == CH_FILE => match frame.type_id {
                     type_id::file::FILE_CHUNK_ZSTD => {
@@ -989,4 +1135,96 @@ fn hex32(bytes: &[u8]) -> String {
         let _ = write!(s, "{b:02x}");
     }
     s
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use aerlyn_wire::memory::{pair, MemoryConnection};
+    use aerlyn_wire::{ErrorCode, ErrorInfo, ErrorReply};
+
+    fn session(io: PlaneIo<MemoryConnection>) -> ClientSession<MemoryConnection> {
+        ClientSession {
+            session: Session {
+                version: 400,
+                caps: 0,
+                session_id: 1,
+                token: vec![1; 32],
+                token_issued_ms: 0,
+                host_fp: vec![2; 32],
+                public_key: vec![3; 32],
+                codec_caps: Vec::new(),
+                resume_ticket: None,
+            },
+            ready: VideoReady {
+                req_id: 1,
+                display: 1,
+                codec: 0,
+                profile: 0,
+                level: 0,
+                chroma: 0,
+                bit_depth: 8,
+                width: 1920,
+                height: 1080,
+                max_fps: 30,
+                max_kbps: 4000,
+                hw: false,
+            },
+            codec_config: CodecConfig {
+                display: 1,
+                codec: 0,
+                profile: 0,
+                level: 0,
+                chroma: 0,
+                bit_depth: 8,
+                extradata: Vec::new(),
+            },
+            io,
+            recovery: SliceRecovery::new(),
+        }
+    }
+
+    fn reject(peer: &mut MemoryConnection, req_id: u32) {
+        let msg = ControlMessage::Error(ErrorReply::from_info(
+            req_id,
+            &ErrorInfo::new(ErrorCode::PathInvalid),
+        ));
+        aerlyn_wire::channel::write_control_msg(peer, &msg).expect("write error reply");
+    }
+
+    /// 被控端对非法路径用的是控制面的 `Error`（`req_id` = task_id），不是 `FileError`。
+    /// 旧实现只认 `FileError`/`FileDone`，于是永远等在 `recv()` 上。
+    #[test]
+    fn a_file_offer_rejected_by_a_control_error_returns_instead_of_waiting() {
+        let (mine, mut peer) = pair();
+        let mut s = session(PlaneIo::new(mine, Side::Client, Role::Control));
+        let path = std::env::temp_dir().join(format!(
+            "opsdesk-client-core-offer-{}.bin",
+            std::process::id()
+        ));
+        std::fs::write(&path, b"hello").expect("write temp");
+        reject(&mut peer, 7);
+        let err = s
+            .send_file_stream(&path, "upgrade", "x.bin", 7, 1 << 20, 8)
+            .expect_err("必须返回错误而不是挂住");
+        let _ = std::fs::remove_file(&path);
+        assert!(format!("{err:?}").contains("拒绝"), "{err:?}");
+    }
+
+    /// 下载方向同理：中途收到 `Error` 要立刻失败，而不是在一堆 `_ => {}` 里空转。
+    #[test]
+    fn a_file_stream_error_returns_instead_of_looping() {
+        let (mine, mut peer) = pair();
+        let mut s = session(PlaneIo::new(mine, Side::Client, Role::Control));
+        reject(&mut peer, 9);
+        let err = s
+            .recv_file_chunks(|_chunk| {
+                Ok::<_, String>(FileAck {
+                    received_upto: 0,
+                    credit: 4,
+                })
+            })
+            .expect_err("必须返回错误");
+        assert!(format!("{err:?}").contains("文件流"), "{err:?}");
+    }
 }

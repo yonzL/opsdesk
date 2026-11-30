@@ -156,10 +156,12 @@ impl Probe {
         // 所以**不能**包在 `rt.block_on` 里，否则报 "Cannot start a runtime from
         // within a runtime"。只用 `rt.handle()` 给它们 spawn 读线程。
         let handle = rt.handle().clone();
+        let guard = setup_guard(&conn);
         let plane = PlaneConnection::open(conn, handle)
             .map_err(|e| ConnectError::Transport(e.to_string()))?;
         let session = ClientSession::connect(plane, &cfg, &signer)
             .map_err(|e| ConnectError::Session(format!("{e:?}")))?;
+        guard.disarm();
         Ok(DirectSession {
             _rt: rt,
             session,
@@ -536,6 +538,21 @@ fn peer_cert_fingerprint(conn: &quinn::Connection) -> Option<String> {
     Some(opsdesk_identity::fingerprint_of_bytes(leaf.as_ref()))
 }
 
+/// 会话建立（建面 + 应用层握手 + 等 `VideoReady`/`CodecConfig`）的截止时间。
+///
+/// 传输层没有读超时：建面在等 8 条流、握手在等对端消息、`connect` 还在等协商结果，
+/// 任何一步卡住都会让会话窗永远转圈。到点直接关 QUIC 连接，`connect` 会以错误返回，
+/// 调用方把 `LinkEvent::Closed` 送出去。
+const SESSION_SETUP_BUDGET: Duration = Duration::from_secs(10);
+
+fn setup_guard(conn: &quinn::Connection) -> opsdesk_net::DeadlineGuard {
+    let conn = conn.clone();
+    opsdesk_net::DeadlineGuard::start(SESSION_SETUP_BUDGET, move || {
+        log::warn!("会话建立超过 {:?}，关闭连接", SESSION_SETUP_BUDGET);
+        conn.close(0u32.into(), b"session setup timeout");
+    })
+}
+
 /// 后台线程主体：握手、要画面、然后进事件循环。
 #[allow(clippy::too_many_arguments)]
 fn run_session(
@@ -563,6 +580,7 @@ fn run_session(
         video: opts.video.clone(),
     };
 
+    let guard = setup_guard(&conn);
     let plane = match PlaneConnection::open(conn, handle) {
         Ok(p) => p,
         Err(e) => {
@@ -582,6 +600,7 @@ fn run_session(
             return;
         }
     };
+    guard.disarm();
 
     let _ = evt_tx.send(LinkEvent::Ready {
         session_id: session.session.session_id,
