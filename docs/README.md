@@ -41,5 +41,6 @@
 ## 其他
 
 - [路线图](roadmap.md)：M0–M7 判据、进度快照、剩余缺口
+- [路线图 2](roadmap-2.md)：V1 收尾四条 + M10/M11 逐项判据（当前排期）
 - [已知问题](known-issues.md)
 - [归档](archive/README.md)：按轮次编号的过程记录，不再维护

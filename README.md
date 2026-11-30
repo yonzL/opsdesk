@@ -64,6 +64,7 @@ cargo build -p opsdesk-client --features ui --release   # 加 RUSTFLAGS='-C targ
 | 改界面 | [界面规范](docs/design/ui.md) + [GPUI](docs/development/gpui.md) |
 | 改被控端能力 | [host 执行器契约](docs/architecture/host-backend-contract.md) |
 | 排实施顺序 | [路线图](docs/roadmap.md) |
+| 看当前排期 | [路线图 2](docs/roadmap-2.md) |
 | 搞清谁能依赖谁 | [分层与消费边界](docs/architecture/protocol-layering.md) |
 | 查某次判断的来龙去脉 | [`docs/archive/`](docs/archive/README.md)（过程记录，不是现状权威） |
 
