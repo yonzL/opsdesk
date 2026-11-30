@@ -189,6 +189,12 @@ pub struct SessionWindow {
     hook_started: bool,
     /// 画面区屏幕矩形的同步节奏（见 `refresh_frame` 里的说明）
     frame_sync_tick: u32,
+    /// 这个会话在输入路由里的 id（钩子只把键盘转给当前活动会话）。
+    hook_id: u64,
+    /// 钩子事件通道：窗口变活跃时登记给路由，失活时注销。
+    hook_tx: Option<std::sync::mpsc::Sender<crate::infra::input_hook::HookEvent>>,
+    /// 窗口当前是不是前台（上一帧的值，只在翻转时提交）。
+    active: bool,
     /// 上次同步的画面区屏幕矩形 (x, y, w, h)
     frame_rect_seen: (i32, i32, i32, i32),
     /// 窗口 DPI 缩放（逻辑像素 → 物理像素）
@@ -287,6 +293,20 @@ fn hash64(bytes: &[u8]) -> u64 {
     h.finish()
 }
 
+/// 会话的输入路由 id：只在进程内区分“键盘该转给哪个会话窗”。
+fn next_hook_id() -> u64 {
+    use std::sync::atomic::{AtomicU64, Ordering};
+    static NEXT: AtomicU64 = AtomicU64::new(1);
+    NEXT.fetch_add(1, Ordering::Relaxed)
+}
+
+impl Drop for SessionWindow {
+    fn drop(&mut self) {
+        // 关窗后不能再把这个会话当成“活动”：否则键盘会继续往已关闭的通道里发。
+        crate::infra::input_hook::clear_active(self.hook_id);
+    }
+}
+
 impl SessionWindow {
     /// 新建会话窗的初始状态（不需要 `Window`/`Cx`，默认值可以单测）。
     ///
@@ -338,6 +358,9 @@ impl SessionWindow {
             sent_events: 0,
             hook_started: false,
             frame_sync_tick: 0,
+            hook_id: next_hook_id(),
+            hook_tx: None,
+            active: false,
             frame_rect_seen: (0, 0, 0, 0),
             scale_factor: 1.0,
             logged_layout: false,
@@ -542,7 +565,13 @@ impl SessionWindow {
     }
 
     /// 本机剪贴板变了就推给被控端。上行只支持文本（图片/文件的格式编号两端还没对齐）。
+    ///
+    /// 只有**前台**的会话窗才推：多个会话同时开着时，失焦的那个不该把本机
+    /// 剪贴板继续往它的被控端灌（密码管理器里的内容就是这么无提示过线的）。
     fn sync_local_clipboard(&mut self) -> bool {
+        if !self.active {
+            return false;
+        }
         let Some(w) = self.clip_watch.as_ref() else {
             return false;
         };
@@ -658,11 +687,13 @@ impl SessionWindow {
         // 装低层钩子（OnceLock + 无界 channel + 回调内换算），
         // 再用一个 drain 线程把 HookEvent 转成协议的 InputBatch 发走。
         let (tx, rx) = std::sync::mpsc::channel();
-        match crate::infra::input_hook::install(tx) {
+        match crate::infra::input_hook::install() {
             Ok(()) => {
                 // 鼠标只走 gpui 事件（窗口内坐标，一层换算）；钩子只留键盘。
                 crate::infra::input_hook::disable_mouse();
                 tracing::info!("会话：输入钩子已安装（鼠标走窗口事件）");
+                // 正在前台就把自己登记为活动会话；否则等 render 里翻转时再登记。
+                self.hook_tx = Some(tx);
             }
             Err(e) => tracing::warn!(error = %e, "输入钩子安装失败"),
         }
@@ -711,6 +742,27 @@ impl SessionWindow {
             })
             .ok();
     }
+    /// 窗口激活状态变了就更新输入与剪贴板路由。
+    ///
+    /// 只在翻转时动：`is_window_active()` 每帧都读，但锁与登记只做一次。
+    fn sync_active_session(&mut self, window: &Window) {
+        let active = window.is_window_active();
+        if active == self.active {
+            return;
+        }
+        self.active = active;
+        if let Some(tx) = &self.hook_tx {
+            if active {
+                crate::infra::input_hook::set_active(self.hook_id, tx.clone());
+            } else {
+                crate::infra::input_hook::clear_active(self.hook_id);
+            }
+        }
+        if let Some(watch) = &self.clip_watch {
+            watch.set_active(active);
+        }
+    }
+
     /// 把窗口内坐标映射成远端像素（等价于 LDesk 的 `CanvasCoords` 换算）。
     ///
     /// 依据：画面按 `ObjectFit::Contain` 绘制在画面区矩形里，
@@ -1349,6 +1401,7 @@ impl SessionWindow {
 
 impl Render for SessionWindow {
     fn render(&mut self, window: &mut Window, cx: &mut Context<Self>) -> impl IntoElement {
+        self.sync_active_session(window);
         // gpui 的坐标是**逻辑像素**，低层钩子拿到的是**物理像素**，换算必须带这个比例
         self.scale_factor = window.scale_factor();
         // 布局自检（只打一次）：viewport 与 canvas 记录的矩形放一起，用于核对坐标系

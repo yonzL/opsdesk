@@ -66,6 +66,10 @@ mod imp {
 
     static STATE: OnceLock<State> = OnceLock::new();
 
+    /// 当前“活动会话”：键盘只转给它。UI 线程在窗口激活状态变化时登记/注销，
+    /// 回调本身只往无界通道里塞，不碰这把锁。
+    static ACTIVE: std::sync::Mutex<Option<(u64, Sender<HookEvent>)>> = std::sync::Mutex::new(None);
+
     /// map_point 的分类计数：回调里只自增，session 侧定期读取打印。
     /// 这样既能定位"为什么不转发"，又不会在回调里写日志（会摘钩子）。
     pub struct HookStats {
@@ -274,12 +278,66 @@ mod imp {
         CallNextHookEx(None, code, wparam, lparam)
     }
 
+    /// 会话窗变成前台时调用：之后的键盘事件转给这个会话。
+    ///
+    /// 同一时刻只有一个活动会话（窗口是互斥的前台）；后登记的覆盖前者。
+    pub fn set_active(id: u64, tx: Sender<HookEvent>) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            if active.as_ref().map(|(cur, _)| *cur) != Some(id) {
+                *active = Some((id, tx));
+            }
+        }
+    }
+
+    /// 会话窗失去前台 / 关闭时调用；只有自己当前是活动者才清。
+    pub fn clear_active(id: u64) {
+        if let Ok(mut active) = ACTIVE.lock() {
+            if active.as_ref().map(|(cur, _)| *cur) == Some(id) {
+                *active = None;
+            }
+        }
+    }
+
+    /// 当前活动会话 id（调试/测试用）。
+    pub fn active_id() -> Option<u64> {
+        ACTIVE
+            .lock()
+            .ok()
+            .and_then(|active| active.as_ref().map(|(id, _)| *id))
+    }
+
+    /// 内部路由：钩子事件先到这里，再转给当前活动会话。
+    ///
+    /// 放在单独线程是因为回调里不能拿锁（低层钩子 300 ms 超时会被摘）；
+    /// 活动会话的登记发生在 UI 线程，频率低、临界区短。
+    pub(super) fn spawn_router(rx: std::sync::mpsc::Receiver<HookEvent>) {
+        let _ = std::thread::Builder::new()
+            .name("aerlyn-input-router".into())
+            .spawn(move || {
+                while let Ok(ev) = rx.recv() {
+                    let sink = ACTIVE
+                        .lock()
+                        .ok()
+                        .and_then(|active| active.as_ref().map(|(_, tx)| tx.clone()));
+                    if let Some(tx) = sink {
+                        let _ = tx.send(ev);
+                    }
+                }
+            });
+    }
+
     /// 在独立线程里装钩子并跑消息循环（低层钩子要求装它的线程有消息循环）。
-    pub fn install(tx: Sender<HookEvent>) -> Result<(), String> {
+    ///
+    /// 进程内只装一次：重复调用直接返回 `Ok`（会话数量不限，靠活动会话路由）。
+    pub fn install() -> Result<(), String> {
+        if STATE.get().is_some() {
+            return Ok(());
+        }
         let force = std::env::var("AERLYN_HOOK_FORCE")
             .map(|v| v == "1")
             .unwrap_or(false);
         FORCE.store(force, Ordering::Relaxed);
+        let (tx, rx) = std::sync::mpsc::channel();
         STATE
             .set(State {
                 tx,
@@ -298,6 +356,7 @@ mod imp {
                 last_ry: AtomicI32::new(i32::MIN),
             })
             .map_err(|_| "input hook 已经装过了".to_string())?;
+        spawn_router(rx);
 
         std::thread::Builder::new()
             .name("aerlyn-input-hook".into())
@@ -339,13 +398,20 @@ mod imp {
     use super::{HookEvent, Sender};
 
     pub fn set_remote_size(_w: u32, _h: u32) {}
+    pub fn set_frame_rect(_x: i32, _y: i32, _w: i32, _h: i32) {}
+    pub fn disable_mouse() {}
+    pub fn set_active(_id: u64, _tx: Sender<HookEvent>) {}
+    pub fn clear_active(_id: u64) {}
+    pub fn active_id() -> Option<u64> {
+        None
+    }
 
-    pub fn install(_tx: Sender<HookEvent>) -> Result<(), String> {
+    pub fn install() -> Result<(), String> {
         Err("低层钩子只在 Windows 上实现".into())
     }
 }
 
-pub use imp::{disable_mouse, install, set_frame_rect, set_remote_size};
+pub use imp::{active_id, clear_active, disable_mouse, install, set_active, set_frame_rect, set_remote_size};
 #[cfg(windows)]
 pub use imp::{take_stats, HookStats};
 
@@ -360,17 +426,37 @@ mod tests {
         assert!(matches!(b, HookEvent::Move { x: 1, y: 2 }));
     }
 
+    /// 活动会话的登记/注销语义：后来者替换，别的会话不能清掉当前活动者。
+    #[cfg(windows)]
     #[test]
-    fn install_is_idempotent_guarded() {
-        // 第一次安装允许成功或失败（取决于当前会话），第二次必须报"已装过"
-        let (tx, _rx) = std::sync::mpsc::channel();
-        let first = install(tx);
-        let (tx2, _rx2) = std::sync::mpsc::channel();
-        let second = install(tx2);
-        match (first, second) {
-            (Ok(()), Err(e)) => assert!(e.contains("已经装过"), "{e}"),
-            (Err(e), _) => assert!(!e.is_empty()),
-            _ => {}
-        }
+    fn active_session_switches_and_clears_only_itself() {
+        let (tx1, _r1) = std::sync::mpsc::channel();
+        let (tx2, _r2) = std::sync::mpsc::channel();
+        set_active(101, tx1);
+        assert_eq!(active_id(), Some(101));
+        set_active(102, tx2);
+        assert_eq!(active_id(), Some(102));
+        clear_active(101);
+        assert_eq!(active_id(), Some(102), "别的会话不能清掉当前活动者");
+        clear_active(102);
+        assert_eq!(active_id(), None);
+    }
+
+    /// 路由：事件只送到活动会话的通道。
+    #[cfg(windows)]
+    #[test]
+    fn router_forwards_only_to_the_active_session() {
+        let (a_tx, a_rx) = std::sync::mpsc::channel();
+        let (b_tx, b_rx) = std::sync::mpsc::channel();
+        let (evt_tx, evt_rx) = std::sync::mpsc::channel();
+        super::imp::spawn_router(evt_rx);
+        set_active(201, a_tx);
+        evt_tx.send(HookEvent::Key { vk: 65, down: true }).ok();
+        assert!(a_rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok());
+        set_active(202, b_tx);
+        evt_tx.send(HookEvent::Key { vk: 66, down: false }).ok();
+        assert!(b_rx.recv_timeout(std::time::Duration::from_millis(500)).is_ok());
+        assert!(a_rx.try_recv().is_err(), "切走后不能再收到");
+        clear_active(202);
     }
 }

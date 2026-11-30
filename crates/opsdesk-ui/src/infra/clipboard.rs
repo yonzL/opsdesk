@@ -130,8 +130,9 @@ pub use watch::Watcher;
 
 #[cfg(windows)]
 mod watch {
+    use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
     use std::sync::mpsc::{channel, Receiver, Sender};
-    use std::sync::{Mutex, OnceLock};
+    use std::sync::{Arc, Mutex, OnceLock};
 
     use windows::core::w;
     use windows::Win32::Foundation::{HWND, LPARAM, LRESULT, WPARAM};
@@ -142,26 +143,40 @@ mod watch {
         WS_OVERLAPPED,
     };
 
-    static SINK: OnceLock<Mutex<Option<Sender<()>>>> = OnceLock::new();
-
-    fn sink() -> &'static Mutex<Option<Sender<()>>> {
-        SINK.get_or_init(|| Mutex::new(None))
+    /// 所有会话的 watcher：`(id, tx, active)`。只有 active 的那一路收到通知。
+    static REGISTRY: OnceLock<Mutex<Vec<(u64, Sender<()>, Arc<AtomicBool>)>>> = OnceLock::new();
+    fn registry() -> &'static Mutex<Vec<(u64, Sender<()>, Arc<AtomicBool>)>> {
+        REGISTRY.get_or_init(|| Mutex::new(Vec::new()))
     }
+    static NEXT_ID: AtomicU64 = AtomicU64::new(1);
+    /// 监听线程只能起一次：`RegisterClassW` 是进程级，第二次必然失败。
+    static STARTED: OnceLock<()> = OnceLock::new();
 
     /// 合并多次通知，调用方每次取一次布尔量即可。
     pub struct Watcher {
+        id: u64,
         rx: Receiver<()>,
+        /// 这个会话窗当前是不是前台：失焦后不再收通知。
+        active: Arc<AtomicBool>,
     }
 
     impl Watcher {
         pub fn start() -> Option<Self> {
             let (tx, rx) = channel();
-            *sink().lock().ok()? = Some(tx);
-            std::thread::Builder::new()
-                .name("ui-clip-watch".into())
-                .spawn(run)
-                .ok()?;
-            Some(Self { rx })
+            let active = Arc::new(AtomicBool::new(false));
+            let id = NEXT_ID.fetch_add(1, Ordering::Relaxed);
+            registry().lock().ok()?.push((id, tx, active.clone()));
+            STARTED.get_or_init(|| {
+                let _ = std::thread::Builder::new()
+                    .name("ui-clip-watch".into())
+                    .spawn(run);
+            });
+            Some(Self { id, rx, active })
+        }
+
+        /// 会话窗获得/失去前台时调用；失焦就不再同步剪贴板。
+        pub fn set_active(&self, on: bool) {
+            self.active.store(on, Ordering::Relaxed);
         }
 
         pub fn changed(&self) -> bool {
@@ -170,6 +185,26 @@ mod watch {
                 any = true;
             }
             any
+        }
+    }
+
+    impl Drop for Watcher {
+        fn drop(&mut self) {
+            if let Ok(mut reg) = registry().lock() {
+                reg.retain(|(id, _, _)| *id != self.id);
+            }
+        }
+    }
+
+    /// 把通知送给当前激活的 watcher。
+    ///
+    /// 纯函数：只看传入表，不碰全局，方便单测。锁在 watcher 线程里拿，
+    /// 临界区只有几次 clone/send。
+    fn notify_active(entries: &[(u64, Sender<()>, Arc<AtomicBool>)]) {
+        for (_, tx, active) in entries {
+            if active.load(Ordering::Relaxed) {
+                let _ = tx.send(());
+            }
         }
     }
 
@@ -213,12 +248,30 @@ mod watch {
 
     unsafe extern "system" fn wndproc(hwnd: HWND, msg: u32, wp: WPARAM, lp: LPARAM) -> LRESULT {
         if msg == WM_CLIPBOARDUPDATE {
-            if let Ok(mut guard) = sink().lock() {
-                if let Some(tx) = guard.as_ref() {
-                    let _ = tx.send(());
-                }
+            if let Ok(reg) = registry().lock() {
+                notify_active(&reg);
             }
         }
         unsafe { DefWindowProcW(hwnd, msg, wp, lp) }
+    }
+
+    #[cfg(test)]
+    mod tests {
+        use super::notify_active;
+        use std::sync::atomic::AtomicBool;
+        use std::sync::Arc;
+
+        #[test]
+        fn only_the_active_watcher_is_notified() {
+            let (a_tx, a_rx) = std::sync::mpsc::channel();
+            let (b_tx, b_rx) = std::sync::mpsc::channel();
+            let entries = vec![
+                (1, a_tx, Arc::new(AtomicBool::new(false))),
+                (2, b_tx, Arc::new(AtomicBool::new(true))),
+            ];
+            notify_active(&entries);
+            assert!(b_rx.try_recv().is_ok(), "前台会话应当收到通知");
+            assert!(a_rx.try_recv().is_err(), "失焦的会话不该收到剪贴板通知");
+        }
     }
 }
