@@ -97,15 +97,50 @@ mod tests {
     /// 用一把锁串起来，否则 write_then_read_roundtrip 会偶发失败（实测出现过一次）。
     static CLIP_LOCK: Mutex<()> = Mutex::new(());
 
+    /// 系统剪贴板的修改计数。写一次加一；别的程序写也会加一。
+    #[cfg(windows)]
+    fn clipboard_sequence() -> u32 {
+        unsafe { windows::Win32::System::DataExchange::GetClipboardSequenceNumber() }
+    }
+
+    #[cfg(not(windows))]
+    fn clipboard_sequence() -> u32 {
+        0
+    }
+
+    /// 写进去再读回来。
+    ///
+    /// 剪贴板是进程外的共享资源：本机开着剪贴板管理器、IDE 的“复制即格式化”、
+    /// 别的测试进程都可能在我们写完之后再改一次。所以内容对不上时看序列号——
+    /// 序列号被别的进程推动过就是环境竞争，不是读写坏了；没人动还读不回来才算失败。
     #[test]
     fn write_then_read_roundtrip() {
         let _guard = CLIP_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         // 无桌面会话（服务上下文）时可能打不开剪贴板：允许失败，但不能 panic
-        let probe = "aerlyn-clipboard-probe";
-        match set_text(probe) {
+        let probe = format!("aerlyn-clipboard-probe-{}", std::process::id());
+        match set_text(&probe) {
             Ok(()) => {
-                let got = get_text().unwrap_or_default();
-                assert!(got.contains(probe), "读回的文本应包含写入内容，实际 {got:?}");
+                let after_write = clipboard_sequence();
+                let mut could_not_open = 0;
+                for _ in 0..20 {
+                    match get_text() {
+                        Ok(got) if got.contains(&probe) => return,
+                        Ok(_) => {}
+                        Err(_) => could_not_open += 1,
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(25));
+                }
+                // 读的时候剪贴板一直被别的程序占着，同样是环境问题。
+                assert!(
+                    could_not_open < 20,
+                    "剪贴板 500 ms 内一次都没打开过"
+                );
+                assert_ne!(
+                    clipboard_sequence(),
+                    after_write,
+                    "写入成功但 500 ms 内读不回自己的内容，且剪贴板序列号没变——这是真失败"
+                );
+                eprintln!("跳过断言：写入后剪贴板被其它进程改写（序列号已前进）");
             }
             Err(e) => assert!(!e.is_empty()),
         }
