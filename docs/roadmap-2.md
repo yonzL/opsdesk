@@ -110,7 +110,7 @@ supersedes: docs/roadmap.md
 - **`opsdesk-net` 生命周期**：`PlaneConnection` 无 `Drop`（每次重连漏一个 20 Hz 线程）、视频邮箱会丢 IDR/`StreamHello`、`read_loop` 把错误吞成对端关闭、DATAGRAM 契约不成立、`release_task` 只有测试在调（任务 id 只增不减）。
 - **UI**：滚动容器与 `StatusBar` 为 0（`ui.md` D-UI-12）、设置四项只写不读、删除主机无二次确认、审计时间戳恒为当天零点、编辑表单硬编码深色。
 - **部署与检查**：`--install-hint` 路线不收紧 ACL、不写授权；`check_layering.sh` 的 consumers 列表 7 个里没有 `crates/opsdesk-client`（它确实依赖 `aerlyn-wire`），host 侧只查 `crates/opsdesk-host`、不看 `apps/opsdesk-host`。
-- **文档**：`decisions.md` S4 的“默认所有屏”与代码默认单屏不一致；`host-backend-contract` §34/§46 仍是 1.1.0 安装器口径（历史记录，勿当现状）。
+- **文档**：~~`decisions.md` S4 的“默认所有屏”与代码默认单屏不一致~~（已一致：`Monitors::All`，`71dc888`）；`host-backend-contract` §34/§46 仍是 1.1.0 安装器口径（历史记录，勿当现状）。
 
 ## 数据来源
 
