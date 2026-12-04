@@ -10,7 +10,6 @@
 //! 线程规则：MFT 是 COM 对象，调用前该线程必须 `CoInitializeEx(MTA)`。本模块不做这件事——
 //! 由调用方（`HostRuntime` 所在的 `spawn_blocking` 线程）负责，库偷偷替线程定 COM 套间是坏味道。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 
 use windows::core::{Interface, GUID};
@@ -18,7 +17,7 @@ use windows::Win32::Media::MediaFoundation::{
     IMFActivate, IMFMediaType, IMFTransform, MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample,
     MFMediaType_Video, MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER, MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT,
     MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_COMMAND_FLUSH,
-    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_IYUV, MFVideoFormat_NV12,
     MFVideoFormat_YV12,
     MFVideoInterlace_Progressive, MF_MT_AVG_BITRATE, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
@@ -233,6 +232,26 @@ impl H264Encoder {
                 );
                 match activate.ActivateObject::<IMFTransform>() {
                     Ok(t) => {
+                        // 枚举标志（哪怕是 SYNCMFT）不能保证只给同步 MFT：异步 MFT
+                        // 激活后必须用 `IMFMediaEventGenerator` 驱动，直接
+                        // ProcessInput/ProcessOutput 会“输入进去了、输出永远没有”
+                        // （AMD 硬编实测 0 帧）。这里不支持事件泵，遇到就跳下一个候选。
+                        let is_async = t
+                            .GetAttributes()
+                            .ok()
+                            .and_then(|a| {
+                                a.GetUINT32(&windows::Win32::Media::MediaFoundation::MF_TRANSFORM_ASYNC)
+                                    .ok()
+                            })
+                            .map(|v| v != 0)
+                            .unwrap_or(false);
+                        if is_async {
+                            log::info!(
+                                "encoder MFT「{}」是异步的，跳过（未实现事件泵）",
+                                friendly_name(activate)
+                            );
+                            continue;
+                        }
                         chosen_name = friendly_name(activate);
                         transform = Some(t);
                         break;
@@ -517,23 +536,24 @@ impl H264Encoder {
     unsafe fn pull(&mut self) -> Result<Vec<AccessUnit>, EncoderError> {
         let mut out = Vec::new();
         loop {
-            let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: ManuallyDrop::new(None),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            }];
-            if !self.provides_samples {
+            let caller = if self.provides_samples {
+                None
+            } else {
                 let b = MFCreateMemoryBuffer(self.out_size.max(256 * 1024)).map_err(mf_err)?;
                 let s = MFCreateSample().map_err(mf_err)?;
                 s.AddBuffer(&b).map_err(mf_err)?;
-                buffers[0].pSample = ManuallyDrop::new(Some(s));
-            }
+                Some(s)
+            };
+            // 输出 sample 的所有权交给 `OutputBuffer`：`NEED_MORE_INPUT` 那条
+            // break 分支也会在 Drop 里释放 sample 与 mediabuffer。
+            let mut out_buf = crate::output::OutputBuffer::new(caller);
             let mut status = 0u32;
-            match self.transform.ProcessOutput(0, &mut buffers, &mut status) {
+            match self
+                .transform
+                .ProcessOutput(0, out_buf.buffers_mut(), &mut status)
+            {
                 Ok(()) => {
-                    let sample = ManuallyDrop::take(&mut buffers[0].pSample);
-                    let _ = ManuallyDrop::take(&mut buffers[0].pEvents);
+                    let sample = out_buf.take_sample();
                     if let Some(sample) = sample {
                         let buf = sample.ConvertToContiguousBuffer().map_err(mf_err)?;
                         let len = buf.GetCurrentLength().map_err(mf_err)? as usize;

@@ -1,7 +1,6 @@
 //! 按 Airhand 的 async MFT 模式解 H.264：
 //! `MF_TRANSFORM_ASYNC_UNLOCK` + `IMFMediaEventGenerator` 事件泵 + NeedInput/HaveOutput 门控。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 use std::time::{Duration, Instant};
 
@@ -11,7 +10,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFCreateMediaType, MFCreateMemoryBuffer, MFCreateSample, MFMediaType_Video, MFStartup,
     MFShutdown, MFTEnumEx, MFT_CATEGORY_VIDEO_DECODER, MFT_FRIENDLY_NAME_Attribute,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING, MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_OUTPUT_STREAM_INFO, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFVideoFormat_H264, MFVideoFormat_NV12, MFVideoInterlace_Progressive,
     MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE, MF_MT_INTERLACE_MODE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG2_LEVEL, MF_MT_MPEG2_PROFILE, MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE,
@@ -122,16 +121,10 @@ impl AsyncDecoder {
                     Some(s)
                 }
             };
-            let mut outs = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: ManuallyDrop::new(sample),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            }];
+            let mut out = opsdesk_media::output::OutputBuffer::new(sample);
             let mut status = 0u32;
-            let r = unsafe { self.transform.ProcessOutput(0, &mut outs, &mut status) };
-            let sample = unsafe { ManuallyDrop::take(&mut outs[0].pSample) };
-            drop(unsafe { ManuallyDrop::take(&mut outs[0].pEvents) });
+            let r = unsafe { self.transform.ProcessOutput(0, out.buffers_mut(), &mut status) };
+            let sample = out.take_sample();
             match r {
                 Ok(()) => return Ok(sample),
                 Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(None),

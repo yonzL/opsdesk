@@ -127,7 +127,8 @@ impl FileDigestIndex {
         size: u64,
         block_size: u32,
     ) -> Result<Self, FileStreamError> {
-        let config = FileWindowConfig::with_block(size, block_size, 1)?;
+        // 只借它校验块大小、算块数；credit 用协议下限 2，和这条路径的流控无关。
+        let config = FileWindowConfig::with_block(size, block_size, 2)?;
         let mut block_sha256 = Vec::with_capacity(config.block_count() as usize);
         let mut offset = 0u64;
         while offset < size {
@@ -818,8 +819,8 @@ mod tests {
         let dst = temp_path("empty-dst");
         fs::write(&src, []).unwrap();
 
-        let mut send = FileSendStream::open(&src, 64 << 10, 1).unwrap();
-        let recv = FileRecvSink::create(&dst, 0, 64 << 10, 1).unwrap();
+        let mut send = FileSendStream::open(&src, 64 << 10, 2).unwrap();
+        let recv = FileRecvSink::create(&dst, 0, 64 << 10, 2).unwrap();
         assert!(send.next_chunk().unwrap().is_none());
         let end = send.finish().unwrap();
         recv.finish(end).unwrap();

@@ -48,12 +48,17 @@ call :delrule "opsDesk host in"
 if errorlevel 1 goto :fwfail
 call :delrule "opsDesk host out"
 if errorlevel 1 goto :fwfail
+rem 1.1.0 时代的显示名：从旧版升级过来的主机上还在，卸载时按原名一起清掉。
+call :delrule "opsDesk 被控端"
+if errorlevel 1 goto :fwfail
+call :delrule "opsDesk 被控端 出站"
+if errorlevel 1 goto :fwfail
 
 echo.
-echo 卸载完成：服务已删除，两条防火墙规则已移除。
+echo 卸载完成：服务已删除，防火墙规则已移除（含 1.1.0 的两条旧名）。
 echo 程序目录、keys\（授权文件与密钥）、state\（身份与审计日志）全部保留，
 echo 要彻底清理就手工删掉这个目录。
-echo 旧版脚本（install.bat 那一代）留下的其它 opsDesk* 规则不在本脚本范围，
+echo 早期演示留下的 opsdesk-lan-* / opsdesk-realtime-* 规则不在本脚本范围，
 echo 用 netsh advfirewall firewall show rule name=all 自己认。
 exit /b 0
 
@@ -77,6 +82,6 @@ echo         等一两分钟再跑一次；仍不行就看事件日志里的 SCM 报错。
 exit /b 6
 
 :fwfail
-echo [错误] 防火墙规则删不掉（opsDesk host in / out）。
+echo [错误] 防火墙规则删不掉（opsDesk host in/out 或 1.1.0 的两个旧名）。
 echo         手工删：netsh advfirewall firewall delete rule name="opsDesk host in"
 exit /b 7

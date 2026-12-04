@@ -6,7 +6,6 @@
 //! 线程规则与编码器相同：调用线程必须已 `CoInitializeEx(MTA)`；`ensure_mf()`
 //! 在这里同样会兜底做一次。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 
 use windows::core::Interface;
@@ -17,7 +16,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT,
     MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
     MFT_MESSAGE_NOTIFY_START_OF_STREAM,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
+    MFT_OUTPUT_STREAM_PROVIDES_SAMPLES, MFT_REGISTER_TYPE_INFO,
     MFVideoFormat_H264, MFVideoFormat_NV12, MF_MT_FRAME_SIZE, MF_MT_MAJOR_TYPE,
     MF_MT_MPEG_SEQUENCE_HEADER, MF_MT_SUBTYPE, MF_E_NOTACCEPTING, MF_E_TRANSFORM_NEED_MORE_INPUT,
 };
@@ -135,6 +134,23 @@ impl H264Decoder {
                         continue;
                     }
                 };
+                // 硬件解码器多半是异步 MFT：直接 ProcessInput 会要不到输出。
+                // 本解码器不支持事件泵，当作这条候选不可用。
+                let is_async = transform
+                    .GetAttributes()
+                    .ok()
+                    .and_then(|a| {
+                        a.GetUINT32(&windows::Win32::Media::MediaFoundation::MF_TRANSFORM_ASYNC)
+                            .ok()
+                    })
+                    .map(|v| v != 0)
+                    .unwrap_or(false);
+                if is_async {
+                    last = Some(DecodeError::NoNv12Output {
+                        seen: "异步 MFT（未实现事件泵）".into(),
+                    });
+                    continue;
+                }
                 let input = MFCreateMediaType().map_err(mf_err)?;
                 input.SetGUID(&MF_MT_MAJOR_TYPE, &MFMediaType_Video).map_err(mf_err)?;
                 input.SetGUID(&MF_MT_SUBTYPE, &MFVideoFormat_H264).map_err(mf_err)?;
@@ -311,23 +327,24 @@ impl H264Decoder {
 
     /// 取一帧输出。返回 `true` 表示取到了。
     unsafe fn pull(&mut self, out: &mut Vec<DecodedFrame>) -> Result<bool, DecodeError> {
-        let mut buffers = [MFT_OUTPUT_DATA_BUFFER {
-            dwStreamID: 0,
-            pSample: ManuallyDrop::new(None),
-            dwStatus: 0,
-            pEvents: ManuallyDrop::new(None),
-        }];
         // 上游（upC 的 `h264_mf.c: mf_process_output`）在解码侧**总是**自己
         // 建 sample 交给 `ProcessOutput`，不看 `MFT_OUTPUT_STREAM_PROVIDES_SAMPLES`。
         // 之前按标志传 `pSample = None` 的写法在这里拿不到输出——改成上游那样。
-        if true {
-            let b = MFCreateMemoryBuffer(self.out_size.max(self.nv12.len() as u32)).map_err(mf_err)?;
+        let caller = {
+            let b = MFCreateMemoryBuffer(self.out_size.max(self.nv12.len() as u32))
+                .map_err(mf_err)?;
             let s = MFCreateSample().map_err(mf_err)?;
             s.AddBuffer(&b).map_err(mf_err)?;
-            buffers[0].pSample = ManuallyDrop::new(Some(s));
-        }
+            Some(s)
+        };
+        // 输出缓冲的所有权由 `OutputBuffer` 管：`NEED_MORE_INPUT` / 重新协商
+        // 这些提前 return 的分支也会在 Drop 里把 sample 与 mediabuffer 释放掉。
+        let mut out_buf = crate::output::OutputBuffer::new(caller);
         let mut status = 0u32;
-        match self.transform.ProcessOutput(0, &mut buffers, &mut status) {
+        match self
+            .transform
+            .ProcessOutput(0, out_buf.buffers_mut(), &mut status)
+        {
             Ok(()) => {}
             Err(e) if e.code() == MF_E_TRANSFORM_NEED_MORE_INPUT => return Ok(false),
             // 解码器从码流里发现分辨率/格式变了（首个 IDR 常见）：
@@ -340,7 +357,7 @@ impl H264Decoder {
             }
             Err(e) => return Err(mf_err(e)),
         }
-        let sample = ManuallyDrop::take(&mut buffers[0].pSample);
+        let sample = out_buf.take_sample();
         let Some(sample) = sample else {
             return Ok(false);
         };

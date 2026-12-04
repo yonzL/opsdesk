@@ -4,6 +4,8 @@
 
 #[cfg(windows)]
 mod mf;
+#[cfg(windows)]
+pub mod output;
 
 #[cfg(windows)]
 pub mod samples;

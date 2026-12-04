@@ -26,7 +26,7 @@
 
 1. 被控端服务以 `LocalSystem` 跑，要把身份、证书、日志、收件箱写在自己旁边；
 2. 运维现场要能进去看日志、改配置、换证书，Program Files 的虚拟化会让人找不到文件；
-3. 卸载 = 停服务 + 删目录，不留残渣。
+3. 卸载只注销服务与防火墙规则，程序目录、`keys\`、`state\` 保留（要彻底清掉才手工删目录）。
 
 ## 被控端：绿色安装（三个脚本）
 
@@ -36,7 +36,7 @@
 |---|---|---|
 | `0-gen-default-keys.bat` | **在运维机上跑一次**：生成 `keys\defaultControl.*` 与 `keys\defaultMonitor.*`。私钥留在那台机器，只把两个 `.pub` 拷进分装目录的 `keys\` | 首次准备发布包时（要换一把就重跑） |
 | `1-install-host.bat` | 检查控制公钥（缺了退出 7）→ 合并授权文件（退出 9）→ 把目录 ACL 收紧到 `SYSTEM` + `Administrators`（退出 8）→ `sc create/start` → 按程序加防火墙规则 | 每台受控机一次，需管理员 |
-| `1-uninstall-host.bat` | 停服务 → 结束残留代理 → `sc delete` → 删两条防火墙规则 | 需要下线时，需管理员 |
+| `1-uninstall-host.bat` | 停服务 → 结束残留代理 → `sc delete` 并复核 → 删防火墙规则（两条现行规则 + 1.1.0 时代的两条旧名） | 需要下线时，需管理员 |
 
 安装**不写** `HKLM\SOFTWARE\Microsoft\Windows\CurrentVersion\Uninstall`，因为这不是"装软件"，只是"注册一个服务"。程序目录、`keys\`、`state\`（含审计日志）在卸载时全部保留，要彻底清掉就手工删目录。
 
@@ -137,7 +137,7 @@ sc.exe stop opsdesk-host & net start opsdesk-host
    C:\opsDesk\1-install-host.bat
    ```
 
-   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败、`11` 防火墙规则加不上，都是“没装上”，分发工具必须按非零判失败。
+   控制公钥来自 `keys\defaultControl.pub`（随包分发的只有公钥）。失败就看退出码：`4` 注册服务失败、`7` 缺公钥、`8` 收紧 owner/ACL 失败、`9` 写授权失败，都是“没装上”。`11` 不一样：它发生在服务已注册并启动、ACL 已收紧之后，只是防火墙规则加不上——主机**装上了但连不上**；分发工具不能把它记成“没装上”，要修好规则后重跑（重跑会先停已有的服务再建，不会留两份）。
 2. **用 `opsdesk-host.exe --install-hint` 生成 `sc.exe` 命令**：打印出完整的 `sc create`（带 `--bind` / `--port` / `--state` / `--inbox`），复制到远程执行。
 
    `--install-hint` **不做**收紧 ACL 与授权，走这条路时得自己补：
@@ -225,7 +225,7 @@ netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow
 
 ## 升级与回滚
 
-1. 两端一起升：先用新安装包升级被控端（安装程序停服务 → 替换 → 启服务），再升级控制端；
+1. 两端一起升：先用新包换被控端（停服务 → 替换 exe → 起服务，或走控制会话推送的 `--apply-upgrade`），再升控制端；
 2. **保留数据目录**：`book.json` / `keys.json` / `logs\` / 被控端配置都不动；
 3. 协议版本不匹配的旧端会被拒连（`proto_version 400`、ALPN `aerlyn/4`），所以混着跑不出“半新半旧也能用”的假象；
 4. 回滚就是装回旧版本安装包；数据文件格式向后兼容（缺字段用默认值）。
@@ -236,12 +236,9 @@ netsh advfirewall firewall add rule name="opsDesk host out" dir=out action=allow
 
 ## 卸载
 
-走安装程序自带的卸载项（控制面板 → 程序和功能）：
+没有控制面板卸载项（不写 Uninstall 注册表键）：以管理员运行 `1-uninstall-host.bat`。
 
-1. 停服务、删服务；
-2. 删防火墙规则；
-3. 删程序目录；
-4. 询问是否保留配置与数据（默认保留，重装时还能接上原有角色与通讯录）。
+它停服务、结束残留代理、`sc delete` 并复核，然后删防火墙规则（`opsDesk host in` / `opsDesk host out`，以及 1.1.0 时代的 `opsDesk 被控端` / `opsDesk 被控端 出站`）；**不删**程序目录、`keys\`、`state\`。退出码与每一步的复核方式见下文[一键卸载（受控端）](#一键卸载受控端1-uninstall-hostbat)。
 
 ## 打一个发布包
 
@@ -306,7 +303,7 @@ opsdesk-host.exe --authorize C:\opsDesk\keys\control_authorized_keys --add contr
 
 程序目录、`keys\`（授权文件与密钥）、`state\`（身份与审计）全部保留——卸载是“注销服务”，不是“删文件”。要彻底清理就手工删目录；没有 `/keep` 开关，因为本来就不删数据。
 
-旧版脚本（`install.bat` 那一代）可能在开发机上留下过 `opsDesk 被控端`、`opsdesk-lan-*` 这类规则；本脚本不依赖 PowerShell，只删自己那两条，其余的用 `netsh advfirewall firewall show rule name=all` 手工认。
+旧版脚本（`install.bat` 那一代）可能在开发机上留下过 `opsDesk 被控端`、`opsDesk 被控端 出站`、`opsdesk-lan-*`、`opsdesk-realtime-*` 这类规则。前两条本脚本按原名删除（升级过来的主机上很常见）；其余的本脚本不碰，也不依赖 PowerShell，用 `netsh advfirewall firewall show rule name=all` 手工认。
 
 ### 实测（2026-11-30，Windows 11 VM，1.2.0 绿色安装）
 

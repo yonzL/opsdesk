@@ -3,7 +3,6 @@
 //! 不经过 SinkWriter：自己枚举 AV1 encoder MFT、协商 NV12 输入、喂 120 帧、
 //! 收集输出。失败时打印具体 HRESULT/类型协商结果，作为 M3 证据。
 
-use std::mem::ManuallyDrop;
 use std::ptr;
 use std::time::Instant;
 
@@ -13,7 +12,7 @@ use windows::Win32::Media::MediaFoundation::{
     MFMediaType_Video, MFStartup, MFShutdown, MFTEnumEx, MFT_CATEGORY_VIDEO_ENCODER,
     MFT_ENUM_FLAG, MFT_ENUM_FLAG_ASYNCMFT, MFT_ENUM_FLAG_HARDWARE, MFT_ENUM_FLAG_SYNCMFT,
     MFT_FRIENDLY_NAME_Attribute, MFT_MESSAGE_COMMAND_DRAIN, MFT_MESSAGE_NOTIFY_BEGIN_STREAMING,
-    MFT_OUTPUT_DATA_BUFFER, MFT_OUTPUT_STREAM_INFO, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
+    MFT_OUTPUT_STREAM_INFO, MFT_OUTPUT_STREAM_PROVIDES_SAMPLES,
     MFT_REGISTER_TYPE_INFO, MFVideoFormat_AV1, MFVideoFormat_I420, MFVideoFormat_NV12,
     MFVideoFormat_YV12, MFVideoInterlace_Progressive, MF_MT_FRAME_RATE, MF_MT_FRAME_SIZE,
     MF_MT_INTERLACE_MODE, MF_MT_SUBTYPE, MFSTARTUP_FULL, MF_VERSION,
@@ -212,24 +211,21 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
             transform.ProcessInput(0, &sample, 0)?;
         }
         loop {
-            let mut outputs = [MFT_OUTPUT_DATA_BUFFER {
-                dwStreamID: 0,
-                pSample: ManuallyDrop::new(None),
-                dwStatus: 0,
-                pEvents: ManuallyDrop::new(None),
-            }];
-            if !provides {
+            let caller = if provides {
+                None
+            } else {
                 unsafe {
                     let buffer = MFCreateMemoryBuffer(out_info.cbSize.max(1))?;
                     let sample = MFCreateSample()?;
                     sample.AddBuffer(&buffer)?;
-                    outputs[0].pSample = ManuallyDrop::new(Some(sample));
+                    Some(sample)
                 }
-            }
+            };
+            let mut out_buf = opsdesk_media::output::OutputBuffer::new(caller);
             let mut status = 0u32;
-            match unsafe { transform.ProcessOutput(0, &mut outputs, &mut status) } {
+            match unsafe { transform.ProcessOutput(0, out_buf.buffers_mut(), &mut status) } {
                 Ok(()) => {
-                    let sample = unsafe { ManuallyDrop::take(&mut outputs[0].pSample) };
+                    let sample = out_buf.take_sample();
                     if let Some(sample) = sample {
                         unsafe {
                             let buf = sample.ConvertToContiguousBuffer()?;

@@ -374,9 +374,11 @@ M8 与 M9 是新加的两条，对应实测瓶颈与部署痛点：
 
 落地方式：`crates/opsdesk-media` 里加 `trait VideoDecoder { fn push(&mut self, au: &[u8]) -> Option<Frame> }`，`FfmpegDecoder` 与新的 `RustyDecoder` 各实现一份，UI 按 `OPSDESK_DECODER=rusty|ffmpeg|auto` 选（默认 auto：有 rusty 就用，失败回落 ffmpeg）。判据见 M10 那张表。
 
-### 6.5 协议基座已到 1.2.1，线格式没变
+### 6.5 协议基座已到 1.2.2，线格式没变
 
-`aerlyn-wire` 从 `v1.1.0`（`e966689`）跟到 `v1.2.1`（`4b19fda`）。**`proto_version` 仍是 400、ALPN 仍是 `aerlyn/4` / `aerlyn/4-tcp`**，所以不需要重新冻结，也没有版本协商变化。升级代价只有两处编译修改：`DisplayInfo` 多了 `display_key` 字段、`ControlMessage` 多了 `PrivacyState` 与 `PreviewSubscription` 两个分支。
+`aerlyn-wire` 从 `v1.1.0`（`e966689`）跟到 `v1.2.1`（`4b19fda`），再跟到 `v1.2.2`（`d8c4327`）。**`proto_version` 仍是 400、ALPN 仍是 `aerlyn/4` / `aerlyn/4-tcp`**，所以不需要重新冻结，也没有版本协商变化。从 `v1.1.0` 到 `v1.2.1` 的升级代价只有两处编译修改：`DisplayInfo` 多了 `display_key` 字段、`ControlMessage` 多了 `PrivacyState` 与 `PreviewSubscription` 两个分支。
+
+`v1.2.2` 修的是两个实现缺陷，不是新消息：`FileOffer` 的 `credit` 收紧到 **2–64**（以前只要 `> 0`），FEC 不再重建短尾分片、DATAGRAM 重组有了 8 帧上界。对本仓库的实际影响只有一处：`FileDigestIndex::from_reader` 借 `FileWindowConfig` 算块数时传了 `1`，被新校验拒掉（续传位图、升级包摘要都走这条路径）——改成协议下限 `2`，对端还在 1.2.1 时同样成立。
 
 1.2.x 给出来的东西，其中四项我们会用：
 

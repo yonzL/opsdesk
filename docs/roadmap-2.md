@@ -94,22 +94,23 @@ supersedes: docs/roadmap.md
 | 批量分发入口 | 推送窗「选择主机」现在开 `HostPicker` 独立窗口（确认回写勾选、按通讯录顺序成行）；主窗工具栏有 primary「推送」（无预选，`ui.md` UI-08） | `7932cd0`；`ordered_targets` 两条单测 + UI 190 passed |
 | 会话超时 | 建面+握手有 8 s 截止（`OPSDESK_HANDSHAKE_DEADLINE_MS` 可调），到点关 QUIC 连接；`accept_loop` 接上 `AdmissionLimiter`（全局 64 / 每 IP 8）；客户端会话建立 10 s 预算，超时送 `Closed` | `b57d81c` `c8a5de8` `e98de61`；`handshake_timeout` 用例 ~0.3 s 返回 |
 | 文件传输挂死 | 文件等待认控制面 `Error`（`req_id` = task）与 `Bye`；`FileOffer`/`FileGet` 回复 5 s、块/ack 静默 10 s 即失败 | `e98de61`；两条单测 + VM 推同名目录 0.6 s 内 `failed:1`（以前永挂） |
+| 媒体句柄 | `OutputBuffer` 接管 `ProcessOutput` 的输出 sample：取走时把槽位换成 `None`（不是 `ptr::read`），提前返回或 `Drop` 都只释放一次；三个诊断 bin 一并迁过去。激活后读 `MF_TRANSFORM_ASYNC`，异步 MFT 跳过；ffmpeg 写失败/退出上报，UI 侧重建解码器并要 IDR | `820de38` `e6c8bb4`；media 12 passed / 1 ignored；真机 MFT 与解码侧未实测 |
+| 会话单例 | 输入钩子仍是进程级单钩子，但事件经 router 只送“活动会话”；剪贴板 watcher 按会话注册，只有前台会话 `set_active`；`sync_local_clipboard` 非前台直接返回。会话窗建起来就在前台时补一次登记（翻转早于 `hook_tx` 建成） | `607e5e0`；UI 192 passed；VM 多会话未手验 |
+| 协议基座 1.2.2 | 依赖改到 `tag = "v1.2.2"`；`FileOffer` 的 `credit` 收紧到 2–64 后，`FileDigestIndex::from_reader` 不再借位传 1；FEC 短尾与 DATAGRAM 重组上界不需要我们改代码 | `d8c4327`；`cargo test --workspace` 448 passed / 8 ignored |
+| 反馈平面与准入 | `NetReport` → `abr.observe` → `VideoAdjusted`；`SliceNack` → `force_keyframe`（整帧 IDR，不做切片级重传）；`FrameAck` → `media_in_flight` 窗口；`AdmissionLimiter` 接在 `apps/opsdesk-host` 的接受连接循环里 | `c8a5de8`；`cargo test --workspace` + VM 洪泛 8/16 建立 |
 
 ### 仍开着的 P0
 
-- **会话单例**：输入钩子与剪贴板监听是进程级单例；第二个会话窗的按键会发给第一个会话，关掉再开则所有会话收不到键盘；剪贴板上行在 16 ms 泵里自动推。
-  判据：两个会话窗同时开，按键只到焦点那个；关掉一个再开新的仍能输入；本机复制不再无提示写进远端。
-- **媒体句柄**：`MFT_OUTPUT_DATA_BUFFER.pSample` 在非 `Ok` 分支泄漏；异步 MFT 未判定；ffmpeg 解码失败被吞成“没新帧”。
-  判据：60 fps 解码 10 分钟 RSS 平稳；AMD MFT 机器不黑屏（激活后读 `MF_TRANSFORM_ASYNC`）；ffmpeg 退出后解码器重建而不是画面永久冻结。
+无。上一轮列的“会话单例”与“媒体句柄”已交付（见上表）。
 
 ### 仍开着的 P1
 
-- **审计与文件平面**：审计在动作执行前就以 `ok` 落盘（失败不写 `failed`）、`FileList` 无审计；文件平面 `offset/size` 无上界、`FileCancel` 不取消、暂存文件按 name 不按 dir。
-- **生产路径没有 ABR/准入**：`FrameAck` / `NetReport` / `SliceNack` 被 `_ =>` 丢弃，`AdmissionLimiter` 只在 `lan_probe` 里用。
-- **`opsdesk-net` 生命周期**：`PlaneConnection` 无 `Drop`（每次重连漏一个 20 Hz 线程）、视频邮箱会丢 IDR/`StreamHello`、`read_loop` 把错误吞成对端关闭、DATAGRAM 契约不成立、`release_task` 无人调用。
+- **审计与文件平面**：审计在动作执行前就以 `ok` 落盘（失败不写 `failed`）、`FileList` 无审计；文件平面 `offset/size` 无上界、`FileCancel` 只从任务表里摘掉 id（不影响已经在跑的发送线程）、暂存文件按 name 不按 dir。
+- ~~生产路径没有 ABR/准入~~（2026-12-01 复核后关闭：见上表「反馈平面与准入」；仍缺的是 10.7 的切片级重传，`SliceNack` 只触发整帧 IDR）。
+- **`opsdesk-net` 生命周期**：`PlaneConnection` 无 `Drop`（每次重连漏一个 20 Hz 线程）、视频邮箱会丢 IDR/`StreamHello`、`read_loop` 把错误吞成对端关闭、DATAGRAM 契约不成立、`release_task` 只有测试在调（任务 id 只增不减）。
 - **UI**：滚动容器与 `StatusBar` 为 0（`ui.md` D-UI-12）、设置四项只写不读、删除主机无二次确认、审计时间戳恒为当天零点、编辑表单硬编码深色。
-- **部署与检查**：`--install-hint` 路线不收紧 ACL、不写授权；`check_layering.sh` 不覆盖 `apps/*` 与 `crates/opsdesk-client`。
-- **文档**：`decisions.md` S4 的“默认所有屏”与代码默认单屏不一致；`host-backend-contract` §34/§46 仍是 1.1.0 安装器口径（历史记录，勿当现状）。
+- **部署与检查**：`--install-hint` 路线不收紧 ACL、不写授权；`check_layering.sh` 的 consumers 列表 7 个里没有 `crates/opsdesk-client`（它确实依赖 `aerlyn-wire`），host 侧只查 `crates/opsdesk-host`、不看 `apps/opsdesk-host`。
+- **文档**：~~`decisions.md` S4 的“默认所有屏”与代码默认单屏不一致~~（已一致：`Monitors::All`，`71dc888`）；`host-backend-contract` §34/§46 仍是 1.1.0 安装器口径（历史记录，勿当现状）。
 
 ## 数据来源
 

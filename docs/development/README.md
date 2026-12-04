@@ -36,12 +36,12 @@
 
 ## 测试
 
-cargo test -p opsdesk-ui --features ui --lib   # 190 个单测，UI 行为的真值
+cargo test -p opsdesk-ui --features ui --lib   # 192 个单测，UI 行为的真值
 cargo test -p opsdesk-net           # 传输
 cargo test --workspace              # 全仓（不开 ui 特性时 opsdesk-ui 只编非 UI 部分）
 ```
 
-2026-11-30 实测：`cargo test --workspace` 全绿；除 `opsdesk-ui` 外的 8 个 crate 共 **281 passed / 7 ignored**；`opsdesk-ui --features ui --lib` 是 **190 passed / 0 failed**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
+2026-11-30 实测：`cargo test --workspace` 全绿；除 `opsdesk-ui` 外的 8 个 crate 共 **282 passed / 8 ignored**；`opsdesk-ui --features ui --lib` 是 **192 passed / 0 failed**。另有 4 个 `ignored` 回归（95 s 空闲、P0 内存、P0 QUIC、15 s 心跳黑洞）在 `opsdesk-net` / `opsdesk-service` 里，用 `tools/p0.sh` 单独跑；来龙去脉见 [`docs/51`](../archive/51-aerlyn-wire-implementation-status.md)。`opsdesk-lan` 的测试会碰真机端口，别在没网口的环境里跑全量。
 
 UI 测试覆盖的是**能脱离窗口验证的逻辑**：协议解析、密钥裁决、抓屏参数、`SendInput` 调用序列、续传、分发调度、传输队列、审计轮转。它不能证明“窗口画得对”，只能证明“算得对”。
 
